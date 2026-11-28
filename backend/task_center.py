@@ -131,16 +131,18 @@ def collect(request, force_fresh: bool = False):
         if hit and not want_fresh:
             has_active = any(r.get('status') in ACTIVE for r in hit[1][0])
             ttl = COLLECT_ACTIVE_TTL if has_active else COLLECT_TTL
-            if now - hit[0] < ttl:
+            age = now - hit[0]
+            if age < ttl:
                 return copy.deepcopy(hit[1])
-            if has_active:
-                stale = None
-                start = False
-            else:
+            # Serve cached records immediately (< 2.5s when active, any age when idle) while refreshing in background
+            if not has_active or age < 2.5:
                 stale = copy.deepcopy(hit[1])
                 start = key not in _REFRESHING
                 if start:
                     _REFRESHING.add(key)
+            else:
+                stale = None
+                start = False
         else:
             stale = None
             start = False

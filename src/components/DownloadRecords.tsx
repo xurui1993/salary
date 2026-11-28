@@ -74,9 +74,14 @@ const ACTIVE = new Set(['queued', 'running', 'waiting_login', 'waiting_manual', 
 const pollErrorMessage = (error: unknown) => {
   const name = (error as { name?: string })?.name || '';
   const text = String((error as { message?: string })?.message || '');
-  if (name === 'TimeoutError' || name === 'AbortError' || /timed out|aborted/i.test(text))
-    return '后台仍在启动或响应较慢，正在自动重试…';
-  if (error instanceof TypeError) return '后台连接暂时中断，正在自动重试…';
+  if (
+    name === 'TimeoutError' ||
+    name === 'AbortError' ||
+    /timed out|timeout|aborted|signal is aborted/i.test(text)
+  ) {
+    return '后台同步繁忙，恢复后自动刷新。';
+  }
+  if (error instanceof TypeError) return '后台连接暂时中断，恢复后自动刷新。';
   return downloadErrorMessage(error);
 };
 const KINDS: Record<string, string> = {
@@ -220,7 +225,9 @@ export function DownloadRecords({
   const hasLoadedRecordsRef = useRef(false);
   const pollFingerprintRef = useRef('');
   const forceFreshRef = useRef(true);
+  const consecutivePollErrorsRef = useRef(0);
   const knownRecordsRef = useRef<Map<string, Task>>(new Map());
+  const allTabRecordsRef = useRef<Task[]>([]);
   const tabSnapshotRef = useRef<
     Map<string, { records: Task[]; total: number; pages: number; page: number }>
   >(new Map());
@@ -231,6 +238,7 @@ export function DownloadRecords({
     prevBaseFilterKeyRef.current = baseFilterKey;
     tabSnapshotRef.current.clear();
     knownRecordsRef.current.clear();
+    allTabRecordsRef.current = [];
   }
 
   useEffect(() => {
@@ -283,6 +291,10 @@ export function DownloadRecords({
         if (!response.ok) throw new Error(data.detail || '任务列表暂不可读');
         if (controller.signal.aborted) return;
         const incoming: Task[] = Array.isArray(data.records) ? data.records : [];
+        consecutivePollErrorsRef.current = 0;
+        if (status === '' && (data.page || page) === 1) {
+          allTabRecordsRef.current = incoming;
+        }
         for (const item of incoming) {
           knownRecordsRef.current.set(item.id, item);
         }
@@ -327,11 +339,16 @@ export function DownloadRecords({
                 : incoming.find((r: Task) => r.id === previous.id) || previous
               : null,
           );
+        } else {
+          setPollError((data.warnings || []).join('；'));
         }
         setLoading(false);
       } catch (e) {
         if (!controller.signal.aborted) {
-          setPollError(pollErrorMessage(e));
+          consecutivePollErrorsRef.current += 1;
+          if (consecutivePollErrorsRef.current >= 2 || !hasLoadedRecordsRef.current) {
+            setPollError(pollErrorMessage(e));
+          }
           setLoading(false);
         }
       }
@@ -818,6 +835,10 @@ export function DownloadRecords({
                   pollFingerprintRef.current = '';
                   const tabCount = effectiveCounts[count];
                   const cachedTab = tabSnapshotRef.current.get(`${baseFilterKey}|${key}|1`);
+                  const sourcePool =
+                    allTabRecordsRef.current.length > knownRecordsRef.current.size
+                      ? allTabRecordsRef.current
+                      : Array.from(knownRecordsRef.current.values());
                   if (tabCount === 0) {
                     setRecords([]);
                     setTotal(0);
@@ -827,7 +848,7 @@ export function DownloadRecords({
                     setTotal(cachedTab.total);
                     setPages(cachedTab.pages);
                   } else {
-                    const optimistic = Array.from(knownRecordsRef.current.values())
+                    const optimistic = sourcePool
                       .filter(r => matchesTaskStatusFilter(r.status, key))
                       .sort((a, b) =>
                         (b.created_at || '').localeCompare(a.created_at || '') || b.id.localeCompare(a.id),

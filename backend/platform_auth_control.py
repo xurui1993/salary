@@ -30,6 +30,7 @@ _CHECKS_GUARD = threading.Lock()
 _INFLIGHT_CHECKS = {}
 _STATE_EPOCHS = {}
 META = {}
+_LAST_STATUS_SNAPSHOT = {}
 router = APIRouter(prefix='/api/fengshen-downloads/platform-auth')
 
 
@@ -106,15 +107,39 @@ def version(source):
     return digest.hexdigest()
 
 
-def status(source, user=None):
+def status(source, user=None, *, nonblocking: bool = False):
     validate(source)
     from workspace_context import current_user, current_workspace
     resolved_user = user or current_user()
     wid = current_workspace()
-    with _source_lock(source):
+    scope = _scope_key(source)
+    lock = _source_lock(source)
+    if nonblocking:
+        acquired = lock.acquire(timeout=0.15)
+        if not acquired:
+            cached = _LAST_STATUS_SNAPSHOT.get(scope)
+            if cached is not None:
+                is_shared = is_shared_source(source)
+                can_manage = can_manage_shared_auth(resolved_user) if (is_shared and resolved_user is not None) else True
+                return {**cached, 'busy': True, 'shared': is_shared, 'can_manage': can_manage}
+            return {
+                'source': source,
+                'state': 'checking',
+                'message': '正在检测平台状态…',
+                'busy': True,
+                'saved': any(p.exists() for p in files(source)),
+                'shared': is_shared_source(source),
+                'can_manage': can_manage_shared_auth(resolved_user) if (is_shared_source(source) and resolved_user is not None) else True,
+                'accounts': [],
+                'active_account_id': None,
+                'pending_new_account': False,
+            }
+    else:
+        lock.acquire()
+    try:
         base = BROKER.status(wid) if source == 'fengshen' else target(source).status() if source == 'xiaoxiang' else target(source).status(source)
         fingerprint = version(source)
-        meta = META.get(_scope_key(source)) or META.get(source, {})
+        meta = META.get(scope) or META.get(source, {})
         active = base.get('busy') or base.get('state') in ('starting', 'waiting_login', 'refreshing')
         if meta.get('session_version') == fingerprint and not active and meta.get('checked_at', '') >= base.get('checked_at', ''):
             base = {**base, **{k: v for k, v in meta.items() if k != '_clock'}}
@@ -146,7 +171,10 @@ def status(source, user=None):
         payload['accounts'] = accounts
         payload['active_account_id'] = active_account_id
         payload['pending_new_account'] = pending_new_account
+        _LAST_STATUS_SNAPSHOT[scope] = dict(payload)
         return payload
+    finally:
+        lock.release()
 
 
 def display_identity(data):
@@ -670,7 +698,7 @@ def _background_warmup() -> None:
 def get_summary(request: Request):
     user = require_account(request)
     return {
-        'statuses': {key: status(key, user=user) for key in KEYS},
+        'statuses': {key: status(key, user=user, nonblocking=True) for key in KEYS},
         'checked_at': datetime.now(timezone.utc).isoformat(),
         'global_config_version': config_version(),
     }

@@ -18,7 +18,7 @@ from fengshen_http import HttpTransportError
 from fengshen_http_riders import DETAIL_DIRECT_EXPORT, detail_coverage_gap
 from rider_sources import QUERIES, validate_document
 
-MAX_BATCH_TEAMS = 25
+MAX_BATCH_TEAMS = 45
 SLOW_ACCOUNT_SECONDS = 8
 
 ACCOUNT_HEADERS = ['团队ID', '团队名称', '骑手ID', '收款方式', '收款账户', '收款账户姓名', '收款账户身份证']
@@ -69,6 +69,7 @@ def _account_rows(client, plan):
 
 
 def _write_account_xlsx(path, rows):
+    from workbook_policy import compression
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name('.' + path.stem + '.tmp.xlsx')
     book = Workbook(write_only=True)
@@ -77,7 +78,8 @@ def _write_account_xlsx(path, rows):
         sheet.append(ACCOUNT_HEADERS)
         for row in rows:
             sheet.append(row)
-        book.save(temporary)
+        with compression(1):
+            book.save(temporary)
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -392,6 +394,7 @@ def collect_batch_detail(client, collector, plans, root, log, cancelled, account
     scope_times = {}
     produced, account_written, info_written, batch_files = {}, [], [], []
     try:
+        # 第一遍切城合并完成「站点归属查询 + 收薪账户分页查询」，省去 11 城二次切城往返。
         for plan in plans:
             client.checkpoint()
             retries_before = getattr(client, 'rate_limited_count', 0)
@@ -400,20 +403,12 @@ def collect_batch_detail(client, collector, plans, root, log, cancelled, account
             selected = time.perf_counter()
             teams, agencies = _retry_city_mismatch(
                 client, plan.agency_id, lambda plan=plan: collector._teams(plan))
-            scope_times[plan.city] = (selected - started, time.perf_counter() - selected,
-                                      getattr(client, 'rate_limited_count', 0) - retries_before)
+            teams_done = time.perf_counter()
+            select_first = selected - started
+            teams_seconds = teams_done - selected
             scopes[plan.city] = (plan, teams, agencies)
             if hasattr(collector, '_batch_teams_cache'):
                 collector._batch_teams_cache[plan.agency_id] = (dict(teams), dict(agencies))
-        # 骑手信息优先导出：需要短信确认时，任务开始几秒内就提示，而不是让用户干等账户查询。
-        infos = _collect_rider_info(client, collector, plans, scopes, root, log)
-        info_written = list(infos.values())
-        for plan in plans:
-            client.checkpoint()
-            retries_before = getattr(client, 'rate_limited_count', 0)
-            select_started = time.perf_counter()
-            client.select_city(plan.agency_id)
-            select_seconds = time.perf_counter() - select_started
             timings = {}
             try:
                 path = _collect_account(client, plan, root, log, timings)
@@ -422,17 +417,16 @@ def collect_batch_detail(client, collector, plans, root, log, cancelled, account
             except Exception as exc:
                 log(f"[降级] {plan.city} · {month} 收薪账户分页查询失败，改为逐城市导出：{exc}")
             finally:
-                select_first, teams_seconds, retries_scope = scope_times[plan.city]
-                retries = retries_scope + getattr(client, 'rate_limited_count', 0) - retries_before
-                total = (select_first + teams_seconds + select_seconds
-                         + timings.get('query', 0) + timings.get('write', 0)
-                         + timings.get('validate', 0))
+                retries = getattr(client, 'rate_limited_count', 0) - retries_before
+                total = time.perf_counter() - started
                 if total >= SLOW_ACCOUNT_SECONDS:
                     log(f"[慢] {plan.city} · {month} 收薪账户批量查询 {total:.1f} 秒"
-                        f"（切城 {select_first + select_seconds:.1f} / 站点 {teams_seconds:.1f}"
+                        f"（切城 {select_first:.1f} / 站点 {teams_seconds:.1f}"
                         f" / 分页查询 {timings.get('query', 0):.1f}"
                         f" / 写盘校验 {timings.get('write', 0) + timings.get('validate', 0):.1f}"
                         f"，429 重试 {retries} 次）")
+        infos = _collect_rider_info(client, collector, plans, scopes, root, log)
+        info_written = list(infos.values())
         groups = _groups(plans, scopes)
         fields = collector._fields()
         for index, group in enumerate(groups, 1):

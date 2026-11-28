@@ -21,7 +21,10 @@ def open_values(path):
             sheetnames = list(book.sheet_names)
             def rows(self, name):
                 for row in book.get_sheet_by_name(name).to_python():
-                    yield tuple(_clean(value) for value in row)
+                    if '' in row:
+                        yield tuple(None if value == '' else value for value in row)
+                    else:
+                        yield tuple(row)
         yield Book()
         return
     from openpyxl import load_workbook

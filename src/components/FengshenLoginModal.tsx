@@ -66,6 +66,7 @@ export function FengshenLoginModal({
   const opening = useRef(false);
   const snoozeUntil = useRef(0);
   const dismissedChallengeRef = useRef<string | null>(null);
+  const alertedChallengeRef = useRef<string | null>(null);
   const initialFocusDone = useRef(false);
   const autoOpenEnabledRef = useRef(autoOpenEnabled);
   autoOpenEnabledRef.current = autoOpenEnabled;
@@ -139,10 +140,22 @@ export function FengshenLoginModal({
         !!next.challenge_id &&
         next.challenge_id === dismissedChallengeRef.current;
       if (
+        next.challenge_id &&
+        ['login_required', 'sms_sent', 'manual_required'].includes(next.stage || '') &&
+        alertedChallengeRef.current !== `${next.challenge_id}:${next.stage}`
+      ) {
+        alertedChallengeRef.current = `${next.challenge_id}:${next.stage}`;
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('workbench:fengshen-auth-alert', { detail: next }),
+          );
+        }
+      }
+      if (
         autoOpenEnabledRef.current &&
         next.challenge_id &&
         !isDismissedManual &&
-        Date.now() >= snoozeUntil.current &&
+        (next.stage === 'sms_sent' || Date.now() >= snoozeUntil.current) &&
         ['login_required', 'sms_sent', 'manual_required', 'sending', 'verifying'].includes(
           next.stage || '',
         )
@@ -276,16 +289,19 @@ export function FengshenLoginModal({
       initialFocusDone.current = false;
       return;
     }
-    if (initialFocusDone.current) return;
     const timer = window.setTimeout(() => {
+      const preferCode =
+        status?.stage === 'sms_sent' || !phoneRequired || !!status?.phone_mask;
       const target =
-        phoneRequired && !phone.trim() ? phoneInput.current : codeInput.current;
+        !preferCode && !phone.trim() ? phoneInput.current : codeInput.current;
       if (!target) return;
-      target.focus();
-      initialFocusDone.current = true;
+      if (!initialFocusDone.current || status?.stage === 'sms_sent') {
+        target.focus();
+        initialFocusDone.current = true;
+      }
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [open, status?.challenge_id, status?.state, phoneRequired, phone]);
+  }, [open, status?.challenge_id, status?.stage, status?.phone_mask, phoneRequired, phone]);
 
   useEffect(() => {
     if (!challengeActive || !status?.challenge_id) return;
@@ -352,15 +368,17 @@ export function FengshenLoginModal({
   const waiting = !!status?.challenge_id && status.state !== 'ready' && !releasing;
   const showForm = status?.state !== 'ready' && !releasing;
   const validPhone = !phoneRequired || /^1[3-9]\d{9}$/.test(phone);
+  const canSendWithSavedPhone =
+    waiting && !phone.trim() && !!status?.phone_mask;
   const canClickSend =
     !busy &&
     !offline &&
-    validPhone &&
+    (validPhone || canSendWithSavedPhone) &&
     (waiting ? !!status?.can_send : true);
   const canClickVerify =
     !busy &&
     !offline &&
-    (waiting ? code.length === 6 && validPhone : validPhone);
+    (waiting ? code.length === 6 && !!status?.can_verify : validPhone);
 
   const title = exportVerification ? '风神导出验证' : '风神登录验证';
   const phaseClass =
@@ -463,7 +481,7 @@ export function FengshenLoginModal({
                 event.preventDefault();
                 if (busy || offline) return;
                 if (waiting) {
-                  if (code.length === 6 && validPhone) {
+                  if (code.length === 6 && !!status?.can_verify) {
                     void command('verify');
                   }
                 } else {
@@ -501,7 +519,11 @@ export function FengshenLoginModal({
                       inputMode="tel"
                       autoComplete="off"
                       maxLength={11}
-                      placeholder="请输入 11 位风神绑定手机号"
+                      placeholder={
+                        status?.phone_mask
+                          ? `默认发送至 ${status.phone_mask}（可输入新号码覆盖）`
+                          : '请输入 11 位风神绑定手机号'
+                      }
                       value={phone}
                       onInput={event =>
                         setPhone(

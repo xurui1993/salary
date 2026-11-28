@@ -257,20 +257,17 @@ export function detectTaskNotifications(
       continue;
     }
 
-    if (wasRunning && WAITING_BLOCKED_STATUSES.has(record.status)) {
-      const needsAuth = record.status === 'waiting_login';
+    if (wasRunning && record.status === 'waiting_login') {
       alerts.push({
         key: dedupeKey,
         taskId: record.id,
         kind: 'blocked',
         status: record.status,
         title,
-        subtitle: needsAuth
-          ? '平台登录态已失效或需要扫码验证，请验证后继续执行'
-          : record.current_action || '任务暂停，需要人工确认后继续',
+        subtitle: '平台登录态已失效或需短信验证，请完成验证后继续执行',
         primarySystem,
         canOpenDir: false,
-        needsAuth,
+        needsAuth: true,
         createdAt: now,
       });
       continue;

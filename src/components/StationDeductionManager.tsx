@@ -122,28 +122,38 @@ export function StationDeductionManager({
 
   useEffect(() => {
     const controller = new AbortController();
-    apiFetch(`/api/workbench/deduction-profiles/${currentPlatform}`, { signal: controller.signal })
-      .then(async res => {
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || '扣款读取失败');
-        if (controller.signal.aborted) return;
-        setProfile((prev: any) => (dirty && prev ? prev : data));
-        setEntries((prev: any[]) => {
-          if (!dirty) return data.entries || [];
-          const map = new Map(prev.map(item => [item.key, item]));
-          return (data.entries || []).map((item: any) => map.get(item.key) || item);
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const loadProfiles = (attempt = 0) => {
+      apiFetch(`/api/workbench/deduction-profiles/${currentPlatform}`, { signal: controller.signal })
+        .then(async res => {
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.detail || '扣款读取失败');
+          if (controller.signal.aborted) return;
+          setProfile((prev: any) => (dirty && prev ? prev : data));
+          setEntries((prev: any[]) => {
+            if (!dirty) return data.entries || [];
+            const map = new Map(prev.map(item => [item.key, item]));
+            return (data.entries || []).map((item: any) => map.get(item.key) || item);
+          });
+          setCities((prev: any[]) => (dirty ? prev : data.cities || []));
+          setError('');
+        })
+        .catch(err => {
+          if (controller.signal.aborted) return;
+          if (attempt < 1) {
+            retryTimer = setTimeout(() => loadProfiles(attempt + 1), 800);
+            return;
+          }
+          setError(readErrorMessage(err, '扣款配置读取失败，请检查后台连接后重试'));
         });
-        setCities((prev: any[]) => (dirty ? prev : data.cities || []));
-        setError('');
-      })
-      .catch(err => {
-        if (controller.signal.aborted) return;
-        setProfile(null);
-        setEntries([]);
-        setCities([]);
-        setError(readErrorMessage(err, '扣款配置读取失败，请检查后台连接后重试'));
-      });
-    return () => controller.abort();
+    };
+
+    loadProfiles(0);
+    return () => {
+      if (retryTimer) clearTimeout(retryTimer);
+      controller.abort();
+    };
   }, [currentPlatform, directory.data?.stations?.length, directory.data?.fetched_at, directory.data?.status, reloadKey, dirty]);
 
   const displayProfile = profile;
@@ -159,8 +169,11 @@ export function StationDeductionManager({
   };
 
   const effectiveDirectoryCities = useMemo(
-    () => directory.data?.cities || [],
-    [directory.data?.cities],
+    () =>
+      directory.data?.cities?.length
+        ? directory.data.cities
+        : displayProfile?.directory?.cities || [],
+    [directory.data?.cities, displayProfile?.directory?.cities],
   );
 
   const activeColumns: string[] = useMemo(

@@ -114,6 +114,42 @@ class SessionVault:
 
     def clear(self):
         self.path.unlink(missing_ok=True)
+        self.clear_phone()
+
+    @property
+    def phone_path(self):
+        return self.path.with_name(self.path.name + ".phone")
+
+    def load_phone(self) -> str:
+        target = self.phone_path
+        if not target.exists():
+            return ""
+        try:
+            if target.is_symlink() or target.stat().st_size > 4096:
+                return ""
+            raw = self.crypt(target.read_bytes(), decrypt=True).decode("utf-8").strip()
+            return raw if re.fullmatch(r"1[3-9]\d{9}", raw) else ""
+        except Exception:
+            return ""
+
+    def save_phone(self, phone: str) -> None:
+        if not isinstance(phone, str) or not re.fullmatch(r"1[3-9]\d{9}", phone):
+            return
+        encrypted = self.crypt(phone.encode("utf-8"))
+        target = self.phone_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".phone.part", delete=False) as fp:
+                temporary = Path(fp.name)
+                fp.write(encrypted)
+            os.replace(temporary, target)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+    def clear_phone(self) -> None:
+        self.phone_path.unlink(missing_ok=True)
 
 
 class AuthBroker:
@@ -208,8 +244,11 @@ class AuthBroker:
                 raise AuthError("请先获取验证码；错误尝试次数过多时请重新登录")
             if action == "recheck" and not status["can_recheck"]:
                 raise AuthError("正在检查登录状态，请稍后重试")
-            if action == "send" and self.active.get("purpose") != "export" and not re.fullmatch(r"1[3-9]\d{9}", value):
-                raise AuthError("请输入有效的手机号码")
+            if action == "send" and self.active.get("purpose") != "export":
+                if not value:
+                    value = self.vault.load_phone()
+                if not re.fullmatch(r"1[3-9]\d{9}", value):
+                    raise AuthError("请输入有效的手机号码")
             if action == "verify" and not re.fullmatch(r"\d{6}", value):
                 raise AuthError("请输入六位短信验证码")
             if action == "cancel":

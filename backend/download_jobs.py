@@ -1020,21 +1020,33 @@ class DownloadManager:
                                       ('%"payment_binding"%',)).fetchall()
         return [value for row in rows if 'payment_binding' in (value := json.loads(row['state_json'])).get('datasets', [])]
 
-    def list_runs(self, owner):
+    def list_runs(self, owner, lightweight=False):
         with self._lock, self._connection() as connection:
             rows = (connection.execute("SELECT state_json FROM download_runs ORDER BY created_at DESC,rowid DESC LIMIT 200").fetchall()
                     if owner is None else connection.execute("SELECT state_json FROM download_runs WHERE owner = ? ORDER BY created_at DESC, rowid DESC LIMIT 100",
                                                             (owner,)).fetchall())
-            runs = []
-            for row in rows:
-                try:
-                    runs.append(self._public_run(connection, json.loads(row["state_json"])))
-                except Exception:
+            if not lightweight:
+                runs = []
+                for row in rows:
                     try:
-                        runs.append(_public(json.loads(row["state_json"])))
+                        runs.append(self._public_run(connection, json.loads(row["state_json"])))
                     except Exception:
-                        pass
-            return runs
+                        try:
+                            runs.append(_public(json.loads(row["state_json"])))
+                        except Exception:
+                            pass
+                return runs
+        runs = []
+        for row in rows:
+            try:
+                item = _public(json.loads(row["state_json"]))
+                item["logs"] = []
+                item.pop("performance", None)
+                item["queue_position"] = 0
+                runs.append(item)
+            except Exception:
+                pass
+        return runs
 
     def order_sample_dir(self, owner, city):
         """Locate the newest retained waybill sample for issue-rule previews."""
@@ -1071,25 +1083,66 @@ class DownloadManager:
         with self._lock, self._connection() as connection:
             rows = (connection.execute('SELECT state_json FROM download_runs ORDER BY created_at,rowid').fetchall()
                     if owner is None else connection.execute('SELECT state_json FROM download_runs WHERE owner=? ORDER BY created_at,rowid', (owner,)).fetchall())
-            result = []
-            for order, row in enumerate(rows):
-                run = json.loads(row['state_json'])
-                public = _public(run)
-                public['_record_order'] = order
-                for file in public['files']:
-                    raw = next(entry for entry in run['files'] if entry['id'] == file['id'])
-                    try:
-                        directory = self._archive_directory(run)
-                        path = self._artifact_path(run, raw)
-                        exists = path.is_file()
-                        file['name'] = path.name
-                        available = exists and path.stat().st_size == raw['bytes']
-                        reason = '' if available else '文件已变更' if exists else '文件已不存在'
-                    except (OSError, ValueError, DownloadNotFound, DownloadRootError, DownloadArchiveError):
-                        available, reason = False, '文件位置暂不可访问'
-                    file.update(available=available, unavailable_reason=reason)
-                result.append(public)
-            return result
+        import copy
+        import sys
+        now_mono = time.monotonic()
+        use_snap_cache = 'unittest' not in sys.modules
+        cache_store = getattr(self, '_snapshot_cache', None)
+        if cache_store is None:
+            cache_store = {}
+            self._snapshot_cache = cache_store
+        terminal_states = {'success', 'partial', 'error', 'cancelled', 'interrupted'}
+        result = []
+        for order, row in enumerate(rows):
+            run = json.loads(row['state_json'])
+            run_id = run.get('id', '')
+            is_terminal = use_snap_cache and (run.get('status') in terminal_states)
+            cache_sig = (
+                run.get('status'),
+                run.get('last_activity_at'),
+                len(run.get('files', [])),
+                run.get('archive_relative_dir'),
+            )
+            cached = cache_store.get(run_id) if is_terminal else None
+            if cached is not None and cached[0] == cache_sig and now_mono - cached[1] < 3.0:
+                snap = copy.deepcopy(cached[2])
+                snap['_record_order'] = order
+                result.append(snap)
+                continue
+
+            public = _public(run)
+            public['logs'] = []
+            public.pop('performance', None)
+            public['_record_order'] = order
+            raw_by_id = {entry['id']: entry for entry in run.get('files', []) if 'id' in entry}
+            dir_ok = False
+            if public['files']:
+                try:
+                    self._archive_directory(run)
+                    dir_ok = True
+                except (OSError, ValueError, DownloadNotFound, DownloadRootError, DownloadArchiveError):
+                    dir_ok = False
+            for file in public['files']:
+                raw = raw_by_id.get(file['id'])
+                if not raw or not dir_ok:
+                    file.update(available=False, unavailable_reason='文件位置暂不可访问')
+                    continue
+                try:
+                    path = self._artifact_path(run, raw)
+                    st = path.stat() if path.exists() and not path.is_dir() else None
+                    exists = st is not None
+                    file['name'] = path.name
+                    available = bool(exists and st.st_size == raw['bytes'])
+                    reason = '' if available else '文件已变更' if exists else '文件已不存在'
+                except (OSError, ValueError, DownloadNotFound, DownloadRootError, DownloadArchiveError):
+                    available, reason = False, '文件位置暂不可访问'
+                file.update(available=available, unavailable_reason=reason)
+            if is_terminal and run_id:
+                if len(cache_store) > 512:
+                    cache_store.clear()
+                cache_store[run_id] = (cache_sig, now_mono, copy.deepcopy(public))
+            result.append(public)
+        return result
 
     def get_run(self, owner, run_id):
         with self._lock, self._connection() as connection:

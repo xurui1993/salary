@@ -135,8 +135,9 @@ def _list_scope_owner(user):
 def runs(request: Request):
     user = require_account(request)
     owner = _list_scope_owner(user)
+    lightweight = request.query_params.get("full") != "1"
     try:
-        return {"runs": [_visible(run) for run in _call(lambda: get_manager().list_runs(owner))]}
+        return {"runs": [_visible(run) for run in _call(lambda: get_manager().list_runs(owner, lightweight=lightweight))]}
     except HTTPException as exc:
         if exc.status_code >= 500:
             return {"runs": []}

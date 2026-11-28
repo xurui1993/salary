@@ -1613,6 +1613,16 @@ def _write_guide_sheet(ws, main_ws, city, month):
 @profiled('abnormal_followup', 7, 'output_dir')
 def generate_abnormal_followup(binding_file, ub_file, price_file, archive_file, goods_file,
                                city, month, output_dir, log=None, cancelled=None, stamp=None):
+    """组装异常骑手跟进工作簿，返回成品文件 Path。"""
+    from followup_fast_io import generate_abnormal_followup_fast
+    return generate_abnormal_followup_fast(
+        binding_file, ub_file, price_file, archive_file, goods_file,
+        city, month, output_dir, log=log, cancelled=cancelled, stamp=stamp,
+    )
+
+
+def _legacy_generate_abnormal_followup(binding_file, ub_file, price_file, archive_file, goods_file,
+                                       city, month, output_dir, log=None, cancelled=None, stamp=None):
     """组装异常骑手跟进工作簿，返回成品文件 Path。
 
     参数：
@@ -1823,6 +1833,12 @@ def _sort_archive_sheet(ws):
 
 
 def build_followup_summaries(root, config, files, items, cancelled):
+    """多城市异常骑手跟进汇总：按月合并各城市成品，返回汇总文件条目。"""
+    from followup_fast_io import build_followup_summaries_fast
+    return build_followup_summaries_fast(root, config, files, items, cancelled)
+
+
+def _legacy_build_followup_summaries(root, config, files, items, cancelled):
     """多城市异常骑手跟进汇总：按月合并各城市成品，返回汇总文件条目。"""
     import hashlib
     if 'abnormal_followup' not in config.get('datasets', ()) or len(config.get('cities', ())) < 2:

@@ -665,6 +665,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   }
   const runsFingerprintRef = useRef('');
   const selectedRunFingerprintRef = useRef('');
+  const consecutiveRunsPollErrorsRef = useRef(0);
 
   useEffect(() => () => {
     attemptOpenController.current?.abort();
@@ -789,15 +790,21 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     return () => controller.abort();
   }, [getJson, workspaceId, optionVersion]);
 
-  // 任务从运行中翻转为终态时发一次系统通知（需浏览器通知权限）
+  // 仅在任务完成或失败时发送一次系统桌面通知（取消/停止不打扰）
   const notifyFinishedRuns = (nextRuns: DownloadRun[]) => {
     const previous = prevRunStatuses.current;
     for (const run of nextRuns) {
       const before = previous.get(run.id);
       if (!before || TERMINAL_STATUSES.has(before.toLowerCase()) || !TERMINAL_STATUSES.has(run.status.toLowerCase())) continue;
       const normalized = run.status.toLowerCase();
-      const title = ['success', 'succeeded', 'completed', 'complete'].includes(normalized) ? '下载任务已完成'
-        : normalized.includes('partial') ? '下载任务部分完成（含失败项）' : '下载任务已结束';
+      const isSuccess = ['success', 'succeeded', 'completed', 'complete'].includes(normalized);
+      const isFailure = ['error', 'failed', 'partial', 'interrupted'].some(k => normalized.includes(k));
+      if (!isSuccess && !isFailure) continue;
+      const title = isSuccess
+        ? '下载任务已完成'
+        : normalized.includes('partial')
+          ? '下载任务部分失败'
+          : '下载任务执行失败';
       const scope = run.cities.length > 2 ? `${run.cities.length} 个城市` : (run.cities.join('、') || '蓝橙全量');
       const body = `${scope} · ${run.datasets.length} 类资料${run.files?.length ? ` · ${run.files.length} 个文件` : ''}`;
       if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
@@ -817,9 +824,10 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       if (busy || controller.signal.aborted || document.visibilityState !== 'visible') return;
       busy = true;
       try {
-        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(25000)]);
         const data = await getJson(`${API_ROOT}/runs`, { signal });
         if (controller.signal.aborted) return;
+        consecutiveRunsPollErrorsRef.current = 0;
         const nextRuns: DownloadRun[] = Array.isArray(data.runs) ? data.runs : [];
         lastHasActive = nextRuns.some(run => !TERMINAL_STATUSES.has((run.status || '').toLowerCase()));
         const nextFp = buildTaskListFingerprint(
@@ -860,7 +868,22 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
         }
         if (!controller.signal.aborted) setPollError(prev => (prev ? '' : prev));
       } catch (error) {
-        if (!controller.signal.aborted) setPollError(error instanceof Error ? error.message : '暂时无法更新下载记录');
+        if (!controller.signal.aborted) {
+          consecutiveRunsPollErrorsRef.current += 1;
+          if (consecutiveRunsPollErrorsRef.current >= 2) {
+            const rawMsg = error instanceof Error ? error.message : '';
+            const errName = (error as { name?: string })?.name || '';
+            const friendly =
+              errName === 'TimeoutError' ||
+              errName === 'AbortError' ||
+              /timed out|timeout|aborted|signal is aborted/i.test(rawMsg)
+                ? '后台同步繁忙，恢复后自动刷新'
+                : /Failed to fetch|NetworkError|Load failed/i.test(rawMsg)
+                  ? '后台连接暂时中断，恢复后自动刷新'
+                  : rawMsg || '暂时无法更新下载记录';
+            setPollError(friendly);
+          }
+        }
       } finally {
         busy = false;
         if (!controller.signal.aborted) setLoadingHistory(false);
@@ -2037,7 +2060,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       {invalidBaizeMix && <p role="alert" className="wb-notice">发薪平台资料仅支持独立下载，请清除其他资料选择。</p>}
       {invalidXiaoxiangMix && <p role="alert" className="wb-notice">灯塔资料仅支持独立下载，请清除其他资料选择。</p>}
       {requestError && <div role="alert" className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700"><AlertCircle size={17} className="shrink-0 mt-0.5" />{requestError}<button type="button" aria-label="关闭错误提示" className="ml-auto shrink-0" onClick={() => setRequestError('')}><XCircle size={16} /></button></div>}
-      {pollError && <p role="status" className="text-xs text-amber-700">{pollError}。连接恢复后自动更新。</p>}
+      {pollError && <p role="status" className="text-xs text-amber-700">{pollError.includes('自动刷新') ? `${pollError}。` : `${pollError}，连接恢复后自动刷新。`}</p>}
       {uncertainRetry && <div role="status" className="rounded-lg bg-amber-50 border border-amber-200 p-3 text-sm text-amber-800"><p>上次失败项处理结果尚未确认，请先确认原请求。</p><button type="button" className={`${smallButton} mt-2`} disabled={retryPending} onClick={() => void retrySelected()}>{retryPending ? '正在确认…' : '重新确认原分项请求'}</button></div>}
 
       {runs.some(run => ['waiting_login', 'waiting_manual'].includes(run.phase || '')) && <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 border border-amber-200 p-3 text-sm text-amber-800"><span>有任务正在等待短信验证，请打开验证窗口输入验证码。</span><button type="button" className={smallButton} onClick={() => { selectRun(runs.find(run => ['waiting_login', 'waiting_manual'].includes(run.phase || ''))!); window.dispatchEvent(new CustomEvent('workbench:fengshen-verification')); }}>输入验证码</button></div>}
@@ -3813,18 +3836,95 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                   </div>))}</div>
                 </div>
               </details>}
-              {selectedRun.performance && <details className="wb-performance"><summary>底层运行诊断（耗时与内存）</summary>
-                <div className="wb-row wb-muted"><span>总耗时（含认证、汇总） {Number(selectedRun.performance.total_seconds ?? selectedRun.performance.elapsed_seconds ?? 0).toFixed(1)} 秒</span><span>排队 {Number(selectedRun.performance.queued_seconds || 0).toFixed(1)} 秒</span><span>汇总 {Number(selectedRun.performance.summary_seconds || 0).toFixed(1)} 秒</span><span>进程内存峰值采样 {(Number(selectedRun.performance.sampled_process_peak_rss_bytes || 0) / 1048576).toFixed(0)} MB</span></div>
-                <p className="wb-muted">下表为主流程所处阶段的时间；后台城市生成可能同时进行。“生成业务报表”阶段不是所有城市的计算总耗时，阶段与子任务不能相加。</p>
-                <button type="button" className="wb-button" onClick={() => saveDownloadBlob(new Blob([JSON.stringify({format_version:1,exported_at:new Date().toISOString(),task:{id:selectedRun.id,cities:selectedRun.cities,start:selectedRun.start,end:selectedRun.end,datasets:selectedRun.datasets,status:selectedRun.status},performance:selectedRun.performance},null,2)],{type:'application/json'}),`性能诊断_${selectedRun.id.slice(0,8)}.json`)}>保存本任务性能诊断（不含人员明细）</button>
-                {selectedRun.performance.stages?.source_row_filter && <p className="wb-muted">取分离过滤实际调用累计 {Number(selectedRun.performance.stages.source_row_filter.seconds).toFixed(2)} 秒（包含在上方总耗时内）</p>}
-                {selectedRun.performance.stages?.archive_projection && <p className="wb-muted">骑手档案格式化与排序 {Number(selectedRun.performance.stages.archive_projection.seconds).toFixed(2)} 秒（包含在归档阶段内）</p>}
-                {selectedRun.performance.scheduler && <p className="wb-muted">本地处理等待 {Number(selectedRun.performance.scheduler.local_queue_seconds).toFixed(2)} 秒；{selectedRun.performance.scheduler.collection_released_before_local_work ? '采集结束后已释放采集队列' : '本任务保持串行采集'}。平台采集串行，本地重任务按任务串行。</p>}
-                <dl>{Object.entries(selectedRun.performance.stages || {}).filter(([key]) => key.startsWith('phase:')).map(([key, value]) => <div className="wb-row wb-space" key={key}><dt>{phaseLabel(key.slice(6))}</dt><dd>{Number(value.seconds || 0).toFixed(2)} 秒</dd></div>)}</dl>
-                {!!selectedRun.performance.order_pipelines?.length && <div className="space-y-2">{selectedRun.performance.order_pipelines.map((orders, index) => <div key={index}><p className="font-medium">问题单处理{selectedRun.performance!.order_pipelines!.length > 1 ? ` · ${index + 1}` : ''}</p><p className="wb-muted">平台采集 {Number(orders.collection_seconds || 0).toFixed(2)} 秒 · 分批解析 {Number(orders.parser_seconds || 0).toFixed(2)} 秒</p><dl>{Object.entries(orders.timings || {}).filter(([key]) => key in ORDER_TIMING_LABELS).map(([key, seconds]) => <div className="wb-row wb-space" key={key}><dt>{ORDER_TIMING_LABELS[key]}</dt><dd>{Number(seconds).toFixed(2)} 秒</dd></div>)}</dl><p className="wb-muted">采集与处理可能并行，部分阶段包含子阶段，耗时不能直接相加。</p></div>)}</div>}
-                {!!selectedRun.performance.generators?.length && <div>{selectedRun.performance.generators.map((generator, index) => <div key={index}><p className="wb-muted">{datasetLabel(generator.name)}{generator.scope ? ` · ${generator.scope.city} · ${generator.scope.month}` : ` · 子任务 ${index + 1}`} · {Number(generator.elapsed_seconds || 0).toFixed(2)} 秒</p>{generator.name === 'abnormal_riders' && <p className="wb-muted pl-3">读取来源 {generator.stages?.read_sources ? `${Number(generator.stages.read_sources.seconds).toFixed(2)} 秒` : '未记录'} · 写入子表 {generator.stages?.write_sheets ? `${Number(generator.stages.write_sheets.seconds).toFixed(2)} 秒` : '未记录'} · 保存压缩 {generator.stages?.save_workbook ? `${Number(generator.stages.save_workbook.seconds).toFixed(2)} 秒` : '未记录'}（均包含在该子任务耗时内）</p>}</div>)}</div>}
-                {selectedRun.performance.source_cache && <p className="wb-muted">本任务解析缓存命中 {selectedRun.performance.source_cache.hits} 次；临时大表缓存 {selectedRun.performance.source_cache.spill_files || 0} 份、{((selectedRun.performance.source_cache.spill_bytes || 0) / 1048576).toFixed(1)} MB。任务结束自动清理；内存为服务进程采样，非任务独占。</p>}
-              </details>}
+              {selectedRun.performance && (() => {
+                const perf = selectedRun.performance;
+                const totalSec = Number(perf.total_seconds ?? perf.elapsed_seconds ?? 0);
+                const queueSec = Number(perf.queued_seconds || 0);
+                const summarySec = Number(perf.summary_seconds || 0);
+                const phaseEntries = Object.entries(perf.stages || {}).filter(
+                  ([key, value]) => key.startsWith('phase:') && Number((value as any)?.seconds || 0) >= 0.05,
+                );
+                const gens = perf.generators || [];
+                return (
+                  <details className="wb-performance">
+                    <summary>耗时诊断（总计 {totalSec.toFixed(1)} 秒）</summary>
+                    <div className="wb-row wb-muted">
+                      <span>总耗时 {totalSec.toFixed(1)} 秒</span>
+                      {queueSec >= 0.1 && <span>排队 {queueSec.toFixed(1)} 秒</span>}
+                      {summarySec >= 0.1 && <span>多城汇总 {summarySec.toFixed(1)} 秒</span>}
+                    </div>
+                    {phaseEntries.length > 0 && (
+                      <dl>
+                        {phaseEntries.map(([key, value]) => (
+                          <div className="wb-row wb-space" key={key}>
+                            <dt>{phaseLabel(key.slice(6))}</dt>
+                            <dd>{Number((value as any)?.seconds || 0).toFixed(1)} 秒</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    )}
+                    {gens.length > 0 && (
+                      <div className="space-y-1">
+                        {gens.length > 3 ? (
+                          <details className="text-xs">
+                            <summary className="cursor-pointer wb-muted">
+                              分城市生成明细（共 {gens.length} 项，单城最快 {Math.min(...gens.map(g => Number(g.elapsed_seconds || 0))).toFixed(1)} 秒 / 最慢 {Math.max(...gens.map(g => Number(g.elapsed_seconds || 0))).toFixed(1)} 秒）
+                            </summary>
+                            <div className="mt-1.5 space-y-1 pl-2">
+                              {gens.map((generator, index) => (
+                                <p key={index} className="wb-muted">
+                                  {datasetLabel(generator.name)}
+                                  {generator.scope ? ` · ${generator.scope.city} · ${generator.scope.month}` : ` · 子任务 ${index + 1}`} · {Number(generator.elapsed_seconds || 0).toFixed(1)} 秒
+                                </p>
+                              ))}
+                            </div>
+                          </details>
+                        ) : (
+                          gens.map((generator, index) => (
+                            <p key={index} className="wb-muted">
+                              {datasetLabel(generator.name)}
+                              {generator.scope ? ` · ${generator.scope.city} · ${generator.scope.month}` : ` · 子任务 ${index + 1}`} · {Number(generator.elapsed_seconds || 0).toFixed(1)} 秒
+                            </p>
+                          ))
+                        )}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      className="wb-button"
+                      onClick={() =>
+                        saveDownloadBlob(
+                          new Blob(
+                            [
+                              JSON.stringify(
+                                {
+                                  format_version: 1,
+                                  exported_at: new Date().toISOString(),
+                                  task: {
+                                    id: selectedRun.id,
+                                    cities: selectedRun.cities,
+                                    start: selectedRun.start,
+                                    end: selectedRun.end,
+                                    datasets: selectedRun.datasets,
+                                    status: selectedRun.status,
+                                  },
+                                  performance: perf,
+                                },
+                                null,
+                                2,
+                              ),
+                            ],
+                            { type: 'application/json' },
+                          ),
+                          `性能诊断_${selectedRun.id.slice(0, 8)}.json`,
+                        )
+                      }
+                    >
+                      导出诊断 JSON
+                    </button>
+                  </details>
+                );
+              })()}
               <details className="border-t border-slate-200 pt-3 text-xs text-slate-500"><summary className="cursor-pointer w-fit">任务信息与保存位置</summary><div className="mt-3 space-y-2"><p>编号：{selectedRun.archive_code || selectedRun.id.slice(0, 6).toUpperCase()}</p><p className="break-all">任务目录：{selectedRun.archive_relative_dir || '旧版任务保留原存放位置'}</p><p>城市：{selectedRun.cities.join('、')}</p><p>资料：{selectedRun.datasets.map(datasetLabel).join('、')}</p>{selectedRun.retry_of && <p>此任务处理原任务 {selectedRun.retry_of.slice(0, 6).toUpperCase()} 的未完成项。</p>}{selectedRun.recovery_of && <p>此任务恢复原有平台导出。</p>}{!activeRun && <button type="button" className={smallButton} disabled={rawBusy} onClick={() => void downloadRawBundle()}>下载已保留原始资料</button>}{selectedRun.last_activity_at && <p>最近进展：{displayTime(selectedRun.last_activity_at)}</p>}{!activeRun && <button type="button" className={smallButton} disabled={!!downloadingSummaryId} onClick={() => void downloadSummary()}>{downloadingSummaryId ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}下载说明</button>}</div></details>
 
               {!!selectedRun.logs?.length && <details className="border-t border-slate-200 pt-3 text-xs text-slate-600"><summary className="cursor-pointer w-fit">执行日志</summary><div className="mt-3 max-h-48 space-y-2 overflow-y-auto font-mono bg-slate-50 border border-slate-200 rounded-lg p-3">{selectedRun.logs.map((log, index) => <p key={index} className="break-words"><span className="mr-2 text-slate-400">{displayTime(log.time)}</span>{log.message}</p>)}</div></details>}

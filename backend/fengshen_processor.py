@@ -20,6 +20,8 @@ import time
 import random
 import pandas as pd
 from payroll_performance import read_excel, read_csv, timed, append_frame_rows, phase
+from payroll_fast_sheets import DeferredDeliveryWriter, FastSheetFallback, fast_read_excel_str_df
+from excel_styles import style_applier
 import numpy as np
 import openpyxl
 from datetime import datetime
@@ -190,6 +192,8 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
         log_callback(f"{prefix} {msg}\n", level)
 
     global_df_delivery = None
+    _deferred_delivery = None
+    _delivery_team_id_map = {}
     # 模板自动采集流程的可选补充资料规则；默认保留其他入口原有行为。
     force_no_price = bool(kwargs.get("force_no_price", False))
     skip_binding_check = bool(kwargs.get("skip_binding_check", False))
@@ -918,9 +922,10 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
         if not os.path.exists(template_path):
             raise FileNotFoundError(f"致命：模板文件找不到了。请确保包含 template 关键字的模板文件存在。")
 
-        log(f"开启多线程数据分发引擎: {os.path.basename(template_path)}", "SYSTEM")
+        log(f"加载薪资申请模板：{os.path.basename(template_path)}", "INFO")
         with timed("open_template_seconds", "加载工资模板"):
             wb1 = openpyxl.load_workbook(template_path)
+        _deferred_delivery = DeferredDeliveryWriter(out_folder)
         snapshot = kwargs.get('input_snapshot')
         if snapshot:
             # An uploaded template may be a previous result. Raw business rows
@@ -1070,26 +1075,47 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
             src = df[date_col] if (date_col and date_col in df.columns) else df.iloc[:, 0]
             return safe_parse_date(src).dt.day
 
+        def _write_delivery_subframe(ws, sheet_name, sub_df):
+            if (not is_xiaoxiang) and _deferred_delivery is not None and len(sub_df) > 2000:
+                _deferred_delivery.stage_dataframe(
+                    ws,
+                    sheet_name,
+                    sub_df,
+                    progress_cb=lambda txt: progress_callback(min(0.88, max(current_progress, 0.45)), txt),
+                )
+            else:
+                append_frame_rows(ws, sub_df)
+
         def split_write_sheet(wb, base_name, df, log_cb=None, date_col=None):
             """写入配送单；按 账单时间(日号) 级联拆分为多张「基础名+数据行数」子表。"""
             headers = list(df.columns)
             n = len(df)
+
+            if (not is_xiaoxiang) and n > 0:
+                _tid_col = next((c for c in headers if str(c).strip() == "团队ID"), None)
+                _tname_col = next((c for c in headers if str(c).strip() == "团队名称"), None)
+                if _tid_col is not None and _tname_col is not None:
+                    _pairs = df[[_tname_col, _tid_col]].dropna().drop_duplicates(subset=[_tname_col])
+                    for _tn, _ti in zip(_pairs[_tname_col], _pairs[_tid_col]):
+                        _tn_s = str(_tn).strip()
+                        if _tn_s and _tn_s not in _delivery_team_id_map:
+                            _delivery_team_id_map[_tn_s] = _ti
 
             if n == 0:
                 ws = fast_recreate_sheet(wb, base_name)
                 ws.append(headers)
                 _auto_fit_columns(ws)
                 if log_cb:
-                    log_cb(f"-> 📋 子表【{base_name}】无数据，仅写入表头", "INFO")
+                    log_cb(f"子表【{base_name}】无数据，仅写入表头", "INFO")
                 return
 
             # 1) 未超上限：单表，表名不变
             if n <= EXCEL_ROW_LIMIT:
                 ws = fast_recreate_sheet(wb, base_name)
                 ws.append(headers)
-                append_frame_rows(ws, df)
+                _write_delivery_subframe(ws, base_name, df)
                 if log_cb:
-                    log_cb(f"-> 📋 子表【{base_name}】写入 {n} 行", "INFO")
+                    log_cb(f"子表【{base_name}】已写入 {n:,} 行", "INFO")
                 return
 
             # 2) 超上限：按 账单时间 日号 级联拆分
@@ -1126,12 +1152,11 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                 sheet_name = f"{base_name}{cnt}"   # 如 配送单800000（不含表头）
                 ws = fast_recreate_sheet(wb, sheet_name)
                 ws.append(headers)
-                append_frame_rows(ws, df.loc[mask_list])
+                _write_delivery_subframe(ws, sheet_name, df.loc[mask_list])
                 pages += 1
                 if log_cb:
                     log_cb(
-                        f"-> 📋 子表【{sheet_name}】({label}) 写入 {cnt} 行"
-                        f"（{base_name} 共 {n} 行，已按日期分 {pages} 页）",
+                        f"子表【{sheet_name}】({label}) 已写入 {cnt:,} 行（共 {n:,} 行，第 {pages} 页）",
                         "INFO",
                     )
 
@@ -1368,8 +1393,19 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
             phase("source_loading", "加载核算业务资料")
             wb_name = os.path.basename(file_path)
             try:
+                is_price_archive = ("兼职价格档案" in wb_name or "价格档案" in wb_name)
+                is_payment_binding = (not is_price_archive) and ("支付绑定" in wb_name and not any(k in wb_name for k in dict1.keys()) and "欺诈单" not in wb_name and "配送费" not in wb_name)
+                is_rider_bill_only = (not is_price_archive and not is_payment_binding) and (
+                    ("骑手账单" in wb_name or kw == "骑手账单")
+                    and not any(k in wb_name for k in dict1.keys())
+                    and "欺诈单" not in wb_name
+                    and "配送费" not in wb_name
+                )
 
-                if file_path.lower().endswith('.csv'):
+                if is_price_archive or is_payment_binding or is_rider_bill_only:
+                    df_source = pd.DataFrame()
+                elif file_path.lower().endswith('.csv'):
+                    is_csv_source = True
                     try:
                         df_source = read_csv(file_path, encoding='gbk', dtype=str, low_memory=False)
                         if len(df_source.columns) <= 2: df_source = read_csv(file_path, encoding='gbk', sep='\t',
@@ -1379,63 +1415,61 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                         if len(df_source.columns) <= 2: df_source = read_csv(file_path, encoding='utf-8', sep='\t',
                                                                                 dtype=str)
                 else:
+                    is_csv_source = False
                     df_source = read_excel(file_path, dtype=object)
 
-                for col in df_source.columns: 
-                    # fast check if column is already numeric and doesn't need string stripping
-                    col_type = df_source[col].dtype
-                    if not pd.api.types.is_object_dtype(col_type):
-                        pass # Keep numeric as is
-                    else:
-                        # Use _safe_str_apply to prevent large number scientific notation and strip strings
-                        df_source[col] = df_source[col].apply(_safe_str_apply)
-                
-                    # Fast sample string length check
-                    if pd.api.types.is_object_dtype(df_source[col]):
-                        sample = df_source[col].dropna()
-                        sample = sample[sample != ""]
-                        if not sample.empty:
-                            # only check first 1000 for length to speed up
-                            max_len = sample.head(1000).str.len().max()
-                            if max_len >= 15:
-                                continue  # Skip numeric conversion for this column to preserve ID card precision
+                if not (is_price_archive or is_payment_binding or is_rider_bill_only):
+                    is_csv_file = file_path.lower().endswith('.csv')
+                    for col in df_source.columns:
+                        col_type = df_source[col].dtype
+                        if is_csv_file and pd.api.types.is_object_dtype(col_type):
+                            df_source[col] = df_source[col].fillna("").str.strip(' ="\t\r\n')
+                        elif pd.api.types.is_object_dtype(col_type):
+                            df_source[col] = df_source[col].apply(_safe_str_apply)
 
-                    try:
-                        s_replaced = df_source[col].copy()
-                        if pd.api.types.is_object_dtype(s_replaced):
-                            s_replaced.replace("", np.nan, inplace=True)
-                        s_num = pd.to_numeric(s_replaced)
-                    
-                        # 自动转换为数字格式，因为需要保留常规数值类型
-                        # 只需校验是否为数字
-                        if not s_num.isna().any() or (pd.api.types.is_object_dtype(s_replaced) and s_replaced.isna().equals(s_num.isna())):
-                            df_source[col] = s_num
-                    except Exception:
-                        pass
+                        if pd.api.types.is_object_dtype(df_source[col]):
+                            sample = df_source[col].dropna()
+                            sample = sample[sample != ""]
+                            if not sample.empty:
+                                max_len = sample.head(1000).str.len().max()
+                                if max_len >= 15:
+                                    continue
+
+                        try:
+                            s_replaced = df_source[col]
+                            if pd.api.types.is_object_dtype(s_replaced):
+                                s_replaced = s_replaced.replace("", np.nan)
+                            s_num = pd.to_numeric(s_replaced)
+                            if not s_num.isna().any() or (pd.api.types.is_object_dtype(s_replaced) and s_replaced.isna().equals(s_num.isna())):
+                                df_source[col] = s_num
+                        except Exception:
+                            pass
 
                 phase("matching", "匹配骑手与核算明细")
-                if "兼职价格档案" in wb_name or "价格档案" in wb_name:
+                if is_price_archive:
                     try:
                         if not file_path.lower().endswith('.csv'):
                             try:
-                                df_price = read_excel(file_path, sheet_name="兼职价格档案明细", dtype=object)
-                            except:
-                                df_price = read_excel(file_path, sheet_name=0, dtype=object)
-                        
-                            def _safe_str(x):
-                                # 处理逻辑：_safe_str 的主要执行逻辑
-                                if pd.isna(x): return ""
-                                if isinstance(x, (int, float)):
-                                    return format(x, ".0f") if float(x) == int(x) else str(x)
-                                return str(x).strip(' ="\t\r\n')
-                            
-                            for col in df_price.columns:
-                                df_price[col] = df_price[col].apply(_safe_str)
+                                df_price, _ = fast_read_excel_str_df(file_path, sheet_name="兼职价格档案明细")
+                            except (FastSheetFallback, Exception):
+                                try:
+                                    df_price = read_excel(file_path, sheet_name="兼职价格档案明细", dtype=object)
+                                except Exception:
+                                    df_price = read_excel(file_path, sheet_name=0, dtype=object)
+                                for col in df_price.columns:
+                                    df_price[col] = df_price[col].apply(_safe_str_apply)
                         else:
-                            df_price = df_source.copy()
-                    except Exception as e:
-                        log(f"缺少外部映射依赖 [{wb_name}]，尝试使用预设参数", "WARN")
-                        df_price = df_source.copy()
+                            try:
+                                df_price = read_csv(file_path, encoding='gbk', dtype=str, low_memory=False)
+                            except UnicodeDecodeError:
+                                df_price = read_csv(file_path, encoding='utf-8', dtype=str, low_memory=False)
+                            for col in df_price.columns:
+                                df_price[col] = df_price[col].fillna("").str.strip(' ="\t\r\n')
+                    except Exception:
+                        log(f"读取价格档案 [{wb_name}] 出现异常，尝试回退解析", "WARN")
+                        df_price = read_excel(file_path, dtype=object)
+                        for col in df_price.columns:
+                            df_price[col] = df_price[col].apply(_safe_str_apply)
 
                     date_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() in ['日期', '账单时间', '时间']), next((i for i, c in enumerate(df_price.columns) if '日期' in str(c) or '账单时间' in str(c) or '时间' in str(c)), None))
                     station_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() in ['站点名称', '团队名称']), next((i for i, c in enumerate(df_price.columns) if '站点名称' in str(c) or '团队名称' in str(c)), next((i for i, c in enumerate(df_price.columns) if ('团队' in str(c) or '站点' in str(c) or '营业部' in str(c)) and 'id' not in str(c).lower()), None)))
@@ -1474,7 +1508,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                         except Exception:
                             pass
 
-                    log(f"-> 🎯 规则权重表注入成功！(新主键 {len(price_mapping_idcard)} 个，旧主键 {len(price_mapping_id)} 个)", "INFO")
+                    log(f"价格档案加载完成：身份证主键 {len(price_mapping_idcard):,} 条，骑手ID主键 {len(price_mapping_id):,} 条", "INFO")
                     processed_count += 1
                     current_progress += progress_step
                     msg = random.choice(theme.get('msg_empty', ["正在处理"])) if 'theme' in locals() and 'msg_empty' in theme else "正在处理"
@@ -1529,9 +1563,8 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                             for rid, date, team, name in zip(rider_list, date_list,
                                                              df_source.iloc[:, team_col_idx], df_source.iloc[:, name_col_idx]):
                                 record_daily_name(source_name_riders, date, team, name, rid)
-                        combined_series = pd.Series(rider_list) + "|" + pd.Series(date_list)
-                        mask_valid = combined_series.isin(valid_riders_dates)
-                        df_source = df_source[mask_valid].copy()
+                        mask_valid = [f"{r}|{d}" in valid_riders_dates for r, d in zip(rider_list, date_list)]
+                        df_source = df_source.loc[mask_valid].copy()
                     except Exception as e:
                         log(f"拦截点: 数据流水线捕获错误 {str(e)}", "WARN")
 
@@ -1632,7 +1665,10 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                             mask_timeout_match = wb_series.isin(dict2_timeout) & (wb_series != "")
                             status_series[mask_timeout_match] = "完成单-超时"
 
-                            df_source["是否欺诈单"] = wb_series.apply(lambda x: "是" if x in dictp_fraud else "否")
+                            if dictp_fraud:
+                                df_source["是否欺诈单"] = np.where(wb_series.isin(dictp_fraud) & (wb_series != ""), "是", "否")
+                            else:
+                                df_source["是否欺诈单"] = "否"
                         else:
                             df_source["是否欺诈单"] = "否"
 
@@ -1646,7 +1682,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
 
                     wb_col_name = find_wb_col(df_source.columns)
                     if wb_col_name:
-                        clean_waybills = df_source[wb_col_name].apply(clean_wb_str)
+                        clean_waybills = df_source[wb_col_name] if wb_col_name == '运单号' else df_source[wb_col_name].apply(clean_wb_str)
                         mask_dup = clean_waybills.isin(existing_waybills["配送单"].keys())
                         df_dups = df_source[mask_dup].copy()
                         df_source = df_source[~mask_dup].copy()
@@ -1728,7 +1764,17 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                     # 写入「配送单」子表：按 账单时间(日号) 级联拆分，子表名 = 配送单 + 数据行数(不含表头)
                     split_write_sheet(wb1, delivery_sheet_name, df_source, log_cb=log, date_col="账单时间")
 
-                    global_df_delivery = df_source.copy()
+                    if is_xiaoxiang:
+                        global_df_delivery = df_source.copy()
+                    else:
+                        _gdf_cols = [
+                            c for c in df_source.columns
+                            if any(
+                                k in str(c).lower()
+                                for k in ("账单时间", "时间", "日期", "团队", "站点", "骑手", "姓名", "身份证", "证件", "状态", "欺诈")
+                            )
+                        ]
+                        global_df_delivery = df_source[_gdf_cols].copy() if _gdf_cols else df_source.copy()
 
                     # 生成/更新【基础配送费】扩展子表（矩阵透视结构：第1列为团队名称，横向为订单标签，数值为基础配送费）
                     # 小象：配送单为统计型汇总数据，无「订单标签/基础配送费」字段，跳过生成并移除模板空表
@@ -2564,30 +2610,50 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
 
                 elif "支付绑定" in wb_name:
                     try:
-                        xls = pd.ExcelFile(file_path)
-                        target_sheet = None
-                        for sheet in xls.sheet_names:
-                            if "绑定情况" in sheet or "绑定" in sheet:
-                                target_sheet = sheet
-                                break
-                        if not target_sheet:
-                            for sheet in xls.sheet_names:
-                                df_temp = read_excel(file_path, sheet_name=sheet, nrows=5)
-                                if any("绑定" in str(c) for c in df_temp.columns):
-                                    target_sheet = sheet
-                                    break
-                        if not target_sheet: target_sheet = xls.sheet_names[0]
+                        if not file_path.lower().endswith('.csv'):
+                            try:
+                                df_bind_status, target_sheet = fast_read_excel_str_df(
+                                    file_path,
+                                    prefer_sheet_keywords=("绑定情况", "绑定"),
+                                    header_probe_keyword="绑定",
+                                )
+                            except (FastSheetFallback, Exception):
+                                xls = pd.ExcelFile(file_path)
+                                target_sheet = None
+                                for sheet in xls.sheet_names:
+                                    if "绑定情况" in sheet or "绑定" in sheet:
+                                        target_sheet = sheet
+                                        break
+                                if not target_sheet:
+                                    for sheet in xls.sheet_names:
+                                        df_temp = read_excel(file_path, sheet_name=sheet, nrows=5)
+                                        if any("绑定" in str(c) for c in df_temp.columns):
+                                            target_sheet = sheet
+                                            break
+                                if not target_sheet:
+                                    target_sheet = xls.sheet_names[0]
+                                xls.close()
+                                df_bind_status = read_excel(file_path, sheet_name=target_sheet, dtype=object)
+                                for c in df_bind_status.columns:
+                                    df_bind_status[c] = df_bind_status[c].apply(_safe_str_apply)
+                        else:
+                            target_sheet = wb_name
+                            try:
+                                df_bind_status = read_csv(file_path, encoding='gbk', dtype=str, low_memory=False)
+                            except UnicodeDecodeError:
+                                df_bind_status = read_csv(file_path, encoding='utf-8', dtype=str, low_memory=False)
+                            for c in df_bind_status.columns:
+                                df_bind_status[c] = df_bind_status[c].fillna("").str.strip(' ="\t\r\n')
 
-                        df_bind_status = read_excel(file_path, sheet_name=target_sheet, dtype=object)
-                        for c in df_bind_status.columns: df_bind_status[c] = df_bind_status[c].apply(_safe_str_apply)
-                                
                         df_bind_status_obj = df_bind_status.astype(object)
                         df_bind_status_obj[pd.isna(df_bind_status_obj)] = None
                         df_bind_status = df_bind_status_obj
-                        log(f"-> 🎯 源数据寻址定标成功，锁定特征区：【{target_sheet}】！", "INFO")
+                        log(f"已读取骑手支付绑定子表：【{target_sheet}】（{len(df_bind_status):,} 行）", "INFO")
                     except Exception as e:
-                        log(f"尝试读取【绑定情况】表失败，回退使用默认表: {e}", "WARN")
-                        df_bind_status = df_source.copy()
+                        log(f"读取【绑定情况】表异常，回退使用默认表: {e}", "WARN")
+                        df_bind_status = read_excel(file_path, dtype=object)
+                        for c in df_bind_status.columns:
+                            df_bind_status[c] = df_bind_status[c].apply(_safe_str_apply)
 
                     city_col_candidates = [c for c in df_bind_status.columns if any(k in str(c) for k in ["城市", "业务城市", "站点", "团队"])]
                 
@@ -3813,8 +3879,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
             for rec in daily_intercept_records:
                 ws_daily_intercept.append(list(rec))
 
-        log(">>> 即将执行 GC (垃圾回收) 释放缓存页资源...", "SYSTEM")
-        progress_callback(0.90, "执行内存碎片回收与冗余空闲清退...")
+        progress_callback(0.90, "正在整理工作表结构与列状态...")
         from openpyxl.utils import get_column_letter
         for ws in wb1.worksheets:
             if ws.title == "基础配送费":
@@ -4152,10 +4217,10 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
             _sp_hfill = _SpFill(start_color="F8CBAD", end_color="F8CBAD", fill_type="solid")
             for _sp_ws in wb_special.worksheets:
                 _sp_ws.freeze_panes = 'A2'
+                _apply_sp = style_applier(_sp_ws, font=_sp_font, alignment=_sp_align)
                 for _sp_row in _sp_ws.iter_rows():
                     for _sp_cell in _sp_row:
-                        _sp_cell.font = _sp_font
-                        _sp_cell.alignment = _sp_align
+                        _apply_sp(_sp_cell)
                 for _sp_cell in _sp_ws[1]:
                     if _sp_cell.value is not None:
                         _sp_cell.fill = _sp_hfill
@@ -4204,10 +4269,11 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                     max_scan_rows = 5000 
                     
                     # 遍历并设置所有非空单元格居中
+                    _apply_center = style_applier(ws_to_format, alignment=center_alignment)
                     for row in ws_to_format.iter_rows():
                         for cell in row:
                             if cell.value is not None:
-                                cell.alignment = center_alignment
+                                _apply_center(cell)
                                 
                     # 自适应列宽（小象超市业务城市默认取消所有子表自动调整列宽，保留模板默认列宽；
                     # 但「蓝橙单价报备」为程序生成表，需按内容自动适配列宽）
@@ -4242,14 +4308,14 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                         if isinstance(cell.value, (int, float)) and cell.value >= 1e10:
                             cell.number_format = '0'
 
-            log(">>> ✨ 排版美化完成：已自动应用全局居中与列宽适配", "SUCCESS")
+            log("工作表格式与列宽整理完成", "INFO")
         except Exception as e:
             log(f"排版美化过程发生错误: {str(e)}", "WARN")
 
         if is_xiaoxiang and "日单量" in wb1.sheetnames:
             del wb1["日单量"]
 
-        progress_callback(0.98, "数据沙盒封装成功并对齐校验，安全下盘磁盘文件...")
+        progress_callback(0.98, "正在保存工资表文件...")
         # 强制工作簿为自动计算 + 打开时完整重算，避免用户本机 Excel 处于手动计算模式时
         # 公式结果不显示、需按 F9 才刷新的问题。
         wb1.calculation.calcMode = "auto"
@@ -4274,11 +4340,11 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                         return ""
                     for _r in range(4, _maxr + 1):
                         _ws_inc.cell(row=_r, column=1).value = _city_of(_ws_inc.cell(row=_r, column=2).value)
-                    log(">>> 📌 配送所得表业务城市(A列)已按站点名称静态计算写入，打开即显示，无需F9", "INFO")
+                    log("配送所得表业务城市(A列)已按站点名称写入", "INFO")
                 else:
-                    # 普通城市：从「配送单」构建 团队名称 -> 团队ID 映射，静态反查填入 A列
-                    _team_id_map = {}
-                    if "配送单" in wb1.sheetnames:
+                    # 普通城市：优先复用写入配送单时预构建的映射，兜底扫描单表「配送单」
+                    _team_id_map = dict(_delivery_team_id_map)
+                    if not _team_id_map and "配送单" in wb1.sheetnames:
                         _ws_del = wb1["配送单"]
                         _d_hdr = [str(c.value).strip() if c.value is not None else "" for c in _ws_del[1]]
                         _d_tid_idx = next((i for i, h in enumerate(_d_hdr) if h == "团队ID"), None)
@@ -4297,7 +4363,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                         if _b in _team_id_map:
                             _ws_inc.cell(row=_r, column=1).value = _team_id_map[_b]
                             _filled += 1
-                    log(f">>> 📌 配送所得表团队ID(A列)已按配送单静态反查填入 {_filled} 行", "INFO")
+                    log(f"配送所得表团队ID(A列)已匹配写入 {_filled} 行", "INFO")
         except Exception as e:
             log(f"配送所得表A列静态化失败(不影响其余功能): {e}", "WARN")
 
@@ -4512,27 +4578,28 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
 
         phase("saving", "保存工资工作簿")
         with timed("save_workbooks_seconds", "保存工资工作簿"):
-            wb1.save(final_save_path)
-        
-        log(">>> 🎯 核心指纹MD5与本地源验证匹配，数据链路干净！", "SUCCESS")
+            if _deferred_delivery is not None:
+                _deferred_delivery.save_workbook(wb1, final_save_path, progress_cb=progress_callback)
+            else:
+                wb1.save(final_save_path)
 
         if intercept_records or daily_intercept_records:
             _ic_total = len(intercept_records) + len(daily_intercept_records)
-            log(f">>> 🚨 重放攻击警告：防洪坝成功阻挡 {_ic_total} 次重复特征侵入！(配送单类 {len(intercept_records)} + 日维度单量 {len(daily_intercept_records)})", "ERROR")
+            log(f"历史重复拦截：共过滤 {_ic_total} 条重复记录（配送单 {len(intercept_records)} 条 / 日维度单量 {len(daily_intercept_records)} 条）", "WARN")
 
         elapsed_time = time.time() - start_time
         stats_info["elapsed_time"] = round(elapsed_time, 2)
         stats_info["intercepted"] = (len(intercept_records) if 'intercept_records' in locals() else 0) + (len(daily_intercept_records) if 'daily_intercept_records' in locals() else 0)
         stats_info["unbound"] = len(unbound_records) if 'unbound_records' in locals() else 0
         stats_info["no_price"] = len(no_price_records) if 'no_price_records' in locals() else 0
-        
-        log(f">>> {random.choice(theme['msg_end'])}", "SYSTEM")
-        log(f"事件总循环驻留时长: {elapsed_time:.2f} 秒")
-        log(f"本地二进制对象封包构建输出位于: {out_folder}", "INFO")
-        progress_callback(1.00, "周期月结数据分析架构全部收尾完毕！")
+
+        log(f"工作簿已生成（耗时 {elapsed_time:.1f} 秒）：{save_name}", "SUCCESS")
+        progress_callback(1.00, "工资表生成完成")
         finish_callback("success", out_folder, stats_info)
     except Exception as e:
+        if _deferred_delivery is not None:
+            _deferred_delivery.cleanup()
         import traceback
-        log(f"执行错误退出: {str(e)}\n{traceback.format_exc()}", "ERROR")
-        progress_callback(0, "数据核心管线错误崩溃 (SIGKILL)")
+        log(f"核算执行异常: {str(e)}\n{traceback.format_exc()}", "ERROR")
+        progress_callback(0, "核算执行中断")
         finish_callback("error", str(e), None)

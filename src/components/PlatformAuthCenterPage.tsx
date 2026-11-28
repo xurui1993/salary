@@ -99,7 +99,23 @@ export function PlatformAuthCenterPage({
   const onToastRef = useRef(onToast);
   onToastRef.current = onToast;
 
-  const [statuses, setStatuses] = useState<Record<string, PlatformRawAuthStatus>>({});
+  const [statuses, setStatuses] = useState<Record<string, PlatformRawAuthStatus>>(() => {
+    try {
+      const raw = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('wb_platform_auth_cache_v1') : null;
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return {};
+      const hydrated: Record<string, PlatformRawAuthStatus> = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        if (v && typeof v === 'object') {
+          hydrated[k] = { ...(v as PlatformRawAuthStatus), busy: false, offline: false };
+        }
+      }
+      return hydrated;
+    } catch {
+      return {};
+    }
+  });
   const [baizeAccount, setBaizeAccount] = useState<BaizeAccountMeta | null>(null);
   const [activeSessionKey, setActiveSessionKey] = useState<string>('');
   const [focusedPlatformKey, setFocusedPlatformKey] = useState<string>('');
@@ -202,6 +218,13 @@ export function PlatformAuthCenterPage({
 
   useEffect(() => {
     window.dispatchEvent(new CustomEvent('workbench:platform-statuses', { detail: statuses }));
+    try {
+      if (typeof sessionStorage !== 'undefined' && Object.keys(statuses).length > 0) {
+        sessionStorage.setItem('wb_platform_auth_cache_v1', JSON.stringify(statuses));
+      }
+    } catch {
+      // ignore storage quota errors
+    }
   }, [statuses]);
 
   const extractRequestedSource = (detail: unknown): string => {
@@ -416,6 +439,8 @@ export function PlatformAuthCenterPage({
   }, [active, statuses.baize?.session_version, apiFetch]);
 
   useEffect(() => {
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    let staggerIdx = 0;
     for (const { key } of PLATFORM_AUTH_REGISTRY) {
       const st = statuses[key];
       const version = st?.session_version;
@@ -426,28 +451,33 @@ export function PlatformAuthCenterPage({
         !st.offline &&
         ['saved', 'partial'].includes(st.state || '') &&
         !locksRef.current.has(key) &&
-        !checkedVersionsRef.current.has(key + version) &&
-        acquireLock(key, 'verify')
+        !checkedVersionsRef.current.has(key + version)
       ) {
-        checkedVersionsRef.current.add(key + version);
-        const controller = new AbortController();
-        verifyControllersRef.current.set(key, controller);
-        const timeoutId = setTimeout(
-          () => controller.abort(),
-          key === 'xiaoxiang' ? 45000 : 20000,
-        );
-        fetchRef
-          .current(`/api/fengshen-downloads/platform-auth/${key}/check${key === 'xiaoxiang' ? '?deep=true' : ''}`, {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({}),
-            signal: controller.signal,
-          })
-          .then(async response => {
-            const payload = await response.json().catch(() => null);
-            if (!response.ok || !payload || typeof payload !== 'object') {
-              const detail =
+        const delayMs = staggerIdx * 200;
+        staggerIdx += 1;
+        const launchTimer = setTimeout(() => {
+          if (checkedVersionsRef.current.has(key + version) || !acquireLock(key, 'verify')) {
+            return;
+          }
+          checkedVersionsRef.current.add(key + version);
+          const controller = new AbortController();
+          verifyControllersRef.current.set(key, controller);
+          const timeoutId = setTimeout(
+            () => controller.abort(),
+            key === 'xiaoxiang' ? 45000 : 20000,
+          );
+          fetchRef
+            .current(`/api/fengshen-downloads/platform-auth/${key}/check${key === 'xiaoxiang' ? '?deep=true' : ''}`, {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({}),
+              signal: controller.signal,
+            })
+            .then(async response => {
+              const payload = await response.json().catch(() => null);
+              if (!response.ok || !payload || typeof payload !== 'object') {
+                const detail =
                 payload && typeof payload.detail === 'string' ? payload.detail : '';
               const err = new Error(detail || '操作未完成，请稍候再试。') as Error & {
                 status?: number;
@@ -478,8 +508,13 @@ export function PlatformAuthCenterPage({
             }
             releaseLock(key, 'verify');
           });
+        }, delayMs);
+        timers.push(launchTimer);
       }
     }
+    return () => {
+      timers.forEach(clearTimeout);
+    };
   }, [statuses]);
 
   useEffect(() => {

@@ -81,13 +81,22 @@ export function syncStoredWorkspaceId(wid: string | undefined | null): void {
   }
 }
 
-async function authJson<T>(url: string, method = 'GET', body?: unknown): Promise<T> {
+async function authJson<T>(
+  url: string,
+  method = 'GET',
+  body?: unknown,
+  timeoutMs = 10000,
+): Promise<T> {
   const init: RequestInit = {
     method,
     credentials: 'same-origin',
     cache: 'no-store',
     headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal:
+      typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(timeoutMs)
+        : undefined,
   };
   const res = await fetch(url, init);
   let data: any = null;
@@ -110,11 +119,27 @@ async function authJson<T>(url: string, method = 'GET', body?: unknown): Promise
 }
 
 export async function fetchWorkspaceSession(): Promise<WorkspaceSessionState> {
-  const state = await authJson<WorkspaceSessionState>('/api/auth/session');
-  if (state.authenticated && state.user) {
-    syncStoredWorkspaceId(state.user.effective_workspace);
+  let lastError: unknown = null;
+  const delays = [0, 450, 1100];
+  for (let i = 0; i < delays.length; i += 1) {
+    if (delays[i] > 0) {
+      await new Promise(resolve => setTimeout(resolve, delays[i]));
+    }
+    try {
+      const state = await authJson<WorkspaceSessionState>('/api/auth/session', 'GET', undefined, 8000);
+      if (state.authenticated && state.user) {
+        syncStoredWorkspaceId(state.user.effective_workspace);
+      }
+      return state;
+    } catch (err) {
+      lastError = err;
+      const status = (err as { status?: number })?.status;
+      if (status && status >= 400 && status < 500) {
+        break;
+      }
+    }
   }
-  return state;
+  throw lastError ?? new Error('会话状态读取超时');
 }
 
 export async function switchToHostAdmin(): Promise<WorkspaceSessionState> {

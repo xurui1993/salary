@@ -121,7 +121,7 @@ def calculation_context(directory,batch_id='',on_stage=None,verified_inputs=None
     _slots.acquire();session.wait_seconds=time.perf_counter()-waiting
     token=_current.set(session)
     try:
-        with compression(6):yield session
+        with compression(1):yield session
     except BaseException:
         session.status='error';raise
     finally:

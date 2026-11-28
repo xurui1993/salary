@@ -5,8 +5,11 @@ PHASES = {'queued':'排队中','preparing':'准备中','waiting_collection':'等
           'completed':'文件已下载','failed':'获取失败','cancelled':'已停止'}
 
 
+_SILENT_DETAILS = {'等待下载', '排队中', '准备中', '正在准备关联来源资料', '等待采集资源'}
+
+
 def material_log_changes(materials, previous):
-    """Emit named transitions only; changes in unrelated run percentages are silent."""
+    """Emit named transitions only; skip low-signal queue/idle noise."""
     current = {}
     messages = []
     for row in materials:
@@ -16,7 +19,7 @@ def material_log_changes(materials, previous):
             if group['status'] in ('error', 'interrupted'): detail = '获取失败，请重试；已有文件保留'
             if group['status'] == 'cancelled': detail = '已停止，已有文件保留'
             current[key] = (group['status'], detail)
-            if previous.get(key) != current[key]:
+            if previous.get(key) != current[key] and detail not in _SILENT_DETAILS:
                 messages.append(f"【{row['label']} · {group['label']}】{detail}")
     return messages, current
 

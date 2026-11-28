@@ -135,8 +135,9 @@ const showDesktopNotification = (title: string, body: string) => {
 export default function App() {
   const [session, setSession] = useState<WorkspaceSessionState | null>(null);
   const [loadingSession, setLoadingSession] = useState(true);
+  const [sessionBootError, setSessionBootError] = useState(false);
 
-  const refreshSession = async () => {
+  const refreshSession = async (isInitialBoot = false) => {
     try {
       const next = await fetchWorkspaceSession();
       if (next?.global_config) {
@@ -145,17 +146,29 @@ export default function App() {
           setGlobalWorkbenchConfig(next.global_config);
         }
       }
+      setSessionBootError(false);
       setSession(next);
+      setLoadingSession(false);
     } catch {
-      // keep previous or null on transient startup delay
-    } finally {
+      if (isInitialBoot) {
+        setSessionBootError(true);
+      }
       setLoadingSession(false);
     }
   };
 
   useEffect(() => {
-    void refreshSession();
+    void refreshSession(true);
   }, []);
+
+  // Automatically recover if backend was still warming up on first load
+  useEffect(() => {
+    if (!sessionBootError || session) return;
+    const timer = setTimeout(() => {
+      void refreshSession(true);
+    }, 1800);
+    return () => clearTimeout(timer);
+  }, [sessionBootError, session]);
 
   useEffect(() => {
     if (!session?.global_config) return;
@@ -179,7 +192,7 @@ export default function App() {
     return () => clearInterval(timer);
   }, [session?.authenticated]);
 
-  if (loadingSession && !session) {
+  if ((loadingSession || sessionBootError) && !session) {
     return <AuthLoadingSplash />;
   }
 
@@ -577,14 +590,62 @@ function AuthenticatedWorkbench({
     navigateWorkspace('create');
   };
   const [platformStatuses, setPlatformStatuses] = useState<PlatformStatusMap>({});
+  const prevPlatformReadyRef = useRef<Record<string, boolean>>({});
   useEffect(() => {
+    const PLATFORM_NAMES: Record<string, string> = {
+      fengshen: '风神',
+      lanorange: '蓝橙',
+      lanorange_mdr: '新蓝橙',
+      baize: '商翼',
+      benlai: '本来人力',
+      xiaoxiang: '小象灯塔',
+    };
     const onStatuses = (event: Event) => {
       const detail = (event as CustomEvent).detail;
       if (detail && typeof detail === 'object') {
+        const nextMap = detail as PlatformStatusMap;
+        for (const [key, item] of Object.entries(nextMap)) {
+          if (!item || typeof item !== 'object') continue;
+          const st = String((item as any).state || '');
+          const isReady = st === 'ready';
+          const wasReady = prevPlatformReadyRef.current[key] === true;
+          prevPlatformReadyRef.current[key] = isReady;
+          // 仅在原已就绪且会话文件仍在（非手动退出）但状态翻转为失效时发出提示
+          if (
+            wasReady &&
+            !isReady &&
+            Boolean((item as any).saved) &&
+            !Boolean((item as any).offline) &&
+            ['expired', 'login_required', 'error'].includes(st) &&
+            key !== 'fengshen'
+          ) {
+            const ver = String((item as any).session_version || st);
+            const alertKey = `auth-expired:${key}:${ver}:${st}`;
+            if (!seenTaskAlertKeysRef.current.has(alertKey)) {
+              seenTaskAlertKeysRef.current.add(alertKey);
+              const label = PLATFORM_NAMES[key] || key;
+              const msg = String((item as any).message || `${label}登录态已失效，请重新认证`);
+              const alertItem: TaskStatusAlert = {
+                key: alertKey,
+                taskId: '',
+                kind: 'blocked',
+                status: 'waiting_login',
+                title: `${label}登录态已失效`,
+                subtitle: msg,
+                primarySystem: key as any,
+                canOpenDir: false,
+                needsAuth: true,
+                createdAt: Date.now(),
+              };
+              setTaskAlerts(prev => [alertItem, ...prev.filter(x => x.key !== alertKey)].slice(0, 4));
+              showDesktopNotification(`${label}登录态已失效`, msg);
+            }
+          }
+        }
         setPlatformStatuses(prev =>
-          arePlatformStatusMapsEqual(prev, detail as PlatformStatusMap)
+          arePlatformStatusMapsEqual(prev, nextMap)
             ? prev
-            : (detail as PlatformStatusMap),
+            : nextMap,
         );
       }
     };
@@ -1054,11 +1115,48 @@ function AuthenticatedWorkbench({
       });
       const latest = alerts[0];
       showDesktopNotification(
-        latest.kind === 'completed' ? '任务已完成' : '任务需要处理',
+        latest.kind === 'completed'
+          ? '任务已完成'
+          : latest.needsAuth
+            ? '平台登录需验证'
+            : '任务执行失败',
         `${latest.title} — ${latest.subtitle}`,
       );
     }
   };
+
+  // 风神短信自动发送 / 各平台登录态失效右下角弹窗与系统通知
+  useEffect(() => {
+    const onFengshenAuthAlert = (ev: Event) => {
+      const detail = (ev as CustomEvent<FengshenAuthStatus>).detail;
+      if (!detail || !detail.challenge_id) return;
+      const alertKey = `auth:fengshen:${detail.challenge_id}:${detail.stage || ''}`;
+      if (seenTaskAlertKeysRef.current.has(alertKey)) return;
+      seenTaskAlertKeysRef.current.add(alertKey);
+      const isExport = detail.purpose === 'export';
+      const title = isExport ? '风神导出安全验证' : '风神登录态已失效';
+      const subtitle =
+        detail.stage === 'sms_sent'
+          ? detail.message || '短信验证码已自动发送至绑定手机，请输入 6 位验证码'
+          : detail.message || '请完成短信验证后恢复任务执行';
+      const item: TaskStatusAlert = {
+        key: alertKey,
+        taskId: '',
+        kind: 'blocked',
+        status: 'waiting_login',
+        title,
+        subtitle,
+        primarySystem: 'fengshen',
+        canOpenDir: false,
+        needsAuth: true,
+        createdAt: Date.now(),
+      };
+      setTaskAlerts(prev => [item, ...prev.filter(x => x.key !== alertKey)].slice(0, 4));
+      showDesktopNotification(title, subtitle);
+    };
+    window.addEventListener('workbench:fengshen-auth-alert', onFengshenAuthAlert);
+    return () => window.removeEventListener('workbench:fengshen-auth-alert', onFengshenAuthAlert);
+  }, []);
 
   const handleOpenAlertDirectory = async (alert: TaskStatusAlert) => {
     try {
@@ -1514,6 +1612,12 @@ function AuthenticatedWorkbench({
                   );
                   showToast("任务圆满完成!", "success");
                 } else {
+                  if (data.status === "error") {
+                    showDesktopNotification(
+                      "任务执行失败",
+                      data.result_msg || "核算任务执行异常，请查看执行日志",
+                    );
+                  }
                   appendLog(
                     `[引擎断开] ${data.result_msg || "发生未知错误"}`,
                     "ERROR",

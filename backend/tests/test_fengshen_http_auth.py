@@ -184,7 +184,7 @@ class BrokerWorkerTests(unittest.TestCase):
         self.errors = []
         self.result = None
 
-    def start(self, export=False):
+    def start(self, export=False, expected_state="login_required"):
         self.client.identity.side_effect = AuthenticationRequired("expired")
         def run():
             try:
@@ -195,7 +195,7 @@ class BrokerWorkerTests(unittest.TestCase):
         self.thread = threading.Thread(target=run)
         self.thread.start()
         self.addCleanup(self.stop)
-        self.wait_state("login_required")
+        self.wait_state(expected_state)
 
     def stop(self):
         self.cancelled.set()
@@ -222,6 +222,9 @@ class BrokerWorkerTests(unittest.TestCase):
     def test_expired_session_waits_for_explicit_send_verify_and_saves(self):
         self.start()
         self.protocol.send.assert_not_called()
+        def record_phone(phone):
+            self.protocol.phone = phone
+        self.protocol.send.side_effect = record_phone
         self.assertTrue(self.command("send", "13800138000")["ok"])
         # The real verify protocol checks the business session and restores it.
         self.client.identity.side_effect = None
@@ -229,8 +232,25 @@ class BrokerWorkerTests(unittest.TestCase):
         self.thread.join(2)
         self.assertTrue(self.result)
         self.assertTrue(self.broker.vault.path.exists())
+        self.assertEqual(self.broker.vault.load_phone(), "13800138000")
         self.protocol.send.assert_called_once_with("13800138000")
         self.protocol.verify.assert_called_once_with("123456")
+
+    def test_expired_session_auto_sends_sms_once_when_saved_phone_exists(self):
+        self.broker.vault.save_phone("13912345678")
+        def record_phone(phone):
+            self.protocol.phone = phone
+        self.protocol.send.side_effect = record_phone
+        self.start(expected_state="sms_sent")
+        status = self.broker.status("tester")
+        self.assertEqual(status["phone_mask"], "139****5678")
+        self.assertNotIn("13912345678", json.dumps(status))
+        self.assertTrue(status["can_verify"])
+        self.protocol.send.assert_called_once_with("13912345678")
+        self.client.identity.side_effect = None
+        self.assertTrue(self.command("verify", "654321")["ok"])
+        self.thread.join(2)
+        self.assertTrue(self.result)
 
     def test_extra_verification_remains_blocked_after_failed_recheck(self):
         self.protocol.send.side_effect = auth.ExtraVerificationRequired(auth.EXTRA_MESSAGE)
@@ -241,15 +261,14 @@ class BrokerWorkerTests(unittest.TestCase):
         self.assertEqual(self.broker.state, "manual_required")
         self.assertFalse(self.broker.status("tester")["can_send"])
 
-    def test_export_requires_click_sends_to_bound_phone_and_returns_only_in_memory(self):
+    def test_export_auto_sends_to_bound_phone_and_returns_only_in_memory(self):
         self.client.request_json.return_value = {"code": 200, "data": True}
-        self.start(export=True)
+        self.start(export=True, expected_state="sms_sent")
         status = self.broker.status("tester")
         self.assertFalse(status["phone_required"])
         self.assertEqual(status["purpose"], "export")
         self.assertFalse(status["can_recheck"])
-        self.client.request_json.assert_not_called()
-        self.assertTrue(self.command("send")["ok"])
+        self.assertTrue(status["can_verify"])
         self.client.request_json.assert_called_once_with("POST", auth.EXPORT_SMS_URL)
         response = self.command("verify", "123456")
         self.assertNotIn("123456", json.dumps(response))
@@ -259,23 +278,21 @@ class BrokerWorkerTests(unittest.TestCase):
 
     def test_export_timeout_never_resends_and_accepts_possibly_received_code(self):
         self.client.request_json.side_effect = requests.Timeout()
-        self.start(export=True)
-        self.assertFalse(self.command("send")["ok"])
+        self.start(export=True, expected_state="sms_sent")
         self.assertTrue(self.broker.status("tester")["can_verify"])
         self.assertTrue(self.command("verify", "123456")["ok"])
         self.thread.join(2)
         self.assertEqual(self.result, "123456")
         self.assertEqual(self.client.request_json.call_count, 1)
 
-    def test_payroll_export_keeps_waiting_past_login_timeout_without_sending_sms(self):
+    def test_payroll_export_keeps_waiting_past_login_timeout_with_single_auto_sms(self):
         self.worker.wait_export_indefinitely=True
         self.worker.timeout=.02
-        self.start(export=True)
+        self.client.request_json.return_value={'code':200,'data':True}
+        self.start(export=True, expected_state='sms_sent')
         self.thread.join(.08)
         self.assertTrue(self.thread.is_alive())
-        self.client.request_json.assert_not_called()
-        self.client.request_json.return_value={'code':200,'data':True}
-        self.assertTrue(self.command('send')['ok'])
+        self.assertEqual(self.client.request_json.call_count, 1)
         self.assertTrue(self.command('verify','123456')['ok'])
         self.thread.join(2)
         self.assertEqual(self.result,'123456')
@@ -302,8 +319,9 @@ class BrokerWorkerTests(unittest.TestCase):
             with original(*args,**kwargs):
                 challenges.append(self.broker.status('tester')['challenge_id'])
                 yield self.broker
+        self.client.request_json.return_value = {'code': 200, 'data': True}
         with patch.object(self.broker,'operation',operation):
-            self.start(export=True)
+            self.start(export=True, expected_state='sms_sent')
         self.assertNotEqual(self.broker.status('tester')['challenge_id'],challenges[0])
         self.stop()
 

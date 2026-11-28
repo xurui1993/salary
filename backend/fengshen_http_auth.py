@@ -272,7 +272,7 @@ class HTTPAuth:
         self.protocol = protocol if protocol is not None else MoziSmsProtocol(client)
 
     def export_code(self, client=None):
-        """Wait for explicit export-SMS actions. The caller submits the export.
+        """Auto-send export verification SMS once on entry and wait for 6-digit code.
 
         The returned code only exists in the worker's memory. Receiving a code
         is not a claim that the export or platform validation has succeeded.
@@ -283,10 +283,36 @@ class HTTPAuth:
                 raise AuthError("导出验证操作尚未启动")
             import secrets
             self.broker.active.update(id=secrets.token_urlsafe(32), transport="http", purpose="export")
-            self.broker.send_count = self.broker.verify_count = 0
+            self.broker.send_count = 1
+            self.broker.verify_count = 0
+            self.broker.cooldown = self.broker.clock() + 60
             self.broker.phone_mask = "平台账号绑定手机号"
-        self.broker.update("login_required", "骑手信息导出需要短信确认，请获取平台绑定手机号的验证码")
-        sent = False
+
+        sent = True
+        try:
+            result = client.request_json("POST", EXPORT_SMS_URL)
+            if not isinstance(result, dict) or result.get("code") not in (0, 200, "0", "200"):
+                sent = False
+                with self.broker.lock:
+                    self.broker.send_count = 0
+                    self.broker.cooldown = 0
+                self.broker.update("login_required", "骑手信息导出需要短信确认，请点击获取平台绑定手机号验证码")
+                self.log("[验证] 骑手信息导出需要短信确认，请获取平台绑定手机验证码")
+            else:
+                self.broker.update("sms_sent", "骑手信息导出需安全校验，验证码已自动发送至平台绑定手机，请输入 6 位验证码")
+                self.log("[验证] 已自动向平台绑定手机发送导出短信验证码，请输入 6 位验证码")
+        except Exception as exc:
+            if isinstance(exc, AuthError):
+                sent = False
+                with self.broker.lock:
+                    self.broker.send_count = 0
+                    self.broker.cooldown = 0
+                self.broker.update("login_required", str(exc))
+            else:
+                # Network timeout may still have delivered the SMS; allow verify and never auto-resend.
+                sent = True
+                self.broker.update("sms_sent", "已请求发送导出验证码（响应超时）；若手机已收到可直接输入，未收到请稍后手动重发")
+                self.log("[验证] 导出验证码自动请求响应超时；收到验证码可直接输入，系统不会自动重发")
         deadline = None if self.wait_export_indefinitely else time.monotonic() + self.timeout
         try:
             while deadline is None or time.monotonic() < deadline:
@@ -350,7 +376,14 @@ class HTTPAuth:
             self.broker.active["transport"] = "http"
         if self.cancelled.is_set():
             raise AuthError("登录已取消，任务已停止")
-        if not force and len(self.client.session.cookies) > 0:
+        if not force:
+            try:
+                has_cookies = len(self.client.session.cookies) > 0
+            except TypeError:
+                has_cookies = True
+        else:
+            has_cookies = False
+        if has_cookies:
             saved_timeout, saved_attempts = self.client.timeout, self.client.attempts
             self.client.timeout, self.client.attempts = (3, 5), 1
             try:
@@ -364,10 +397,35 @@ class HTTPAuth:
                 self.client.timeout, self.client.attempts = saved_timeout, saved_attempts
         if self.cancelled.is_set():
             raise AuthError("登录已取消，任务已停止")
-        self.broker.update("login_required", "风神会话已失效，请在当前页面获取短信验证码")
-        self.log("[登录] 等待页面内短信认证，不会自动发送验证码")
-        deadline = None if self.wait_login_indefinitely else time.monotonic() + self.timeout
         blocked = False
+        saved_phone = self.broker.vault.load_phone() if hasattr(self.broker.vault, "load_phone") else ""
+        if saved_phone and self.broker.send_count == 0:
+            masked = saved_phone[:3] + "****" + saved_phone[-4:]
+            with self.broker.lock:
+                self.broker.phone_mask = masked
+                self.broker.send_count = 1
+                self.broker.cooldown = self.broker.clock() + 60
+            try:
+                self.protocol.send(saved_phone)
+                self.broker.update("sms_sent", f"风神登录已失效，验证码已自动发送至 {masked}，请输入 6 位短信验证码")
+                self.log(f"[登录] 风神登录态已失效，已自动向绑定手机 {masked} 发送短信验证码")
+            except ExtraVerificationRequired as exc:
+                blocked = True
+                self.broker.update("manual_required", str(exc))
+                self.log("[登录] " + str(exc))
+            except LoginRequestUncertain as exc:
+                self.broker.update("sms_sent", str(exc))
+                self.log("[登录] " + str(exc))
+            except Exception:
+                with self.broker.lock:
+                    self.broker.send_count = 0
+                    self.broker.cooldown = 0
+                self.broker.update("login_required", "风神会话已失效，自动发送验证码未成功，请确认手机号后手动获取")
+                self.log("[登录] 风神会话已失效，请在弹窗中确认手机号获取短信验证码")
+        else:
+            self.broker.update("login_required", "风神会话已失效，请输入绑定手机号获取短信验证码")
+            self.log("[登录] 风神会话已失效，等待输入绑定手机号获取短信验证码")
+        deadline = None if self.wait_login_indefinitely else time.monotonic() + self.timeout
         while deadline is None or time.monotonic() < deadline:
             if self.cancelled.is_set():
                 raise AuthError("登录已取消，任务已停止")
@@ -381,14 +439,19 @@ class HTTPAuth:
             success = False
             try:
                 if action == "send":
-                    self.protocol.send(value)
+                    target_phone = value or (self.broker.vault.load_phone() if hasattr(self.broker.vault, "load_phone") else "")
+                    self.protocol.send(target_phone)
                     self.broker.update("sms_sent", "验证码已发送，请输入短信验证码")
                 else:
+                    verified_phone = ""
                     if action == "verify":
+                        verified_phone = getattr(self.protocol, "phone", "") or saved_phone
                         self.protocol.verify(value)
                     else:
                         self.client.identity()
                     self.broker.save(self.client.storage_state())
+                    if verified_phone and hasattr(self.broker.vault, "save_phone"):
+                        self.broker.vault.save_phone(verified_phone)
                     success = True
                 if not future.done():
                     future.set_result({"ok": True, "message": self.broker.message})

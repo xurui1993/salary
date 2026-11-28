@@ -132,6 +132,37 @@ class PayrollPerformanceTests(unittest.TestCase):
    first=inputs.claim_calculation('scope',state['id'],None,root=self.root)
    with self.assertRaisesRegex(source.SourceError,'正在核算'):inputs.claim_calculation('scope',state['id'],None,root=self.root)
   self.assertEqual(inputs.load('scope',state['id'],root=self.root)[1]['deductions'],first[1]['deductions'])
+ def test_deferred_delivery_writer_matches_openpyxl_values_widths_and_formats(self):
+  from openpyxl.styles import PatternFill
+  from payroll_fast_sheets import DeferredDeliveryWriter, fast_read_excel_str_df
+  frame=pd.DataFrame({
+   '编号':['0001','0002','0003'],
+   '中文':['短','很长的中文标题 & <特殊> 空格 ',None],
+   '数值':[1.5,float('nan'),20000000000],
+   '日期':[dt.datetime(2026,10,1),None,dt.datetime(2026,10,3)],
+   '公式':['=1+1',None,'=2+2'],
+  })
+  hfill=PatternFill(start_color='F8CBAD',end_color='F8CBAD',fill_type='solid')
+  first=Workbook();ws1=first.active;ws1.title='配送单';ws1.freeze_panes='A2';ws1.append(list(frame.columns))
+  perf.append_frame_rows(ws1,frame,chunk_rows=2)
+  for c in ws1[1]:
+   if c.value is not None:c.fill=hfill
+  for row in ws1.iter_rows():
+   for cell in row:
+    if isinstance(cell.value,(int,float)) and cell.value>=1e10:cell.number_format='0'
+  a=self.root/'expected_delivery.xlsx';first.save(a);first.close()
+  second=Workbook();ws2=second.active;ws2.title='配送单';ws2.freeze_panes='A2';ws2.append(list(frame.columns))
+  writer=DeferredDeliveryWriter(self.root/'scratch')
+  writer.stage_dataframe(ws2,'配送单',frame,chunk_rows=2)
+  for c in ws2[1]:
+   if c.value is not None:c.fill=hfill
+  for row in ws2.iter_rows():
+   for cell in row:
+    if isinstance(cell.value,(int,float)) and cell.value>=1e10:cell.number_format='0'
+  b=self.root/'fast_delivery.xlsx';writer.save_workbook(second,b);second.close()
+  self.assertEqual(workbook_contract(a),workbook_contract(b))
+  df_fast,chosen=fast_read_excel_str_df(b,prefer_sheet_keywords=('配送单',))
+  self.assertEqual(chosen,'配送单');self.assertEqual(df_fast.iloc[0,0],'0001');self.assertEqual(df_fast.iloc[2,2],'20000000000')
  def test_identical_snapshot_paths_are_hashed_once_but_conflicts_stop(self):
   folder,state=self.claim_state('5'*32);state['all_files']=[{'file':'template.xlsx','sha256':state['template_hash']}];state['items']={'same':{'status':'ready','file':'template.xlsx','sha256':state['template_hash']}}
   with patch.object(inputs,'digest',wraps=inputs.digest) as reader:inputs.checked_inputs(folder,state);self.assertEqual(reader.call_count,1)

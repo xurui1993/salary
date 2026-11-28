@@ -118,3 +118,25 @@ class DirectoryTests(unittest.TestCase):
         with patch.object(directory,'snapshot',return_value=unavailable),patch.object(directory.time,'sleep',lambda _:None):
             with self.assertRaisesRegex(SourceError,'登录'):
                 directory.wait_xiaoxiang_directory(timeout=5)
+    def test_disk_cache_hydrates_same_session_and_survives_collection_busy_409(self):
+        import tempfile
+        from pathlib import Path
+        real_ver='a'*64
+        def wait_scan(refresh=False):
+            directory.snapshot('fengshen',refresh)
+            with directory._lock:
+                worker=directory._workers.get(directory._state_key('fengshen'))
+            if worker:worker.join(3)
+            return directory.snapshot('fengshen')
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_file=Path(tmp)/'station_directory_cache.json'
+            with patch.object(directory,'CACHE_PATH',cache_file),patch.object(directory,'_version',return_value=real_ver):
+                with patch('deduction_stations.catalog',side_effect=self.provider):
+                    first=wait_scan()
+                self.assertEqual(first['status'],'ready');self.assertTrue(cache_file.is_file())
+                directory._states.clear();directory._workers.clear()
+                with patch('deduction_stations.catalog',side_effect=HTTPException(409,'资料采集正在进行，请任务结束后再获取站点')):
+                    restored=directory.snapshot('fengshen')
+                    self.assertEqual(restored['status'],'ready');self.assertEqual(len(restored['stations']),2)
+                    after_busy=wait_scan(refresh=True)
+                    self.assertEqual(after_busy['status'],'ready');self.assertEqual(len(after_busy['stations']),2)

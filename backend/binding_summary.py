@@ -76,16 +76,18 @@ def build_binding_summaries(root, config, files, items, cancelled, report=None, 
         included, overview_rows, totals = [], [], [0] * 6
         first_scan, longest = {}, {}
         shared_paths = {}
+        shared_cached_rows = {}
         for label, path in (shared_sources or {}).items():
             if label not in labels:
                 continue
             path = Path(path)
             if not path.is_file():
                 raise BillCollectionError('全量平台绑定表不存在：' + label)
-            scan = scan_widths_fast(path, [label])
-            first_scan[label] = scan[label]
+            scan, cached_rows = _scan_and_cache_shared(path, label)
+            first_scan[label] = scan
+            shared_cached_rows[label] = cached_rows
             merged = longest.setdefault(label, {})
-            for field, width in scan[label][1].items():
+            for field, width in scan[1].items():
                 if width > merged.get(field, 0):
                     merged[field] = width
             shared_paths[label] = path
@@ -227,62 +229,72 @@ def build_binding_summaries(root, config, files, items, cancelled, report=None, 
                         if city_column is None and not add_city and not shared:
                             raise BillCollectionError('汇总成品缺少城市字段')
                         source_columns = {value: number for number, value in enumerate(raw_header)}
-                        positions = [source_columns[value]
-                                     for value in (headers[index][:-1] if add_city else headers[index])]
+                        target_cols = headers[index][:-1] if add_city else headers[index]
+                        positions = [source_columns[value] for value in target_cols]
+                        src_len = len(target_cols)
+                        is_identity_order = positions == list(range(src_len))
+                        check_city_col = not shared and city_column is not None
                         pending = 0
+                        out_sheet = sheets[index]
+                        r_num = row_numbers[index]
                         for row in iterator:
                             if not any(value is not None for value in row):
                                 continue
-                            # 逐行 stat 取消标志会让百万行汇总被文件系统拖慢；批量抽查足够及时。
                             pending += 1
-                            if pending >= 512:
+                            if pending >= 1024:
                                 pending = 0
                                 checkpoint(cancelled)
-                            if not shared and city_column is not None and str(row[city_column]).removesuffix('市') != city:
+                            if check_city_col and str(row[city_column]).removesuffix('市') != city:
                                 raise BillCollectionError('汇总成品包含其他城市记录')
-                            values = [row[number] for number in positions]
-                            if add_city:
-                                values.append(city)
-                            _write_data_row(sheets[index], row_numbers[index], values, data_format,
-                                            id_format, id_columns[index])
-                            row_numbers[index] += 1
+                            if is_identity_order:
+                                values = (*row[:src_len], city) if add_city else row[:src_len]
+                            else:
+                                values = [row[number] for number in positions]
+                                if add_city:
+                                    values.append(city)
+                            out_sheet.write_row(r_num, 0, values)
+                            r_num += 1
                             if index == 0:
                                 main_rows += 1
                                 orders += int(row[source_columns['单量汇总']])
+                        row_numbers[index] = r_num
                         if shared:
                             shared_cities[label] = city
                 if (main_rows, orders) != tuple(_overview_counts(overview_rows, city)[:2]):
                     raise BillCollectionError('汇总明细人数或单量与城市统计不一致')
             for label, path in shared_paths.items():
                 index = labels.index(label)
-                with open_values(path) as source:
-                    iterator = source.rows(label)
-                    raw_header = list(next(iterator))
-                    if len(set(raw_header)) != len(raw_header) or any(not value for value in raw_header):
-                        raise BillCollectionError('全量平台绑定表表头为空或重复')
-                    if headers[index] is None:
-                        headers[index] = raw_header
-                        id_columns[index] = tuple(number for number, value in enumerate(raw_header)
-                                                  if value in CITY_ID_FIELDS)
-                        sheets[index].write_row(0, 0, raw_header, header_format)
-                    elif set(headers[index]) != set(raw_header):
-                        raise BillCollectionError('全量平台绑定表表头与城市成品不一致')
-                    source_columns = {value: number for number, value in enumerate(raw_header)}
-                    positions = [source_columns[value] for value in headers[index]]
-                    pending = 0
-                    for row in iterator:
-                        if not any(value is not None for value in row):
-                            continue
-                        pending += 1
-                        if pending >= 512:
-                            pending = 0
-                            checkpoint(cancelled)
-                        values = [row[number] for number in positions]
-                        _write_data_row(sheets[index], row_numbers[index], values, data_format,
-                                        id_format, id_columns[index])
-                        row_numbers[index] += 1
+                cached = shared_cached_rows.pop(label, None)
+                raw_header, row_iter = cached if cached is not None else _open_shared_iter(path, label)
+                if len(set(raw_header)) != len(raw_header) or any(not value for value in raw_header):
+                    raise BillCollectionError('全量平台绑定表表头为空或重复')
+                if headers[index] is None:
+                    headers[index] = raw_header
+                    id_columns[index] = tuple(number for number, value in enumerate(raw_header)
+                                              if value in CITY_ID_FIELDS)
+                    sheets[index].write_row(0, 0, raw_header, header_format)
+                elif set(headers[index]) != set(raw_header):
+                    raise BillCollectionError('全量平台绑定表表头与城市成品不一致')
+                source_columns = {value: number for number, value in enumerate(raw_header)}
+                positions = [source_columns[value] for value in headers[index]]
+                src_len = len(headers[index])
+                is_identity_order = positions == list(range(src_len))
+                pending = 0
+                out_sheet = sheets[index]
+                r_num = row_numbers[index]
+                for row in row_iter:
+                    if not any(value is not None for value in row):
+                        continue
+                    pending += 1
+                    if pending >= 1024:
+                        pending = 0
+                        checkpoint(cancelled)
+                    values = row[:src_len] if is_identity_order else [row[number] for number in positions]
+                    out_sheet.write_row(r_num, 0, values)
+                    r_num += 1
+                row_numbers[index] = r_num
                 shared_cities[label] = '平台全量'
-            with compression(6):
+            with compression(3):
                 book.close()
             closed = True
             checkpoint(cancelled)
@@ -384,6 +396,33 @@ def _set_widths(sheet, lengths, data_format, id_format=None, header=()):
 
 def _write_data_row(sheet, row_number, values, data_format, id_format, id_columns):
     sheet.write_row(row_number, 0, values)
+
+
+def _scan_and_cache_shared(path, label, sample=800):
+    """一次解析全量平台表：同时完成列宽抽样与数据行缓存，避免两遍拆包读取。"""
+    with open_values(path) as book:
+        if label not in book.sheetnames:
+            raise BillCollectionError('全量平台绑定表缺少子表：' + label)
+        all_rows = list(book.rows(label))
+    if not all_rows:
+        raise BillCollectionError('全量平台绑定表表头为空或重复')
+    header = list(all_rows[0])
+    widths = {value: display_width(value) for value in header}
+    for row in all_rows[1:1 + sample]:
+        for name, value in zip(header, row):
+            if value is not None:
+                width = display_width(value)
+                if width > widths[name]:
+                    widths[name] = width
+    return (header, widths), (header, all_rows[1:])
+
+
+def _open_shared_iter(path, label):
+    with open_values(path) as book:
+        if label not in book.sheetnames:
+            raise BillCollectionError('全量平台绑定表缺少子表：' + label)
+        all_rows = list(book.rows(label))
+    return list(all_rows[0]), all_rows[1:]
 
 
 def scan_widths_fast(path, labels, sample=800):

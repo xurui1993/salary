@@ -261,7 +261,7 @@ async def deduction_profiles(platform: str, request: Request):
     user = require_account(request)
     ws_root = _ws_root(wid=user['effective_workspace'])
     try:
-        return await asyncio.to_thread(station_drafts, platform, ws_root, snapshot(platform))
+        return await asyncio.to_thread(lambda: station_drafts(platform, ws_root, snapshot(platform)))
     except SourceError as error:
         raise HTTPException(400, str(error)) from None
 
@@ -275,7 +275,7 @@ async def update_deduction_profiles(platform: str, request: Request):
     ws_root = _ws_root(wid=user['effective_workspace'])
     payload = await request.json()
     try:
-        return await asyncio.to_thread(save_profile, platform, ws_root, payload, ready_directory(platform))
+        return await asyncio.to_thread(lambda: save_profile(platform, ws_root, payload, ready_directory(platform)))
     except SourceError as error:
         raise HTTPException(409, str(error)) from None
 
@@ -289,7 +289,7 @@ async def preview_problem_rules(platform: str, request: Request):
     ws_root = _ws_root(wid=user['effective_workspace'])
     payload = await request.json()
     try:
-        return await asyncio.to_thread(preview, platform, ws_root, payload, ready_directory(platform))
+        return await asyncio.to_thread(lambda: preview(platform, ws_root, payload, ready_directory(platform)))
     except SourceError as error:
         raise HTTPException(409, str(error)) from None
 
@@ -303,7 +303,7 @@ async def update_problem_rules(platform: str, request: Request):
     ws_root = _ws_root(wid=user['effective_workspace'])
     payload = await request.json()
     try:
-        return await asyncio.to_thread(save_problem_rules, platform, ws_root, payload, ready_directory(platform))
+        return await asyncio.to_thread(lambda: save_problem_rules(platform, ws_root, payload, ready_directory(platform)))
     except SourceError as error:
         raise HTTPException(409, str(error)) from None
 

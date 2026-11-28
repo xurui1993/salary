@@ -1,5 +1,8 @@
 """Session-bound directory snapshots. Refresh is serialized and never submits exports."""
 import copy
+import json
+from pathlib import Path
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -8,6 +11,90 @@ _lock = threading.RLock()
 _states = {}
 _workers = {}
 TTL = 300
+CACHE_PATH = Path(__file__).resolve().parent / '.local_downloads' / 'station_directory_cache.json'
+
+
+def _is_real_session_version(ver: object) -> bool:
+    return isinstance(ver, str) and bool(re.fullmatch(r'[0-9a-f]{64}', ver))
+
+
+def _cache_id(key: tuple[str, str]) -> str:
+    return f"{key[0]}:{key[1]}"
+
+
+def _load_disk_state(key: tuple[str, str], expected_version: str) -> dict | None:
+    if not _is_real_session_version(expected_version) or not CACHE_PATH.is_file():
+        return None
+    try:
+        raw = json.loads(CACHE_PATH.read_text(encoding='utf-8'))
+    except (OSError, ValueError, UnicodeError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    item = raw.get(_cache_id(key))
+    if not isinstance(item, dict) or item.get('session_version') != expected_version:
+        return None
+    cities = item.get('cities')
+    stations = item.get('stations')
+    if not isinstance(cities, list) or not isinstance(stations, list) or not cities:
+        return None
+    now_mono = time.monotonic()
+    verified = {
+        c['id']: now_mono
+        for c in cities
+        if isinstance(c, dict) and c.get('id') and c.get('status') == 'ready'
+    }
+    state = {
+        'platform': key[1],
+        'session_version': expected_version,
+        'cities': copy.deepcopy(cities),
+        'stations': copy.deepcopy(stations),
+        'status': 'ready' if all(c.get('status') == 'ready' for c in cities) else 'loading',
+        'message': '',
+        'fetched_at': str(item.get('fetched_at') or ''),
+        '_started': now_mono,
+        '_city_verified': verified,
+    }
+    if item.get('account_scope'):
+        state['account_scope'] = copy.deepcopy(item['account_scope'])
+    if isinstance(item.get('separation_cities'), list):
+        state['separation_cities'] = list(item['separation_cities'])
+    return state
+
+
+def _save_disk_state(key: tuple[str, str], state: dict) -> None:
+    ver = state.get('session_version')
+    if not _is_real_session_version(ver) or not state.get('cities'):
+        return
+    if not any(c.get('status') == 'ready' for c in state.get('cities', [])):
+        return
+    try:
+        from fengshen_bill import atomic_json
+        existing = {}
+        if CACHE_PATH.is_file():
+            try:
+                loaded = json.loads(CACHE_PATH.read_text(encoding='utf-8'))
+                if isinstance(loaded, dict):
+                    existing = loaded
+            except (OSError, ValueError, UnicodeError):
+                existing = {}
+        payload = {
+            'platform': state.get('platform'),
+            'session_version': ver,
+            'cities': state.get('cities', []),
+            'stations': state.get('stations', []),
+            'status': state.get('status', 'loading'),
+            'fetched_at': state.get('fetched_at', ''),
+        }
+        if state.get('account_scope'):
+            payload['account_scope'] = state['account_scope']
+        if state.get('separation_cities'):
+            payload['separation_cities'] = list(state['separation_cities'])
+        existing[_cache_id(key)] = payload
+        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        atomic_json(CACHE_PATH, existing)
+    except Exception:
+        pass
 
 
 def _state_key(platform: str) -> tuple[str, str]:
@@ -27,6 +114,7 @@ def _publish(platform, version, change):
     with _lock:
         if _states.get(key, {}).get('session_version') == version and _version(platform) == version:
             change(_states[key])
+            _save_disk_state(key, _states[key])
 
 
 def _scan(platform, version):
@@ -78,8 +166,15 @@ def _scan(platform, version):
     except Exception as error:
         code = getattr(error, 'status_code', None)
         def failed(state):
-            state.update(status='unavailable', message='请先完成平台登录后刷新' if code in (401, 403) else '目录暂不可用，请在当前采集或认证结束后刷新')
             detail = str(getattr(error, 'detail', ''))
+            has_verified = bool(state.get('cities')) and any(c.get('status') == 'ready' for c in state['cities'])
+            if code == 409 and has_verified and '恢复' not in detail:
+                # 采集锁繁忙时保留已核实的同会话目录数据，后台稍后自动续刷
+                state['status'] = 'ready' if all(c.get('status') == 'ready' for c in state['cities']) else 'loading'
+                state['message'] = detail or '后台采集进行中，当前展示已缓存站点目录'
+                state['_retry_at'] = time.monotonic() + 10
+                return
+            state.update(status='unavailable', message='请先完成平台登录后刷新' if code in (401, 403) else '目录暂不可用，请在当前采集或认证结束后刷新')
             if code == 409 and detail:
                 state['message'] = detail
             if code == 409 and '恢复' not in detail and ('正在' in detail or '忙' in detail):
@@ -100,9 +195,15 @@ def snapshot(platform, refresh=False):
         state = _states.get(key)
         changed = state is None or state['session_version'] != version
         if changed:
-            state = {'platform': platform, 'session_version': version, 'cities': [], 'stations': [],
-                     'status': 'loading', 'message': '', 'fetched_at': '', '_started': 0}
-            _states[key] = state
+            restored = _load_disk_state(key, version) if not refresh else None
+            if restored is not None:
+                state = restored
+                _states[key] = state
+                changed = False
+            else:
+                state = {'platform': platform, 'session_version': version, 'cities': [], 'stations': [],
+                         'status': 'loading', 'message': '', 'fetched_at': '', '_started': 0}
+                _states[key] = state
         expired = time.monotonic() - state['_started'] > TTL or (state.get('_retry_at') is not None and time.monotonic() >= state['_retry_at'])
         if key not in _workers and (changed or refresh or expired or state['_started'] == 0 or (state['status']=='loading' and any(c['status']=='pending' for c in state['cities']))):
             from workspace_context import spawn_in_context
@@ -169,6 +270,11 @@ def current_city_directory(platform, city, refresh=False):
     key = _state_key(platform)
     with _lock:
         state = _states.get(key)
+        if (state is None or state['session_version'] != version) and not refresh:
+            restored = _load_disk_state(key, version)
+            if restored is not None:
+                state = restored
+                _states[key] = state
         if state and state['session_version'] == version:
             chosen = [c for c in state['cities'] if c['id'] == city or c['name'] == city]
             if not refresh and len(chosen) == 1 and chosen[0]['status'] == 'ready' and state['status'] != 'unavailable':
@@ -212,6 +318,7 @@ def current_city_directory(platform, city, refresh=False):
         state.setdefault('_city_verified', {})[code] = time.monotonic()
         state.update(message='',fetched_at=datetime.now(timezone.utc).isoformat())
         state['status'] = 'ready' if all(c['status']=='ready' for c in state['cities']) else 'loading'
+        _save_disk_state(key, state)
         return copy.deepcopy({k:v for k,v in state.items() if not k.startswith('_')})
 
 
@@ -236,4 +343,5 @@ def sync_separation(city):
         for c in state['cities']:
             if c['id'] == code: c.update(status='ready', station_count=len(result['stations']))
         state['fetched_at'] = datetime.now(timezone.utc).isoformat()
+        _save_disk_state(key, state)
         return copy.deepcopy(state)
