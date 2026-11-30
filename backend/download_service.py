@@ -48,9 +48,14 @@ DETAIL_DATASETS = (DETAIL_ORDERS_DATASET, DETAIL_KESU_DATASET, DETAIL_REVIEWS_DA
 RIDER_ARCHIVE_DATASET = "rider_archive"
 RIDER_ORDER_DETAIL_DATASET = "rider_order_detail"
 XIAOXIANG_ATTENDANCE_DATASET = "xiaoxiang_attendance_detail"
+ACTIVITY_SITE_DATASET = "xiaoxiang_activity_site"
+ACTIVITY_PERSON_DATASET = "xiaoxiang_activity_person"
+XIAOXIANG_ACTIVITY_DATASETS = (ACTIVITY_SITE_DATASET, ACTIVITY_PERSON_DATASET)
+XIAOXIANG_SNAPSHOT = frozenset((RIDER_ARCHIVE_DATASET, *XIAOXIANG_ACTIVITY_DATASETS))
 XIAOXIANG_DATASETS = (RIDER_DAILY_DATASET,) + DETAIL_DATASETS
 XIAOXIANG_SELECTION = XIAOXIANG_DATASETS + (RIDER_ARCHIVE_DATASET,
-                                            RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET)
+                                            RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET,
+                                            *XIAOXIANG_ACTIVITY_DATASETS)
 XIAOXIANG_ALL_DATES_DAYS = 365
 DATASETS = {
     **MERCHANT_LABELS,
@@ -60,6 +65,8 @@ DATASETS = {
     RIDER_ARCHIVE_DATASET: "骑手档案（小象灯塔）",
     RIDER_ORDER_DETAIL_DATASET: "骑手订单明细（小象灯塔）",
     XIAOXIANG_ATTENDANCE_DATASET: "骑手出勤明细（小象灯塔）",
+    ACTIVITY_SITE_DATASET: "平台活动站维度（小象灯塔）",
+    ACTIVITY_PERSON_DATASET: "平台活动人维度（小象灯塔）",
     DETAIL_ORDERS_DATASET: "配送订单明细（小象灯塔）",
     DETAIL_KESU_DATASET: "配送客诉明细（小象灯塔）",
     DETAIL_REVIEWS_DATASET: "配送评价明细（小象灯塔）",
@@ -223,9 +230,9 @@ def validate_request(payload, today=None):
             raise ValidationError('小象灯塔资料请单独下载，不能与风神或蓝橙资料混合')
         keys = [key for key in DATASETS if key in selected]
         today = today or dt.datetime.now(SHANGHAI).date()
-        dated = [key for key in keys if key != RIDER_ARCHIVE_DATASET]
+        dated = [key for key in keys if key not in XIAOXIANG_SNAPSHOT]
         if not dated:
-            # 骑手档案是导出时刻的当前快照，不按日期筛选。
+            # 骑手档案与平台活动是导出时刻的当前快照，不按日期筛选。
             return {**task_intent, 'cities': [ALL_CITIES], 'datasets': keys,
                     'start': today.isoformat(), 'end': today.isoformat(),
                     'months': [today.strftime('%Y-%m')]}
@@ -750,7 +757,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
     config = dict(config)
     config['datasets'] = expand_followup_datasets(config.get('datasets', ()))
     selected = set(config['datasets'])
-    mapping = cities() if config.get('merchant_by_city') or any(kind not in LANORANGE_DATASETS and kind not in MDR_DATASETS and kind not in MERCHANT_DATASETS and kind not in ('abnormal_riders', BAIZE_DATASET, BENLAI_DATASET, RIDER_DAILY_DATASET, RIDER_ARCHIVE_DATASET, RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET)
+    mapping = cities() if config.get('merchant_by_city') or any(kind not in LANORANGE_DATASETS and kind not in MDR_DATASETS and kind not in MERCHANT_DATASETS and kind not in ('abnormal_riders', BAIZE_DATASET, BENLAI_DATASET, RIDER_DAILY_DATASET, RIDER_ARCHIVE_DATASET, RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET, *XIAOXIANG_ACTIVITY_DATASETS)
                               for kind in selected) else {}
     requested = _requested_items(config)
     if config.get('payroll_agencies'):
@@ -1212,7 +1219,8 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
         return files
 
     if selected and selected <= {RIDER_DAILY_DATASET, *DETAIL_DATASETS, RIDER_ARCHIVE_DATASET,
-                                 RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET}:
+                                 RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET,
+                                 *XIAOXIANG_ACTIVITY_DATASETS}:
         while not COLLECTION_LOCK.acquire(timeout=0.25):
             _checkpoint(cancelled)
             set_phase('waiting_collection')
@@ -1247,14 +1255,19 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                         if missing and description['dataset'] == XIAOXIANG_ATTENDANCE_DATASET:
                             description['warning'] = '骑手出勤明细缺失 {} 天：{}；已导出其余日期'.format(
                                 len(missing), _missing_text(missing, max_length=120))
+                    elif description['dataset'] in XIAOXIANG_ACTIVITY_DATASETS:
+                        from xiaoxiang_activity import generate_activity_export
+                        workbook = generate_activity_export(description['dataset'], directory,
+                                                            log=progress_log, cancelled=cancelled)
                     else:
                         workbook = generate_detail(description['dataset'], description['start'], description['end'],
                                                    directory, log=progress_log, cancelled=cancelled,
                                                    all_dates=all_dates)
                     if description['dataset'] != RIDER_ARCHIVE_DATASET and (
                             all_dates or description['dataset'] in (
-                                RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET)):
-                        # 通知附件允许带“缺日期”标记，直接沿用生成文件名。
+                                RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET,
+                                *XIAOXIANG_ACTIVITY_DATASETS)):
+                        # 通知附件与平台活动导出允许带“缺日期”标记，直接沿用生成文件名。
                         description['filename'] = workbook.name
                     return [publish(workbook, root, description)]
                 run_step([description], rider_daily_download)

@@ -10,9 +10,10 @@ export const isBenlai = (id: string) => id === 'benlai_employees';
 export const isPayoutPlatform = (id: string) => isBaize(id) || isBenlai(id);
 export const XIAOXIANG_DETAIL_DATASETS = ['detail_orders', 'detail_kesu', 'detail_reviews'];
 export const XIAOXIANG_NOTICE_DATASETS = ['rider_order_detail', 'xiaoxiang_attendance_detail'];
+export const XIAOXIANG_ACTIVITY_DATASETS = ['xiaoxiang_activity_site', 'xiaoxiang_activity_person'];
 export const RIDER_ARCHIVE_DATASET = 'rider_archive';
 export const isRiderArchive = (id: string) => id === RIDER_ARCHIVE_DATASET;
-export const isXiaoxiang = (id: string) => id === 'rider_daily' || XIAOXIANG_DETAIL_DATASETS.includes(id) || XIAOXIANG_NOTICE_DATASETS.includes(id) || isRiderArchive(id);
+export const isXiaoxiang = (id: string) => id === 'rider_daily' || XIAOXIANG_DETAIL_DATASETS.includes(id) || XIAOXIANG_NOTICE_DATASETS.includes(id) || XIAOXIANG_ACTIVITY_DATASETS.includes(id) || isRiderArchive(id);
 export const isMerchant = (id:string)=>id==='invitation_records'||id==='attendance_detail';
 export const isMerchantSnapshot = (id:string)=>id==='invitation_records';
 export function toggleDownloadDataset(values:string[],id:string){

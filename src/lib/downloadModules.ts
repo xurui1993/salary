@@ -174,16 +174,20 @@ export function computeDynamicScopeRequirements(
 
   if (platform === 'xiaoxiang') {
     const archiveOnly = platformDatasets.every(id => id === 'rider_archive');
+    const activityOnly = platformDatasets.every(id => id === 'xiaoxiang_activity_site' || id === 'xiaoxiang_activity_person');
+    const snapshotOnly = archiveOnly || activityOnly;
     return {
       hasSelection: true,
-      needsCity: !archiveOnly,
+      needsCity: !snapshotOnly,
       cityOptional: true,
-      needsDate: !archiveOnly,
+      needsDate: !snapshotOnly,
       needsSeparationRule: false,
-      autoScopeBadge: archiveOnly ? '全城站点 · 实时档案快照' : null,
+      autoScopeBadge: archiveOnly ? '全城站点 · 实时档案快照' : activityOnly ? '全部活动 · 免选日期' : null,
       autoScopeDesc: archiveOnly
         ? '「骑手档案（灯塔）」直接导出当前账号下全部站点在网快照，无需配置城市与日期范围。'
-        : null,
+        : activityOnly
+          ? '「平台活动」触发平台导出全部活动的站维度/人维度汇总，导出时刻快照，无需配置城市与日期范围。'
+          : null,
     };
   }
 

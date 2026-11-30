@@ -21,6 +21,8 @@ LABELS = {
     'rider_archive': '骑手档案',
     'rider_order_detail': '骑手订单明细',
     'xiaoxiang_attendance_detail': '骑手出勤明细',
+    'xiaoxiang_activity_site': '平台活动站维度',
+    'xiaoxiang_activity_person': '平台活动人维度',
     'lanorange_summary': '蓝橙资料汇总',
     "delivery_fee": "配送费", "penalty": "违规扣款",
     "rider_monthly": "风神骑手月度UB账单", "fraud": "欺诈单", "problem": "问题单",
@@ -37,7 +39,7 @@ WORKBOOK_TITLES = {"abnormal_followup": "异常骑手跟进明细表",
 _MONTHLY_WORKBOOKS = MONTHLY | {"payment_binding"}
 _NO_PERIOD_WORKBOOKS = frozenset({"rider_info", "goods_rent", "invitation_records", "invitation_summary",
                                    "lanorange_summary", "abnormal_riders", "baize_employees", "benlai_employees",
-                                   "rider_archive"}) | frozenset(LANORANGE_DATASETS)
+                                   "rider_archive", "xiaoxiang_activity_site", "xiaoxiang_activity_person"}) | frozenset(LANORANGE_DATASETS)
 _DETAIL_WORKBOOKS = frozenset({"detail_orders", "detail_kesu", "detail_reviews"})
 _RANGE_WORKBOOKS = frozenset({"rider_order_detail", "xiaoxiang_attendance_detail"})
 _EXCEL_SUFFIXES = frozenset({".xlsx", ".xls"})
@@ -111,7 +113,8 @@ def task_archive_label(datasets):
         if key == 'baize_employees': return 'baize'
         if key == 'benlai_employees': return 'benlai'
         if key in ('rider_daily','detail_orders','detail_kesu','detail_reviews','rider_archive',
-                   'rider_order_detail','xiaoxiang_attendance_detail'): return 'xiaoxiang'
+                   'rider_order_detail','xiaoxiang_attendance_detail',
+                   'xiaoxiang_activity_site','xiaoxiang_activity_person'): return 'xiaoxiang'
         return 'lanorange' if key.startswith('lanorange_') or key == 'abnormal_riders' else 'fengshen'
     platforms = {'fengshen':'风神', 'lanorange':'蓝橙', 'baize':'商翼', 'benlai':'本来人力', 'xiaoxiang':'灯塔'}
     groups = list(dict.fromkeys(platforms[dataset_group(key)] for key in datasets))
@@ -150,7 +153,8 @@ def artifact_scope(item):
     if key in LANORANGE_DATASETS or key in ('lanorange_summary','abnormal_riders','baize_employees',
                                             'benlai_employees','invitation_records'):
         return '全量', ''
-    if key in ('rider_info','goods_rent','rider_archive'):
+    if key in ('rider_info','goods_rent','rider_archive',
+               'xiaoxiang_activity_site','xiaoxiang_activity_person'):
         return '当前快照', ''
     return item.get('start',''), item.get('end','')
 
@@ -328,6 +332,8 @@ def write_download_summary(run_dir, run):
         elif dataset in ('rider_order_detail', 'xiaoxiang_attendance_detail'):
             period = (f'{_text(item.get("start"))} 至 {_text(item.get("end"))} 通知附件合并'
                       '（按附件数据日期筛选，按日期+骑手id去重，保留较新通知）')
+        elif dataset in ('xiaoxiang_activity_site', 'xiaoxiang_activity_person'):
+            period = '平台活动全部活动汇总（导出时刻快照，不按日期筛选）'
         elif dataset in ("rider_info", "goods_rent"):
             period = ("当前人员快照（所选日期不是历史人员范围）" if dataset == "rider_info"
                       else "当前全历史快照（不按租用日期筛选；站点按「是否含取分离」勾选过滤）")

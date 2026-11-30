@@ -186,7 +186,8 @@ def price_summaries(manager, scope, kind):
 def dataset_group(key):
     if key == 'baize_employees':
         return 'baize'
-    if key in ('rider_daily', 'detail_orders', 'detail_kesu', 'detail_reviews', 'rider_archive'):
+    if key in ('rider_daily', 'detail_orders', 'detail_kesu', 'detail_reviews', 'rider_archive',
+               'xiaoxiang_activity_site', 'xiaoxiang_activity_person'):
         return 'xiaoxiang'
     return 'lanorange' if key.startswith('lanorange_') or key == 'abnormal_riders' else 'fengshen'
 

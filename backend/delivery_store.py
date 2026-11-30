@@ -143,7 +143,9 @@ class DeliveryStore:
                     name = name.replace('多城市汇总','汇总_',1)
                 elif city and city not in name and entry.get('dataset') not in ('rider_daily', 'rider_archive',
                                                                                  'rider_order_detail',
-                                                                                 'xiaoxiang_attendance_detail'):
+                                                                                 'xiaoxiang_attendance_detail',
+                                                                                 'xiaoxiang_activity_site',
+                                                                                 'xiaoxiang_activity_person'):
                     # 日维度骑手分析/灯塔骑手档案按「名称+日期」交付，不额外加城市前缀。
                     name = archive_component(city) + '_' + name
                 used_key = ((group or ''), name.casefold())
