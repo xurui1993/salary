@@ -171,6 +171,26 @@ def status(source, user=None, *, nonblocking: bool = False):
         payload['accounts'] = accounts
         payload['active_account_id'] = active_account_id
         payload['pending_new_account'] = pending_new_account
+        if source == 'baize' and payload.get('state') == 'ready' and payload.get('saved') and not active:
+            # 登录成功后立即补齐激活槽位的账号类型，避免自动切换时找不到小象账号。
+            try:
+                from baize_accounts import snapshot as baize_snapshot
+                identity = baize_snapshot()
+            except Exception:
+                identity = {}
+            if isinstance(identity, dict) and identity.get('state') == 'ready' and identity.get('account_type'):
+                payload['account_type'] = identity['account_type']
+                try:
+                    pool.enrich_active_slot_identity(
+                        source, src_files,
+                        account_label=str(identity.get('account_label') or ''),
+                        organization=str(identity.get('organization') or ''),
+                        account_type=str(identity.get('account_type') or ''),
+                        region_text=str(identity.get('region_text') or ''),
+                        expected_session_version=fingerprint,
+                    )
+                except Exception:
+                    pass
         _LAST_STATUS_SNAPSHOT[scope] = dict(payload)
         return payload
     finally:

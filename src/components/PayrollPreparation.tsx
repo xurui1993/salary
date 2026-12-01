@@ -16,6 +16,7 @@ export interface PayrollPreparationState {
   input_policy?: string;
   automatic_deductions?: {zero_stations:string[];sources:{station:{name:string};source:string}[]};
   pause_reason?: string;
+  auth_required?: {source?: string; account_type?: string; message?: string};
   stop_requested?: boolean;
   execution?: {waiting_login:boolean;waiting_verification?:boolean;phase:string};
   execution_started_at?: string;

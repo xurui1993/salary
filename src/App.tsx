@@ -31,6 +31,7 @@ import { SystemConnections } from "./components/SystemConnections";
 import { fetchWithPreflight } from "./lib/authPreflight";
 import { HeaderApprovalNotifier } from "./components/HeaderApprovalNotifier";
 import { TaskStatusNotifier } from "./components/TaskStatusNotifier";
+import { BaizeAuthModal } from "./components/BaizeAuthModal";
 import { LanorangeApprovals } from "./components/LanorangeApprovals";
 import { LanorangePriceExports } from "./components/LanorangePriceExports";
 import { FilePickup } from "./components/FilePickup";
@@ -521,7 +522,11 @@ function AuthenticatedWorkbench({
   const [taskHighlightId, setTaskHighlightId] = useState('');
   const [taskFocusRecordId, setTaskFocusRecordId] = useState('');
   const [taskAlerts, setTaskAlerts] = useState<TaskStatusAlert[]>([]);
+  const [baizeAuthOpen, setBaizeAuthOpen] = useState(false);
   const taskSnapshotRef = useRef<Map<string, string> | null>(null);
+  const payrollQueueSnapshotRef = useRef<Map<string, string> | null>(null);
+  const payrollFetchRef = useRef(fetchWithAuth);
+  payrollFetchRef.current = fetchWithAuth;
   const seenTaskAlertKeysRef = useRef<Set<string>>(new Set());
   const [payrollResumeVersion, setPayrollResumeVersion] = useState(0);
   const mainScrollRef = useRef<HTMLElement | null>(null);
@@ -638,7 +643,6 @@ function AuthenticatedWorkbench({
                 createdAt: Date.now(),
               };
               setTaskAlerts(prev => [alertItem, ...prev.filter(x => x.key !== alertKey)].slice(0, 4));
-              showDesktopNotification(`${label}登录态已失效`, msg);
             }
           }
         }
@@ -709,6 +713,16 @@ function AuthenticatedWorkbench({
     navigateWorkspace('history');
   };
 
+  const openPayrollBatch = (batchId: string) => {
+    try {
+      sessionStorage.setItem('payroll_queue_focus_id', batchId);
+    } catch {}
+    setPayrollSubView('batches');
+    setTaskKind('payroll');
+    navigateWorkspace('create');
+    window.dispatchEvent(new CustomEvent('payroll-queue:focus', { detail: { id: batchId } }));
+  };
+
   const executeShellAction = (action: ShellCommandAction) => {
     if (action.type === 'platform') {
       setTaskReturnTarget(null);
@@ -760,6 +774,28 @@ function AuthenticatedWorkbench({
   const [downloadNavigation, setDownloadNavigation] = useState({ view: 'create' as 'create' | 'history', version: 0 });
   const uploadSubmission = useRef(false);
   const [payrollPreparation, setPayrollPreparation] = useState<PayrollPreparationState | null>(null);
+
+  // 小象自动核算自动切换账号失败时，右下角提示完成商翼认证。
+  useEffect(() => {
+    const request = payrollPreparation?.auth_required;
+    if (!payrollPreparation || !request) return;
+    const key = `payroll-auth:${payrollPreparation.id}:${request.account_type || 'baize'}`;
+    if (seenTaskAlertKeysRef.current.has(key)) return;
+    seenTaskAlertKeysRef.current.add(key);
+    const item: TaskStatusAlert = {
+      key,
+      taskId: '',
+      kind: 'blocked',
+      status: 'waiting_login',
+      title: '商翼账号需要验证',
+      subtitle: request.message || '请完成商翼账号认证后重新发起任务',
+      primarySystem: request.source || 'baize',
+      canOpenDir: false,
+      needsAuth: true,
+      createdAt: Date.now(),
+    };
+    setTaskAlerts(prev => [item, ...prev.filter(x => x.key !== key)].slice(0, 4));
+  }, [payrollPreparation?.id, payrollPreparation?.auth_required]);
   useEffect(() => {
     setPayrollPreparation(null);
     const linkedBatch = new URLSearchParams(window.location.search).get('batch');
@@ -1114,16 +1150,114 @@ function AuthenticatedWorkbench({
         return [...fresh, ...prev].slice(0, 4);
       });
       const latest = alerts[0];
-      showDesktopNotification(
-        latest.kind === 'completed'
-          ? '任务已完成'
-          : latest.needsAuth
-            ? '平台登录需验证'
-            : '任务执行失败',
-        `${latest.title} — ${latest.subtitle}`,
-      );
+      if (!latest.needsAuth) {
+        showDesktopNotification(
+          latest.kind === 'completed' ? '任务已完成' : '任务执行失败',
+          `${latest.title} — ${latest.subtitle}`,
+        );
+      }
     }
   };
+
+  // 兼职核算只在批次最终成功/失败时通知；准备资料与下载阶段不打扰。
+  useEffect(() => {
+    if (!canPayroll) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let busy = false;
+    const activeStatuses = new Set(['queued', 'preparing', 'calculating', 'stopping']);
+    const schedule = (active: boolean) => {
+      if (disposed) return;
+      clearTimeout(timer);
+      const delay = document.visibilityState === 'visible' && active ? 5000 : 30000;
+      timer = setTimeout(() => void poll(), delay);
+    };
+    const poll = async () => {
+      if (disposed || busy) return;
+      busy = true;
+      try {
+        const response = await payrollFetchRef.current('/api/parttime/queue?detail_id=0', {
+          cache: 'no-store',
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!response.ok) {
+          schedule(false);
+          return;
+        }
+        const data = await response.json();
+        const tasks = Array.isArray(data.tasks) ? (data.tasks as Array<Record<string, any>>) : [];
+        const next = new Map<string, string>();
+        for (const task of tasks) {
+          if (task?.id) next.set(String(task.id), String(task.status || ''));
+        }
+        const previous = payrollQueueSnapshotRef.current;
+        payrollQueueSnapshotRef.current = next;
+        if (previous) {
+          const alerts: TaskStatusAlert[] = [];
+          for (const task of tasks) {
+            const id = String(task?.id || '');
+            const status = String(task?.status || '');
+            const before = id ? previous.get(id) : undefined;
+            if (!id || !before || before === status || !activeStatuses.has(before)) continue;
+            if (status !== 'completed' && status !== 'error' && status !== 'interrupted') continue;
+            const key = `payroll:${id}:${status}`;
+            if (seenTaskAlertKeysRef.current.has(key)) continue;
+            seenTaskAlertKeysRef.current.add(key);
+            const fallbackName = String(task.template_name || '').replace(/\.xlsx?$/i, '');
+            const label = String((task.plan as Record<string, any> | undefined)?.city || fallbackName || '兼职核算');
+            const failedTitle =
+              status === 'interrupted' ? '兼职核算中断' : status === 'error' ? '兼职核算失败' : '兼职核算完成';
+            alerts.push({
+              key,
+              taskId: '',
+              kind: status === 'completed' ? 'completed' : 'blocked',
+              status,
+              title: `${label} · ${failedTitle}`,
+              subtitle:
+                status === 'completed'
+                  ? '核算完成，可下载结果'
+                  : String(task.current_action || '核算未完成，请查看执行日志'),
+              primarySystem: 'payroll',
+              canOpenDir: false,
+              needsAuth: false,
+              createdAt: Date.now(),
+              payrollBatchId: id,
+            });
+          }
+          if (alerts.length > 0) {
+            setTaskAlerts(prev => {
+              const existingKeys = new Set(prev.map(item => item.key));
+              const fresh = alerts.filter(item => !existingKeys.has(item.key));
+              return [...fresh, ...prev].slice(0, 4);
+            });
+            const latest = alerts[0];
+            showDesktopNotification(
+              latest.kind === 'completed' ? '兼职核算已完成' : '兼职核算失败',
+              `${latest.title} — ${latest.subtitle}`,
+            );
+          }
+        }
+        schedule(tasks.some(task => activeStatuses.has(String(task?.status || ''))));
+      } catch {
+        schedule(false);
+      } finally {
+        busy = false;
+      }
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        clearTimeout(timer);
+        void poll();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    void poll();
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [workspaceId, canPayroll]);
 
   // 风神短信自动发送 / 各平台登录态失效右下角弹窗与系统通知
   useEffect(() => {
@@ -1152,7 +1286,6 @@ function AuthenticatedWorkbench({
         createdAt: Date.now(),
       };
       setTaskAlerts(prev => [item, ...prev.filter(x => x.key !== alertKey)].slice(0, 4));
-      showDesktopNotification(title, subtitle);
     };
     window.addEventListener('workbench:fengshen-auth-alert', onFengshenAuthAlert);
     return () => window.removeEventListener('workbench:fengshen-auth-alert', onFengshenAuthAlert);
@@ -2263,16 +2396,27 @@ function AuthenticatedWorkbench({
         eventStatus={fengshenAuthEvent}
         onStatus={setFengshenAuthStatus}
       />
+      <BaizeAuthModal
+        open={baizeAuthOpen}
+        onClose={() => setBaizeAuthOpen(false)}
+        apiFetch={fetchWithAuth}
+      />
 
       
       <TaskStatusNotifier
         alerts={taskAlerts}
         onDismiss={key => setTaskAlerts(prev => prev.filter(item => item.key !== key))}
-        onOpenTask={alert => openTaskCenterFromCurrent({ focusId: alert.taskId })}
+        onOpenTask={alert =>
+          alert.payrollBatchId
+            ? openPayrollBatch(alert.payrollBatchId)
+            : openTaskCenterFromCurrent({ focusId: alert.taskId })
+        }
         onOpenDirectory={alert => void handleOpenAlertDirectory(alert)}
         onOpenAuth={system => {
           if (system === 'fengshen') {
             setFengshenLoginRequest(value => value + 1);
+          } else if (system === 'baize') {
+            setBaizeAuthOpen(true);
           } else {
             setDockOpen(true);
           }

@@ -51,16 +51,28 @@ class XiaoxiangAutomaticTests(unittest.TestCase):
             self.assertEqual(state['items'][key]['status'], 'pending')
         self.assertTrue((folder / 'input' / template.name).is_file())
 
-    def test_shanggou_account_blocks_before_any_download(self):
+    def test_paused_message_prefers_specific_reason(self):
+        reason = '商翼当前不是小象超市账户，请先在系统连接中切换到小象账户后重新发起任务'
+        message, finish = payroll_inputs.paused_messages('xiaoxiang', {'pause_reason': reason})
+        self.assertEqual(message, reason)
+        self.assertEqual(finish, reason)
+        generic = payroll_inputs.paused_messages('xiaoxiang', {})
+        self.assertEqual(generic, ('资料未齐全，请核对缺项。', '等待处理资料，尚未执行核算'))
+        fengshen = payroll_inputs.paused_messages('fengshen', {'pause_reason': reason})
+        self.assertIn('资料获取未完成', fengshen[0])
+        self.assertEqual(fengshen[1], '等待处理资料，尚未执行核算')
+
+    def test_shanggou_account_auto_switch_failure_pauses_before_download(self):
         template = self.template()
         plan = payroll_business.company_plan(template, self.source)
         with patch('baize_accounts.snapshot',
                    return_value={'account_type': 'shanggou', 'region_text': '台州、上海'}):
             folder, state = payroll_inputs.create_xiaoxiang(
                 self.source, plan, template, 'u_' + 'd' * 20, self.root, 'owner')
-        self.assertEqual(state['status'], 'waiting_materials')
+        # 创建阶段不再直接暂停，由准备阶段自动切换账号。
+        self.assertEqual(state['status'], 'pending_download')
         self.assertEqual(state['jobs'], [])
-        self.assertIn('小象超市', state['pause_reason'])
+        self.assertEqual(state['baize_account']['account_type'], 'shanggou')
         calls = []
         class Manager:
             def create(self, owner, config, request_id):
@@ -68,11 +80,42 @@ class XiaoxiangAutomaticTests(unittest.TestCase):
                 return {'id': 'job'}
             def get_run(self, owner, job_id):
                 return {'items': [], 'files': []}
+        import account_autoswitch
         with patch('baize_accounts.snapshot',
-                   return_value={'account_type': 'shanggou', 'region_text': '台州、上海'}):
+                   return_value={'account_type': 'shanggou', 'region_text': '台州、上海'}), \
+                patch('account_autoswitch.ensure_account',
+                      side_effect=account_autoswitch.AccountSwitchError(
+                          '小象超市账号验证未通过，请在右下角通知中完成商翼认证后重新发起任务')):
             payroll_inputs.start_xiaoxiang_download(folder, state, Manager())
         self.assertEqual(calls, [])
         self.assertEqual(state['jobs'], [])
+        self.assertEqual(state['status'], 'waiting_materials')
+        self.assertIn('小象超市账号', state['pause_reason'])
+        self.assertEqual(state['auth_required']['source'], 'baize')
+
+    def test_auto_switches_to_xiaoxiang_account_before_download(self):
+        template = self.template()
+        plan = payroll_business.company_plan(template, self.source)
+        with patch('baize_accounts.snapshot',
+                   return_value={'account_type': 'shanggou', 'region_text': '台州、上海'}):
+            folder, state = payroll_inputs.create_xiaoxiang(
+                self.source, plan, template, 'u_' + 'c' * 20, self.root, 'owner')
+        calls = []
+        class Manager:
+            def create(self, owner, config, request_id):
+                calls.append(config)
+                return {'id': 'job' + str(len(calls))}
+            def get_run(self, owner, job_id):
+                return {'items': [], 'files': []}
+        with patch('baize_accounts.snapshot',
+                   return_value={'account_type': 'shanggou', 'region_text': '台州、上海'}), \
+                patch('account_autoswitch.ensure_account',
+                      return_value={'state': 'ready', 'account_type': 'xiaoxiang',
+                                    'account_label': '姚奕韩'}):
+            payroll_inputs.start_xiaoxiang_download(folder, state, Manager())
+        self.assertTrue(calls)
+        self.assertEqual(state['baize_account']['account_type'], 'xiaoxiang')
+        self.assertNotIn('auth_required', state)
 
     def test_start_creates_daily_chunks_and_all_city_price_job(self):
         template = self.template()

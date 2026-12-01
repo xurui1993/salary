@@ -794,6 +794,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const notifyFinishedRuns = (nextRuns: DownloadRun[]) => {
     const previous = prevRunStatuses.current;
     for (const run of nextRuns) {
+      if ((run as { task_kind?: string }).task_kind === 'payroll_source') continue;
       const before = previous.get(run.id);
       if (!before || TERMINAL_STATUSES.has(before.toLowerCase()) || !TERMINAL_STATUSES.has(run.status.toLowerCase())) continue;
       const normalized = run.status.toLowerCase();

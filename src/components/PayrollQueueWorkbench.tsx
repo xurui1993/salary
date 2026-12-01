@@ -609,6 +609,7 @@ export function FlashPayrollWorkbench({
   const fetching = useRef(false);
   const readController = useRef<AbortController | null>(null);
   const mounted = useRef(true);
+  const focusBatchRef = useRef('');
   const excludeSeparation = config.payrollExcludeSeparation ?? true;
 
   const pushToast = useCallback((text: string, tone: ToastNotice['tone'] = 'success') => {
@@ -767,6 +768,38 @@ export function FlashPayrollWorkbench({
   }, [hidden]);
 
   useEffect(() => {
+    const apply = (id: string) => {
+      if (!id) return;
+      focusBatchRef.current = id;
+      try {
+        sessionStorage.removeItem('payroll_queue_focus_id');
+      } catch {}
+      setHidden(false);
+      setQueueFilterTab('all');
+      setQueueSearch('');
+      setCityFilter('');
+      setModeFilter('');
+      setMissingApprovalOnly(false);
+      setAlertOnly(false);
+      setQueuePage(1);
+      setSelectedId(id);
+      void refresh(true);
+    };
+    let pending = '';
+    try {
+      pending = sessionStorage.getItem('payroll_queue_focus_id') || '';
+    } catch {}
+    if (pending) apply(pending);
+    const listener = (event: Event) => {
+      apply(String((event as CustomEvent<{ id?: string }>).detail?.id || ''));
+    };
+    window.addEventListener('payroll-queue:focus', listener);
+    return () => window.removeEventListener('payroll-queue:focus', listener);
+  }, [refresh]);
+
+  
+
+  useEffect(() => {
     setSkipLegacy(false);
   }, [value?.id]);
 
@@ -838,6 +871,16 @@ export function FlashPayrollWorkbench({
   useEffect(() => {
     if (selected && selected.id !== selectedId) setSelectedId(selected.id);
   }, [selected?.id, selectedId]);
+
+  useEffect(() => {
+    const id = focusBatchRef.current;
+    if (!id || !tasks.length) return;
+    const index = filteredVisible.findIndex(task => task.id === id);
+    if (index < 0) return;
+    focusBatchRef.current = '';
+    setQueuePage(Math.floor(index / queuePageSize) + 1);
+    setSelectedId(id);
+  }, [tasks, filteredVisible, queuePageSize]);
 
   const chosen = visible.filter(task => checked.includes(task.id));
   const downloadable = (chosen.length ? chosen : filteredVisible).filter(

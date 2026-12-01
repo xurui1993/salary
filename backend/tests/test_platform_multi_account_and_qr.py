@@ -106,6 +106,38 @@ class MultiAccountDeduplicationAllPlatformsTests(unittest.TestCase):
                     accts_double, _, _ = pool.sync_pool_with_status(source, pfiles, st_a if i % 2 == 0 else st_b)
                     self.assertEqual(len(accts_double), 2)
 
+    def test_relogin_as_other_account_while_active_does_not_overwrite_slot(self):
+        source = 'baize'
+        pfiles = self._write_session(source, b'yao-session')
+        st_a = {
+            'saved': True, 'state': 'ready', 'session_version': 'fp-yao',
+            'account_label': '姚奕韩', 'credential_account': '138****8001',
+            'organization': '深圳市麻豆人配送服务有限公司', 'credential_saved': True,
+        }
+        accts, active_a, _ = pool.sync_pool_with_status(source, pfiles, st_a)
+        self.assertEqual(len(accts), 1)
+        # 未经过“添加账号”，直接在 A 激活时把会话重新登录成 B。
+        self._write_session(source, b'luo-session')
+        st_b = {
+            'saved': True, 'state': 'ready', 'session_version': 'fp-luo',
+            'account_label': '罗政', 'credential_account': '176****2807',
+            'organization': '深圳市麻豆人文化活动策划有限公司', 'credential_saved': True,
+        }
+        accts, active_b, _ = pool.sync_pool_with_status(source, pfiles, st_b)
+        self.assertEqual(len(accts), 2)
+        self.assertNotEqual(active_b, active_a)
+        labels = {item['slot_id']: item['account_label'] for item in accts}
+        self.assertEqual(labels[active_a], '姚奕韩')
+        self.assertEqual(labels[active_b], '罗政')
+        # 同账号昵称变化（同主体、同登录账号）不应新建槽位。
+        renamed = {**st_b, 'session_version': 'fp-luo-2', 'account_label': '罗政（新昵称）'}
+        accts_renamed, active_renamed, _ = pool.sync_pool_with_status(source, pfiles, renamed)
+        self.assertEqual(len(accts_renamed), 2)
+        self.assertEqual(active_renamed, active_b)
+        slot = pool.activate_slot(source, pfiles, active_a,
+                                  {'saved': True, 'session_version': 'fp-luo-2'})
+        self.assertEqual(slot['account_label'], '姚奕韩')
+
     def test_historical_duplicate_slots_auto_deduplicate_and_preserve_alias(self):
         source = 'baize'
         pfiles = self._write_session(source, b'yao-session')

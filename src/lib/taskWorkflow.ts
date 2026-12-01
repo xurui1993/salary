@@ -43,6 +43,7 @@ export interface TaskStatusAlert {
   canOpenDir: boolean;
   needsAuth: boolean;
   createdAt: number;
+  payrollBatchId?: string;
 }
 
 export const RUNNING_TASK_STATUSES = new Set([

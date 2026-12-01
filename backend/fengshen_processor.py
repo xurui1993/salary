@@ -4101,6 +4101,53 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
             ws_special_1.freeze_panes = 'A2'
             del wb1["蓝橙无单价明细"]
 
+        _proxy = kwargs.get('proxy_cards') if isinstance(kwargs.get('proxy_cards'), dict) else None
+        _proxy_months = {str(_month): {str(_card).strip().upper() for _card in (_cards or []) if str(_card).strip()}
+                         for _month, _cards in ((_proxy or {}).get('months') or {}).items()}
+        _proxy_loaded = {str(_month) for _month in ((_proxy or {}).get('loaded') or [])}
+        _proxy_requested = [str(_month) for _month in ((_proxy or {}).get('requested') or [])]
+        _apply_months = {}
+        if df_apply is not None and len(df_apply) > 0 and {'骑手ID', '开始日期', '结束日期'}.issubset(set(map(str, df_apply.columns))):
+            for _ar in df_apply[['骑手ID', '开始日期', '结束日期']].itertuples(index=False):
+                _rid = str(_ar[0] or '').strip().strip("'\"").upper()
+                if _rid.endswith('.0'):
+                    _rid = _rid[:-2]
+                _begin, _finish = pd.to_datetime(_ar[1], errors='coerce'), pd.to_datetime(_ar[2], errors='coerce')
+                if not _rid or pd.isna(_begin) or pd.isna(_finish) or _begin > _finish:
+                    continue
+                _months = set()
+                _cursor = _begin.replace(day=1)
+                while _cursor <= _finish:
+                    _months.add(_cursor.strftime('%Y-%m'))
+                    _cursor = (_cursor.replace(day=28) + pd.Timedelta(days=4)).replace(day=1)
+                _apply_months[_rid] = _months
+        _idcard_by_rid = dict(locals().get('_apply_by_rid') or {})
+        if df_apply is not None and len(df_apply) > 0:
+            _columns = {str(_column).strip(): _index for _index, _column in enumerate(df_apply.columns)}
+            _rid_column = next((_name for _name in ('骑手ID', 'ID', 'id') if _name in _columns), '')
+            _idc_column = next((_name for _name in ('身份证号', '身份证', '证件号码', '证件') if _name in _columns), '')
+            if _rid_column and _idc_column:
+                for _ar in df_apply[[_rid_column, _idc_column]].itertuples(index=False):
+                    _rid = str(_ar[0] or '').strip().strip("'\"").upper()
+                    if _rid.endswith('.0'):
+                        _rid = _rid[:-2]
+                    _idc = str(_ar[1] or '').strip().strip("'\"").upper()
+                    if _rid and _idc and _rid not in _idcard_by_rid:
+                        _idcard_by_rid[_rid] = (_idc, '')
+        _proxy_hits = 0
+
+        def _idc_for(_rid):
+            return (_idcard_by_rid.get(str(_rid or '').strip().upper()) or ('', ''))[0]
+
+        def _proxy_covered(_rid, _idcard):
+            if not _proxy or not _idcard:
+                return False
+            _months = _apply_months.get(str(_rid or '').strip().upper()) or set(_proxy_requested)
+            if not _months or not _months.issubset(_proxy_loaded):
+                return False
+            _card = str(_idcard).strip().upper()
+            return bool(_card) and all(_card in _proxy_months.get(_month, set()) for _month in _months)
+
         unbound_records = []
         if skip_binding_check:
             log("绑定校验已跳过，发薪工具未绑名单仅保留表头；空名单不表示所有人员已绑定。", "INFO")
@@ -4116,6 +4163,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                         break
                 if _ub_col is None:
                     _ub_col = _find_header_col(_ws_ub, ["商翼绑定"])
+            _ub_idc_col = _find_header_col(_ws_ub, ["收款人身份证", "身份证号", "身份证"]) if _ws_ub is not None else None
             if _ub_col is not None:
                 for _r in range(4, _ws_ub.max_row + 1):
                     _ub_team = str(_ws_ub.cell(row=_r, column=2).value or "").strip()
@@ -4123,6 +4171,12 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                     _ub_name = str(_ws_ub.cell(row=_r, column=4).value or "").strip()
                     _ub_status = str(_ws_ub.cell(row=_r, column=_ub_col).value or "").strip()
                     if not _ub_id:
+                        continue
+                    _ub_idc = str(_ws_ub.cell(row=_r, column=_ub_idc_col).value or "").strip().upper() if _ub_idc_col else ""
+                    if not _ub_idc:
+                        _ub_idc = _idc_for(_ub_id)
+                    if _proxy_covered(_ub_id, _ub_idc):
+                        _proxy_hits += 1
                         continue
                     if "已签约" not in _ub_status:
                         unbound_records.append([_ub_team, _ub_id, _ub_name, _ub_status or "未绑定"])
@@ -4162,6 +4216,9 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                     f_name = str(row[2] or "").strip()
 
                     if f_id:
+                        if _proxy_covered(f_id, _idc_for(f_id)):
+                            _proxy_hits += 1
+                            continue
                         if f_id in bind_map:
                             match_data = bind_map[f_id]
                             status_val = match_data[3]
@@ -4170,6 +4227,11 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                         else:
                             unbound_records.append([f_team, f_id, f_name, "不在支付绑定名单中"])
 
+        if _proxy is not None and not skip_binding_check:
+            if _proxy_loaded:
+                log(f">>> 代领核对：已核对 {len(_proxy_loaded)} 个月代领名单，未绑名单剔除 {_proxy_hits} 名有代领流程骑手", "INFO")
+            else:
+                log(">>> 代领核对：蓝橙代领数据未读取，未绑名单保持原口径", "WARN")
         if not skip_binding_check:
             log(f">>> 全局鉴权拦截完毕，共计隔离 {len(unbound_records)} 个未注册非活跃凭证！", "SYSTEM")
 

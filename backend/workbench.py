@@ -570,7 +570,8 @@ def task_records(request: Request):
             continue
     downloads = list_records(get_manager(), None if user.get('id') == 'shared' else user['owner'])
     visible = [record for record in downloads
-               if not known_jobs.intersection(record['member_ids'])
+               if record.get('kind') != 'payroll_source'
+               and not known_jobs.intersection(record['member_ids'])
                and (record.get('parent_workspace'), record.get('parent_batch_id')) not in known_batches]
     from task_catalog import GENERATORS
     for record in visible:

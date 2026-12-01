@@ -145,6 +145,40 @@ def _same_account_identity(a: dict[str, Any], b: dict[str, Any]) -> bool:
     return False
 
 
+def _identity_conflicts(
+    slot: dict[str, Any],
+    *,
+    fingerprint: str,
+    explicit_label: str,
+    cred_account: str,
+    organization: str,
+) -> bool:
+    """登录身份与当前激活槽位明显不是同一账号时返回 True。
+
+    仅在双方都有可比较的身份信息、且会话指纹不同时判定，避免把
+    同账号的会话续期或掩码轮询误判成账号切换。
+    """
+    stored_fp = _norm_text(slot.get('session_version'))
+    if fingerprint and stored_fp and stored_fp == fingerprint:
+        return False
+    stored_org = _norm_text(slot.get('organization'))
+    stored_label = _norm_text(slot.get('account_label'))
+    stored_cred = _norm_text(slot.get('credential_account'))
+    if not (stored_org or stored_label or stored_cred):
+        return False
+    if not (organization or explicit_label or cred_account):
+        return False
+    # 公司主体不同：明确的账号切换。
+    if stored_org and organization and stored_org != organization:
+        return True
+    # 非掩码登录账号不同：同一主体下的另一个账号（昵称变化不参与判断）。
+    if (stored_cred and cred_account
+            and not _is_masked_or_phone(stored_cred) and not _is_masked_or_phone(cred_account)
+            and stored_cred != cred_account):
+        return True
+    return False
+
+
 def _merge_slot_metadata(keeper: dict[str, Any], donor: dict[str, Any]) -> bool:
     """Merge non-empty metadata fields from `donor` into `keeper` without losing richer labels."""
     changed = False
@@ -355,6 +389,15 @@ def sync_pool_with_status(
             else:
                 if active_slot_id:
                     target_slot = next((item for item in accounts if item.get('slot_id') == active_slot_id), None)
+                    if target_slot is not None and _identity_conflicts(
+                            target_slot,
+                            fingerprint=fingerprint,
+                            explicit_label=explicit_label,
+                            cred_account=cred_account,
+                            organization=organization):
+                        # 在 A 账号激活状态下重新登录了 B 账号：不能把 B 的会话
+                        # 覆盖写进 A 的槽位，转而匹配 B 已有槽位或新建槽位。
+                        target_slot = None
 
                 # IMPORTANT: Never auto-spawn a duplicate slot during a routine status poll
                 # when `active_slot_id` already exists! Identity enrichment or masked

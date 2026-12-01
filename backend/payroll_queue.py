@@ -140,17 +140,28 @@ class PayrollQueue:
             if old:
                 if old['fingerprint']!=fingerprint:raise SourceError('提交标识对应的资料范围已变化，请重新添加')
                 return [self._public(self._find(db,wid,owner,key)) for key in json.loads(old['ids'])]
-            ids=[];tasks=[]
+            ahead=[json.loads(row['body']) for row in db.execute(
+                "SELECT body FROM tasks WHERE wid=? AND owner=? AND status IN ('queued','preparing','calculating','stopping') ORDER BY created,rowid",
+                (wid,owner)).fetchall()]
+            ids=[];tasks=[];waiting=list(ahead)
             for template in templates:
                 key=uuid.uuid4().hex
                 from payroll_business import xiaoxiang_template
                 actual_mode='xiaoxiang' if xiaoxiang_template(template) else mode
+                if waiting:
+                    current=next((item for item in waiting if item.get('status') in ('preparing','calculating','stopping')),waiting[0])
+                    label=str((current.get('plan') or {}).get('city') or Path(current.get('template_name') or '').stem or '前序批次')
+                    state='正在执行' if current.get('status') in ('preparing','calculating','stopping') else '排队中'
+                    join_text=f'已加入核算队列：前方 {len(waiting)} 个批次（{label} {state}），当前排队第 {len(waiting)+1} 位'
+                else:
+                    join_text='已加入核算队列，即将开始执行'
                 task={'id':key,'wid':wid,'owner':owner,'mode':actual_mode,'source_path':str(folder),'template_path':template.relative_to(folder).as_posix(),
                       'template_name':template.name,'status':'queued','progress':0,'current_action':'排队中','created_at':now(),
-                      'submission_id':request_id,'approval_code':'','batch_id':None,'plan':None,'preparation':None,'logs':[],'hidden':False,
+                      'submission_id':request_id,'approval_code':'','batch_id':None,'plan':None,'preparation':None,
+                      'logs':[{'text':join_text,'level':'INFO','time':now()}],'hidden':False,
                       'config':{**config,'payrollSourceMode':actual_mode},'stop_requested':False}
                 db.execute('INSERT INTO tasks VALUES (?,?,?,?,?,?,?)',(key,wid,owner,'queued',0,time.time(),json.dumps(task,ensure_ascii=False)))
-                ids.append(key);tasks.append(self._public(task))
+                ids.append(key);tasks.append(self._public(task));waiting.append(task)
             db.execute('INSERT INTO submissions VALUES (?,?,?,?,?)',(wid,owner,request_id,fingerprint,json.dumps(ids)))
         if self.autostart:self.start()
         self.wake.set();return tasks
@@ -213,7 +224,9 @@ class PayrollQueue:
             with self.lock,self.connection() as db:
                 row=db.execute("SELECT body FROM tasks WHERE status='queued' AND hidden=0 ORDER BY created,rowid LIMIT 1").fetchone()
                 if row:
-                    task=json.loads(row['body']);task.update(status='preparing',current_action='正在准备本任务资料',_started_clock=time.time(),_finished_clock=None);self._write(db,task)
+                    task=json.loads(row['body']);task.update(status='preparing',current_action='正在准备本任务资料',_started_clock=time.time(),_finished_clock=None)
+                    task.setdefault('logs',[]).append({'text':'轮到本批次，开始准备核算资料','level':'INFO','time':now()})
+                    self._write(db,task)
             if task:
                 from workspace_context import bind_workspace
                 try:

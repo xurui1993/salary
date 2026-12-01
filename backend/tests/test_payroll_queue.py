@@ -43,6 +43,32 @@ class QueueTests(TestCase):
             threading.Event().wait(.01)
         self.fail('队列未在限定时间内完成')
 
+    def test_enqueue_reports_queue_position_and_worker_marks_start(self):
+        self.template('one-template.xlsx')
+        q=self.queue()
+        first=self.enqueue(q,key='request_first')[0]
+        self.assertEqual(self.raw(q,first['id'])['logs'][0]['text'],'已加入核算队列，即将开始执行')
+        q._update(first['id'],{'status':'calculating'})
+        self.template('two-template.xlsx')
+        second=self.enqueue(q,key='request_second')[0]
+        waiting_log=self.raw(q,second['id'])['logs'][0]['text']
+        self.assertIn('前方 1 个批次',waiting_log)
+        self.assertIn('正在执行',waiting_log)
+        for existing in q.list('shared','download_shared'):q._update(existing['id'],{'status':'completed'})
+        entered=threading.Event();release=threading.Event()
+        async def runner(config,request,*,context):
+            entered.set()
+            while not release.is_set():await asyncio.sleep(.01)
+            yield 'data: '+json.dumps({'type':'finish','status':'success'})+'\n\n'
+        running=self.queue(runner,True)
+        started=self.enqueue(running,key='request_started')[0]
+        self.assertTrue(entered.wait(3))
+        logs=self.raw(running,started['id'])['logs']
+        self.assertTrue(any('已加入核算队列' in entry['text'] for entry in logs))
+        self.assertTrue(any('轮到本批次' in entry['text'] for entry in logs))
+        release.set()
+        self.wait(running,lambda rows:rows[0]['status']=='completed')
+
     def test_multiple_templates_are_idempotent_and_freeze_config(self):
         self.template('深圳/template.xlsx');self.template('广州/template.xlsx')
         q=self.queue();config={'payrollExcludeSeparation':False,'theme':{'msg_start':['original']}}

@@ -130,6 +130,20 @@ class OptionalPayrollInputsTests(unittest.TestCase):
             main.close()
             special.close()
 
+    def test_proxy_covered_riders_are_removed_from_unbound_list(self):
+        source = self.fixture()
+        self.add_price(source)
+        proxy = {'city': '测试城市', 'requested': ['2026-08'], 'loaded': ['2026-08'],
+                 'months': {'2026-08': {'SYNTHETIC-CARD-001'}}}
+        main, special, stats, logs = self.calculate(source, proxy_cards=proxy)
+        try:
+            self.assertEqual(stats['unbound'], 0)
+            self.assertEqual(special['发薪工具未绑名单'].max_row, 1)
+            self.assertTrue(any('代领核对' in log for log in logs))
+        finally:
+            main.close()
+            special.close()
+
     def test_forced_no_price_does_not_match_even_when_legacy_archive_is_present(self):
         source = self.fixture(old_price="=99")
         self.add_price(source)

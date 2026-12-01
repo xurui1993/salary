@@ -117,7 +117,7 @@ def publish_result(wid, folder, state):
 
 def public(state):
     result = {key: state[key] for key in ('id', 'mode', 'plan', 'status', 'items', 'jobs')}
-    result.update({key: state[key] for key in ('created_at', 'result', 'performance', 'pause_reason', 'stop_requested', 'execution', 'downloads', 'execution_started_at', 'workflow', 'automatic_deductions', 'input_policy', 'material_note', 'only_separation', 'exclude_separation', 'download_scope', 'execution_logs') if key in state})
+    result.update({key: state[key] for key in ('created_at', 'result', 'performance', 'pause_reason', 'stop_requested', 'execution', 'downloads', 'execution_started_at', 'workflow', 'automatic_deductions', 'input_policy', 'material_note', 'only_separation', 'exclude_separation', 'download_scope', 'execution_logs', 'auth_required') if key in state})
     if state.get('deductions'):
         result['deductions'] = {key: value for key, value in state['deductions'].items() if key != 'rows'}
     if state['status'] in ('cancelled', 'interrupted', 'stopping') and state.get('downloads'):
@@ -343,11 +343,8 @@ def create_xiaoxiang(source, plan, template, wid, root=None, download_owner=None
     from baize_accounts import snapshot as baize_snapshot
     account = baize_snapshot(force=True)
     state['baize_account'] = account
-    if account.get('account_type') != 'xiaoxiang':
-        state['status'] = 'waiting_materials'
-        state['pause_reason'] = '商翼当前不是小象超市账户，请先在系统连接中切换到小象账户后重新发起任务'
-        save(folder, state)
-        return folder, state
+    # 账号类型不匹配时不在此处暂停：开始准备时会自动切换到小象账号，
+    # 切换失败再暂停并给出具体原因。
     save(folder, state)
     return folder, state
 
@@ -375,11 +372,26 @@ def start_xiaoxiang_download(folder, state, manager):
     from baize_accounts import snapshot as baize_snapshot
     account = baize_snapshot(force=True)
     state['baize_account'] = account
+    state.pop('auth_required', None)
     if account.get('account_type') != 'xiaoxiang':
-        state['status'] = 'waiting_materials'
-        state['pause_reason'] = '商翼当前不是小象超市账户，请先在系统连接中切换到小象账户后重新发起任务'
+        def account_log(text):
+            entries = state.setdefault('execution_logs', [])
+            if not entries or entries[-1].get('text') != text:
+                entries.append({'text': text, 'level': 'INFO'})
+        from account_autoswitch import AccountSwitchError, ensure_account
+        try:
+            account = ensure_account('baize', 'xiaoxiang', log=account_log)
+        except AccountSwitchError as exc:
+            state['status'] = 'waiting_materials'
+            state['pause_reason'] = str(exc)
+            state['auth_required'] = {'source': 'baize', 'account_type': 'xiaoxiang',
+                                      'message': str(exc)}
+            state['baize_account'] = account
+            save(folder, state)
+            return
+        state['baize_account'] = account
+        state.pop('auth_required', None)
         save(folder, state)
-        return
     try:
         first, last = date.fromisoformat(plan['start']), date.fromisoformat(plan['end'])
     except (KeyError, TypeError, ValueError):
@@ -846,6 +858,15 @@ async def _run_payroll_in_slot(config, request, *, context=None):
         control.release(folder, event)
 
 
+def paused_messages(mode, state):
+    """暂停提示：优先展示具体原因（如商翼账号类型不符），缺省才用通用核对提示。"""
+    reason = str(state.get('pause_reason') or '').strip()
+    if mode == 'fengshen':
+        return ('资料获取未完成，任务已暂停。请完成平台登录或重试失败项；已有资料保留。',
+                '等待处理资料，尚未执行核算')
+    return (reason or '资料未齐全，请核对缺项。', reason or '等待处理资料，尚未执行核算')
+
+
 async def _run_payroll(config, request, folder, state, cancelled, *, context=None):
     import tasks
     from payroll_control import checkpoint
@@ -943,8 +964,9 @@ async def _run_payroll(config, request, folder, state, cancelled, *, context=Non
             yield log_event(message,'ERROR')
             yield tasks.create_finish_event('error','任务已结束，详情见执行日志')
         else:
-            yield log_event('资料获取未完成，任务已暂停。请完成平台登录或重试失败项；已有资料保留。' if mode == 'fengshen' else '资料未齐全，请核对缺项。','WARN')
-            yield tasks.create_finish_event('paused','等待处理资料，尚未执行核算')
+            message, finish_message = paused_messages(mode, state)
+            yield log_event(message, 'WARN')
+            yield tasks.create_finish_event('paused', finish_message)
         return
     checkpoint(cancelled)
     from workspace_context import workspace_data_root
@@ -1006,6 +1028,17 @@ async def _run_payroll(config, request, folder, state, cancelled, *, context=Non
     except Exception:
         application = None
         yield log_event('申请名单复核统计不可用，核算仍按原规则执行；请人工核对申请记录。', 'WARN')
+    proxy_cards = None
+    if state['items'].get('payment_binding', {}).get('status') != 'omitted':
+        try:
+            from payroll_proxies import proxy_cards as load_proxy_cards
+            proxy_cards, proxy_warnings = await asyncio.to_thread(
+                load_proxy_cards, plan['city'], plan['start'], plan['end'])
+            for warning in proxy_warnings:
+                yield log_event(warning, 'WARN')
+        except Exception as error:
+            proxy_cards = None
+            yield log_event('蓝橙代领数据未读取，本次未绑名单未剔除代领骑手：' + str(error), 'WARN')
     async for event in tasks.run_main_calculation_gen(plan['city'], plan['cycle'], str(inputs),
             config.basePath, config.theme, config.enableInterceptor, config.enableCrossStationMerge,
             deductionRules=state['deductions']['rows'], taskQueue=[Path(plan['template']).name if relaxed else plan['template']], strict_inputs=True,
@@ -1013,7 +1046,8 @@ async def _run_payroll(config, request, folder, state, cancelled, *, context=Non
             skip_binding_check=state['items'].get('payment_binding', {}).get('status') == 'omitted',
             input_snapshot=public(state) if state['mode'] != 'xiaoxiang' else None,
             prepared_plan={**plan,'template':Path(plan['template']).name} if relaxed else plan, verified_inputs={} if relaxed else {str(path): value[0] for path, value in verified_hashes(folder, state).items()},
-            output_root=str((Path(ROOT) / 'backend/.local_downloads/workspaces/payroll' / wid / state['id'] / ('attempt_' + str(state.get('calculation_attempt', 1)))).resolve()), cancelled=cancelled):
+            output_root=str((Path(ROOT) / 'backend/.local_downloads/workspaces/payroll' / wid / state['id'] / ('attempt_' + str(state.get('calculation_attempt', 1)))).resolve()),
+            proxy_cards=proxy_cards, cancelled=cancelled):
         if event.startswith('data: '):
             result = json.loads(event[6:])
             if result.get('type') == 'log':
