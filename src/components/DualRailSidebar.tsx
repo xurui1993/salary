@@ -2,6 +2,7 @@ import React from 'react';
 import {
   BadgeDollarSign,
   Building2,
+  CalendarClock,
   Compass,
   CreditCard,
   FileSpreadsheet,
@@ -53,6 +54,7 @@ export interface DualRailSidebarProps {
     | 'pickup'
     | 'accounts'
     | 'platform-auth'
+    | 'scheduled-tasks'
     | 'global-config';
   taskKind: 'download' | 'generate' | 'payroll';
   downloadPlatform: DownloadPlatform;
@@ -274,6 +276,13 @@ export const DualRailSidebar = React.memo(function DualRailSidebar({
           : platformReadyCount === platformCluster.length
             ? 'ready'
             : undefined,
+    },
+    {
+      id: 'workspace:scheduled-tasks',
+      label: resolveSubmoduleLabel('workspace:scheduled-tasks', '定时任务', globalConfig),
+      icon: <CalendarClock size={15.5} />,
+      active: workspaceView === 'scheduled-tasks',
+      action: { type: 'workspace', view: 'scheduled-tasks' },
     },
     ...(isAdmin
       ? [

@@ -145,10 +145,42 @@ def refresh_cities(force=False):
 def get_options():
     from task_catalog import generators
     snapshot = city_catalog.snapshot()
+    mdr_cities = []
+    mdr_projects = []
+    mdr_cities_source = 'fallback'
+    try:
+        import lanorange_mdr_directory as mdr_dir
+        from binding_source_auth import session_path
+        mdr_allowed_projects = list(mdr_dir.ALLOWED_PROJECTS)
+        if session_path('lanorange_mdr').exists():
+            mdr_data = mdr_dir.load()
+            for item in mdr_data.get('cities') or []:
+                cname = mdr_dir.normalize_name(item.get('name'))
+                cid = str(item.get('id') or '').strip()
+                if cname and cid and not any(existing['name'] == cname for existing in mdr_cities):
+                    mdr_cities.append({
+                        'name': cname,
+                        'id': cid,
+                        'project_codes': list(item.get('project_codes') or []),
+                        'project_names': list(item.get('project_names') or []),
+                    })
+            for proj in mdr_data.get('projects') or []:
+                code = str(proj.get('code') or '').strip()
+                pname = str(proj.get('name') or '').strip()
+                if code and pname:
+                    mdr_projects.append({'code': code, 'name': pname})
+            if mdr_cities:
+                mdr_cities_source = 'lanorange_mdr'
+    except Exception:
+        mdr_cities = []
+        mdr_projects = []
+        mdr_allowed_projects = ['淘宝闪购', '闪购城代', '小象超市', '闪购高校']
     return {"cities": [{"name": name, "id": code,
                         **({"disabled": True, "note": "已下架"} if name in city_catalog.OFF_SHELF_CITIES else {})}
                        for name, code in snapshot["cities"].items()],
             "cities_source": snapshot["source"], "cities_updated_at": snapshot["updated_at"],
+            "mdr_cities": mdr_cities, "mdr_cities_source": mdr_cities_source,
+            "mdr_projects": mdr_projects, "mdr_allowed_projects": mdr_allowed_projects,
             "datasets": [{"id": key, "label": LANORANGE_DATASETS[key][0] if key in LANORANGE_DATASETS else label,
                           "group": 'baize' if key == BAIZE_DATASET else 'benlai' if key == BENLAI_DATASET else 'xiaoxiang' if key in XIAOXIANG_SELECTION else 'lanorange' if key in LANORANGE_DATASETS or key == 'abnormal_riders' else 'lanorange_mdr' if key in MDR_DATASETS else 'fengshen',
                           "scope": 'all' if key in (BAIZE_DATASET, BENLAI_DATASET) or key in XIAOXIANG_SELECTION or key in LANORANGE_DATASETS or key == 'abnormal_riders' else 'city'}
@@ -279,7 +311,23 @@ def validate_request(payload, today=None):
         chosen = list(dict.fromkeys(chosen))
         if not chosen:
             raise ValidationError('新蓝橙资料需要选择至少一个城市')
-        if any(not isinstance(city, str) or city not in SELECTABLE_CITIES for city in chosen):
+        try:
+            import lanorange_mdr_directory as mdr_dir
+            authorized_mdr = mdr_dir.cached_names()
+            if authorized_mdr is None:
+                from binding_source_auth import session_path
+                if session_path('lanorange_mdr').exists():
+                    mdr_data = mdr_dir.load()
+                    authorized_mdr = {
+                        mdr_dir.normalize_name(c.get('name'))
+                        for c in (mdr_data.get('cities') or [])
+                        if c.get('name')
+                    }
+            authorized_mdr = authorized_mdr or set()
+        except Exception:
+            authorized_mdr = set()
+        allowed_mdr = set(SELECTABLE_CITIES) | authorized_mdr
+        if any(not isinstance(city, str) or city not in allowed_mdr for city in chosen):
             raise ValidationError('新蓝橙城市不在可选范围，请从配置的城市列表中选择')
         today = today or dt.datetime.now(SHANGHAI).date()
         try:
@@ -304,10 +352,17 @@ def validate_request(payload, today=None):
                     mdr_validate_scope(key, months)
         except ValueError as error:
             raise ValidationError(str(error)) from None
+        raw_mdr_projects = payload.get('mdr_projects')
+        mdr_projects = []
+        if isinstance(raw_mdr_projects, list):
+            mdr_projects = list(dict.fromkeys(
+                str(p).strip() for p in raw_mdr_projects if isinstance(p, str) and str(p).strip()
+            ))
         return {**task_intent, 'cities': chosen, 'datasets': keys,
                 'start': first.isoformat(), 'end': last.isoformat(),
                 'months': months or covered_months(first, first),
-                **({'lanorange_months': months} if months else {})}
+                **({'lanorange_months': months} if months else {}),
+                **({'mdr_projects': mdr_projects} if mdr_projects else {})}
     global_only = isinstance(selected, list) and bool(selected) and all(
         isinstance(key, str) and (key in LANORANGE_DATASETS or key == 'abnormal_riders') for key in selected)
     selected_months = payload.get("lanorange_months") or []
@@ -1053,6 +1108,11 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             target_hash = _hash(target)
             if target.stat().st_size != source_size or target_hash != source_hash:
                 raise BillCollectionError("归档成品与已校验原文件不一致，未发布文件")
+            if target.suffix.lower() == '.xlsx' and not description.get('skip_excel_format'):
+                from excel_formatter import format_workbook
+                format_workbook(target, log=progress_log)
+                source_size = target.stat().st_size
+                target_hash = _hash(target)
         finally:
             if derived is not None and derived != target:
                 derived.unlink(missing_ok=True)
@@ -1353,6 +1413,9 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             import contextvars
             from lanorange_full import collect_full
 
+            from download_concurrency import AdaptiveThrottle, DEFAULT_MAX_WORKERS, run_with_adaptive_retry
+            blue_throttle = AdaptiveThrottle(min(DEFAULT_MAX_WORKERS, len(blue_items)))
+
             def _collect_blue_parallel(description):
                 kind = description['dataset']
                 city = description['city']
@@ -1362,13 +1425,19 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                 def item_log(message, *args, **kwargs):
                     buffered_logs.append((message, args, kwargs))
                 try:
-                    source = collect_full(kind, directory, item_log, cancelled, None, months=months)
+                    source = run_with_adaptive_retry(
+                        lambda: collect_full(kind, directory, item_log, cancelled, None, months=months),
+                        throttle=blue_throttle,
+                        cancelled=cancelled,
+                        log=item_log,
+                        label=f'{city}/{kind}',
+                    )
                     proof = json.loads((directory / 'source_receipt.json').read_text(encoding='utf-8'))
                     return {'source': source, 'delivery_kind': proof['delivery_kind'], 'logs': buffered_logs}
                 except BaseException as exc:
                     return {'error': exc, 'logs': buffered_logs, 'directory': directory, 'kind': kind}
 
-            with ThreadPoolExecutor(max_workers=min(2, len(blue_items)),
+            with ThreadPoolExecutor(max_workers=min(DEFAULT_MAX_WORKERS, len(blue_items)),
                                     thread_name_prefix='lanorange-full') as blue_pool:
                 blue_futures = {
                     id(desc): blue_pool.submit(contextvars.copy_context().run, _collect_blue_parallel, desc)
@@ -1423,45 +1492,105 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             early_materials_pool.shutdown(wait=True, cancel_futures=True)
         raise
     mdr_sources = []
-    mdr_city_cache = {}
-    for description in requested:
-        if description['dataset'] not in MDR_DATASETS: continue
-        def mdr_download(description=description):
-            from lanorange_mdr_download import collect as mdr_collect, platform_cities
+    mdr_items = [description for description in requested if description['dataset'] in MDR_DATASETS]
+    if mdr_items:
+        from concurrent.futures import ThreadPoolExecutor
+        import contextvars
+        from lanorange_mdr_download import collect as mdr_collect, platform_cities
+        from download_concurrency import AdaptiveThrottle, DEFAULT_MAX_WORKERS, run_with_adaptive_retry
+
+        # 一次性预拉取新蓝橙城市与项目映射，避免每城重复查询
+        mdr_city_cache = {}
+        mdr_rows_error = None
+        selected_project_names = set(config.get('mdr_projects') or [])
+        mdr_project_code_by_name = {}
+        try:
+            import lanorange_mdr_directory as _mdr_dir
+            _dir_data = _mdr_dir.load(progress_log, cancelled)
+            for _proj in _dir_data.get('projects') or []:
+                if _proj.get('name') and _proj.get('code'):
+                    mdr_project_code_by_name[_proj['name']] = _proj['code']
+        except Exception:
+            pass
+        try:
+            mdr_rows = platform_cities(progress_log, cancelled)
+        except Exception as exc:
+            mdr_rows = []
+            mdr_rows_error = exc
+        for description in mdr_items:
+            city = description['city']
+            if city in mdr_city_cache:
+                continue
+            if mdr_rows_error is not None:
+                mdr_city_cache[city] = mdr_rows_error
+                continue
+            matched = match_city(mdr_rows, city)
+            if matched is None:
+                mdr_city_cache[city] = BillCollectionError(f'新蓝橙未找到城市“{city}”，请确认平台授权范围')
+                continue
+            city_id, project_code = city_identity(matched)
+            if city_id is None:
+                mdr_city_cache[city] = BillCollectionError(f'新蓝橙城市“{city}”编号异常，未提交导出')
+                continue
+            if len(selected_project_names) == 1:
+                only_name = next(iter(selected_project_names))
+                project_code = mdr_project_code_by_name.get(only_name) or project_code
+            mdr_city_cache[city] = (city_id, project_code)
+
+        mdr_workers = min(DEFAULT_MAX_WORKERS, len(mdr_items))
+        mdr_throttle = AdaptiveThrottle(mdr_workers)
+
+        def _collect_mdr_parallel(description):
             kind = description['dataset']
             city = description['city']
             resume = config.get('resume_lanorange_sources', {}).get(source_key(city, kind))
             directory = mdr_source_directory(root, city, kind)
-            context.update(raw=directory, kind=kind)
             months = None
             if kind in MDR_PRICE_DATASETS or kind in MDR_MONTH_DATASETS:
                 months = config.get('lanorange_months') or None
-            if city not in mdr_city_cache:
-                rows = platform_cities(progress_log, cancelled)
-                matched = match_city(rows, city)
-                if matched is None:
-                    raise BillCollectionError(f'新蓝橙未找到城市“{city}”，请确认平台授权范围')
-                city_id, project_code = city_identity(matched)
-                if city_id is None:
-                    raise BillCollectionError(f'新蓝橙城市“{city}”编号异常，未提交导出')
-                mdr_city_cache[city] = (city_id, project_code)
-            city_id, project_code = mdr_city_cache[city]
-            description['delivery_kind'] = 'platform_original'
-            source = mdr_collect(kind, directory, progress_log, cancelled, resume,
-                                 city=city, city_id=city_id, project_code=project_code, months=months)
-            mdr_sources.append((description, source))
-            return [publish(source, root, description)]
-        run_step([description], mdr_download)
-    if config.get('lanorange_by_city') and len(config['cities']) > 1 and blue_sources:
-        from lanorange_summary import build_summary
-        from download_pipeline import reserve_local_work
-        reserve_local_work()
-        summary = build_summary(root, blue_sources, results, cancelled)
-        summary_item = {**blue_sources[0][0], 'city': '多城市汇总', 'dataset': 'lanorange_summary',
-                        'artifact_role': 'summary'}
-        entry = publish(summary, root, summary_item)
-        files.append(entry)
-        checkpoint_manifest()
+            buffered_logs = []
+            def item_log(message, *args, **kwargs):
+                buffered_logs.append((message, args, kwargs))
+            try:
+                resolved = mdr_city_cache.get(city)
+                if isinstance(resolved, BaseException):
+                    raise resolved
+                city_id, project_code = resolved
+                source = run_with_adaptive_retry(
+                    lambda: mdr_collect(
+                        kind, directory, item_log, cancelled, resume,
+                        city=city, city_id=city_id, project_code=project_code, months=months,
+                    ),
+                    throttle=mdr_throttle,
+                    cancelled=cancelled,
+                    log=item_log,
+                    label=f'新蓝橙/{city}/{kind}',
+                )
+                return {'source': source, 'logs': buffered_logs}
+            except BaseException as exc:
+                return {'error': exc, 'logs': buffered_logs}
+
+        with ThreadPoolExecutor(max_workers=mdr_workers, thread_name_prefix='lanorange-mdr') as mdr_pool:
+            mdr_futures = {
+                id(desc): mdr_pool.submit(contextvars.copy_context().run, _collect_mdr_parallel, desc)
+                for desc in mdr_items
+            }
+            for description in mdr_items:
+                def mdr_publish(description=description):
+                    kind = description['dataset']
+                    city = description['city']
+                    directory = mdr_source_directory(root, city, kind)
+                    context.update(raw=directory, kind=kind)
+                    outcome = mdr_futures[id(description)].result()
+                    for message, args, kwargs in outcome.get('logs', ()):
+                        progress_log(message, *args, **kwargs)
+                    if 'error' in outcome:
+                        raise outcome['error']
+                    description['delivery_kind'] = 'platform_original'
+                    source = outcome['source']
+                    mdr_sources.append((description, source))
+                    return [publish(source, root, description)]
+                run_step([description], mdr_publish)
     # 异常骑手整理（生成表）只依赖蓝橙成品，在进入风神采集前生成，
     # 纯蓝橙任务因此无需风神登录。
     for description in requested:
@@ -1526,7 +1655,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
         order_city_count = len({value['city'] for value in requested if value['dataset'] in ('fraud', 'problem')})
         if order_city_count > 1 and getattr(runner, 'generation_processes', False) is True:
             from concurrent.futures import ThreadPoolExecutor
-            order_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='order-city-finalize')
+            order_pool = ThreadPoolExecutor(max_workers=min(3, order_city_count), thread_name_prefix='order-city-finalize')
         materials_pool = early_materials_pool
         materials_future = early_materials_future
         binding_count = sum(1 for value in requested if value['dataset'] == 'payment_binding')
@@ -2422,4 +2551,63 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             for exchange in binding_tables.values():
                 if exchange is not None:
                     exchange.clear()
+    # 全平台多城市下载完成后，按资料类型各自生成一份独立汇总表（保留所有单城文件）
+    if not cancelled.is_set() and files:
+        from multi_city_summary import build_dataset_city_summary, collect_summary_groups
+        from download_archive import LABELS as ARCHIVE_LABELS
+        summary_groups = collect_summary_groups(root, files)
+        if summary_groups:
+            set_phase("publishing")
+            role_suffix_map = {
+                'problem_summary': '汇总',
+                'problem_detail': '明细',
+            }
+            for (dataset_key, role_key), group_entries in summary_groups.items():
+                if cancelled.is_set():
+                    break
+                first_entry = group_entries[0][2]
+                base_label = ARCHIVE_LABELS.get(dataset_key, DATASETS.get(dataset_key, dataset_key))
+                role_label = role_suffix_map.get(role_key, role_key if role_key else '')
+                display_label = f'{base_label}{role_label}' if role_label and role_label not in base_label else base_label
+                try:
+                    base_name = archive_filename(
+                        '多城市汇总', dataset_key, first_entry.get('start', config['start']),
+                        first_entry.get('end', config['end']), suffix='.xlsx',
+                        stamp=config.get('archive_created_at'),
+                        months=platform_months(config, dataset_key),
+                    )
+                except Exception:
+                    base_name = f"多城市汇总_{archive_component(display_label)}.xlsx"
+                if role_label and role_label not in base_name:
+                    stem = Path(base_name).stem
+                    base_name = f'{stem}_{role_label}.xlsx'
+                tmp_dir = root / '原始资料' / '多城市汇总临时'
+                tmp_dir.mkdir(parents=True, exist_ok=True)
+                tmp_path = tmp_dir / f'.summary_{uuid.uuid4().hex}.xlsx'
+                try:
+                    _, merged_rows = build_dataset_city_summary(
+                        tmp_path,
+                        display_label,
+                        [(c_name, c_path) for c_name, c_path, _ in group_entries],
+                        cancelled=cancelled,
+                    )
+                    summary_desc = {
+                        **first_entry,
+                        'city': '多城市汇总',
+                        'dataset': dataset_key,
+                        'artifact_role': 'summary',
+                        'filename': base_name,
+                        'skip_excel_format': True,
+                    }
+                    summary_entry = publish(tmp_path, root, summary_desc)
+                    files.append(summary_entry)
+                    checkpoint_manifest()
+                    progress_log(
+                        f"[汇总] {display_label}：{len(group_entries)} 个城市已合并生成独立汇总表"
+                        f"（{merged_rows} 行）→ {summary_entry['name']}"
+                    )
+                except Exception as exc:
+                    progress_log(f"[汇总] {display_label} 多城市汇总跳过（已保留各城市原表）：{exc}")
+                finally:
+                    tmp_path.unlink(missing_ok=True)
     return files

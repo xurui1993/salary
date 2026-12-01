@@ -64,7 +64,7 @@ def _collect_records(request):
                     title='价格批量审批' if kind == 'approval' else '待审每日价格导出',
                     cities=['按业务筛选范围'], datasets=[], systems=['蓝橙'],
                     start='', end='', created_at=dt.datetime.fromtimestamp(item['created'], dt.timezone.utc).isoformat(),
-                    updated_at=dt.datetime.fromtimestamp(item['created'], dt.timezone.utc).isoformat(),
+                    updated_at=dt.datetime.fromtimestamp(item.get('updated') or item.get('finished') or item['created'], dt.timezone.utc).isoformat(),
                     status=status, files=[], member_ids=[], attempts=[], action_run_id='',
                     available_files=int(item.get('available', False)),
                     completed_items=item.get('completed', 0), total_items=item.get('total', 0), failed_items=0))

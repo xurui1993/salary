@@ -158,19 +158,33 @@ def status(source, user=None, *, nonblocking: bool = False):
             'shared': is_shared,
             'can_manage': can_manage,
         }
-        accounts, active_account_id, pending_new_account = pool.sync_pool_with_status(
-            source, src_files, payload
-        )
-        if payload.get('saved') and active_account_id:
-            active_acct = next((a for a in accounts if a.get('slot_id') == active_account_id), None)
-            if active_acct:
-                if not payload.get('account_label') and active_acct.get('account_label'):
-                    payload['account_label'] = active_acct['account_label']
-                if not payload.get('organization') and active_acct.get('organization'):
-                    payload['organization'] = active_acct['organization']
-        payload['accounts'] = accounts
-        payload['active_account_id'] = active_account_id
-        payload['pending_new_account'] = pending_new_account
+        if pool.supports_multi_account(source):
+            accounts, active_account_id, pending_new_account = pool.sync_pool_with_status(
+                source, src_files, payload
+            )
+            if payload.get('saved') and active_account_id:
+                active_acct = next((a for a in accounts if a.get('slot_id') == active_account_id), None)
+                if active_acct:
+                    if not payload.get('account_label') and active_acct.get('account_label'):
+                        payload['account_label'] = active_acct['account_label']
+                    if not payload.get('organization') and active_acct.get('organization'):
+                        payload['organization'] = active_acct['organization']
+            payload['multi_account_supported'] = True
+            payload['multi_account_mode'] = 'simultaneous'
+            payload['accounts'] = accounts
+            payload['active_account_id'] = active_account_id
+            payload['pending_new_account'] = pending_new_account
+            ready_accounts = [a for a in accounts if a.get('state') in ('ready', 'partial')]
+            payload['online_account_count'] = len(ready_accounts)
+            payload['total_account_count'] = len(accounts)
+        else:
+            payload['multi_account_supported'] = False
+            payload['multi_account_mode'] = 'single'
+            payload['accounts'] = []
+            payload['active_account_id'] = None
+            payload['pending_new_account'] = False
+            payload['online_account_count'] = 1 if payload.get('state') in ('ready', 'partial') else 0
+            payload['total_account_count'] = 1 if payload.get('saved') else 0
         if source == 'baize' and payload.get('state') == 'ready' and payload.get('saved') and not active:
             # 登录成功后立即补齐激活槽位的账号类型，避免自动切换时找不到小象账号。
             try:
@@ -226,6 +240,115 @@ def operation(source, *, wait_timeout: float = 0.0):
         yield
     finally:
         lock.release()
+
+
+def probe_slot(source: str, slot_id: str) -> dict | None:
+    """Independently probe a single pool slot using its isolated files without
+    touching or overwriting the primary active session files.
+    """
+    if not pool.supports_multi_account(source):
+        return None
+    from fengshen_bill import AuthenticationRequired
+    from fengshen_http import FengshenHttpClient
+    src_files = files(source)
+    sdir = pool.slot_dir(source, src_files, slot_id)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    if not sdir.exists():
+        return pool.update_slot_probe_result(
+            source, src_files, slot_id, state='login_required', checked_at=now_iso, warning='本地会话文件缺失'
+        )
+    try:
+        if source == 'fengshen':
+            from fengshen_auth import TokenVault
+            slot_file = sdir / src_files[0].name
+            if not slot_file.exists():
+                raise AuthenticationRequired('没有已保存会话')
+            saved = TokenVault(slot_file).load()
+            if not saved:
+                raise AuthenticationRequired('没有已保存会话')
+            client = FengshenHttpClient(saved)
+            client.timeout, client.attempts = (3, 6), 2
+            try:
+                info = display_identity(client.identity())
+            finally:
+                client.close()
+        elif source == 'baize':
+            token_file = sdir / 'baize.dpapi'
+            state_file = sdir / 'baize.storage'
+            token = sources.load_token_from_path('baize', token_file)
+            if not token:
+                raise sources.SourceAuthenticationRequired('没有已保存会话')
+            try:
+                st = sources.load_state_from_path('baize', state_file) if state_file.exists() else None
+            except Exception:
+                st = None
+            with sources.client('baize', token=token, state=st) as session:
+                info = display_identity(sources._probe_identity('baize', session, timeout=(3, 8), attempts=2))
+        else:
+            return None
+        return pool.update_slot_probe_result(
+            source,
+            src_files,
+            slot_id,
+            state='ready',
+            account_label=str(info.get('account_label') or ''),
+            organization=str(info.get('organization') or ''),
+            verified_at=now_iso,
+            checked_at=now_iso,
+        )
+    except (AuthenticationRequired, sources.SourceAuthenticationRequired):
+        return pool.update_slot_probe_result(
+            source,
+            src_files,
+            slot_id,
+            state='login_required',
+            checked_at=now_iso,
+            warning='会话已失效，需重新登录',
+            preserve_ready_on_transient=False,
+        )
+    except Exception as exc:
+        return pool.update_slot_probe_result(
+            source,
+            src_files,
+            slot_id,
+            state='unknown',
+            checked_at=now_iso,
+            warning=f'瞬时检测未确认（已保留原在线状态）：{type(exc).__name__}',
+            preserve_ready_on_transient=True,
+        )
+
+
+def check_all_slots(source: str, *, skip_active: bool = False) -> list[dict]:
+    """Probe all pooled slots for a multi-account platform (fengshen / baize)."""
+    if not pool.supports_multi_account(source):
+        return []
+    src_files = files(source)
+    manifest = pool.load_manifest(source, src_files)
+    active_id = manifest.get('active_slot_id')
+    results = []
+    for item in list(manifest.get('accounts') or []):
+        sid = item.get('slot_id')
+        if not sid:
+            continue
+        if skip_active and sid == active_id:
+            continue
+        updated = probe_slot(source, sid)
+        if updated is not None:
+            results.append(updated)
+    return results
+
+
+def keepalive_multi_account_slots() -> None:
+    """Background keepalive for all standby fengshen & baize slots so simultaneous
+    sessions stay warm without interfering with active logins or tasks.
+    """
+    for source in ('baize', 'fengshen'):
+        try:
+            if auth_busy(source):
+                continue
+            check_all_slots(source, skip_active=True)
+        except Exception:
+            continue
 
 
 def probe(source, deep=False):
@@ -308,7 +431,7 @@ def check(source, force=False, deep=False):
                     result.update(state='partial', message='灯塔会话有效；商配送看板下载权限尚未在本次检测中验证')
                 result['verified_at'] = result['checked_at']
             except (AuthenticationRequired, SessionExpired, sources.SourceAuthenticationRequired):
-                if source in ('baize', 'benlai') and getattr(target(source), 'recover', None) and target(source).recover(source):
+                if source in sources.CREDENTIAL_SOURCES and getattr(target(source), 'recover', None) and target(source).recover(source):
                     recovered = True
                     result.update(state='ready', message='会话已自动续期，下载使用 HTTP 接口',
                                   verified_at=result['checked_at'], session_version=version(source))
@@ -346,7 +469,12 @@ def check(source, force=False, deep=False):
             from auth_diagnostics import record
             result['diagnostics_saved'] = record(source, result)
             META[scope] = result
-            return status(source)
+        if pool.supports_multi_account(source) and not auth_busy(source):
+            try:
+                check_all_slots(source, skip_active=True)
+            except Exception:
+                pass
+        return status(source)
     finally:
         with _CHECKS_GUARD:
             current_entry = _INFLIGHT_CHECKS.get(check_key)
@@ -434,7 +562,8 @@ def disconnect(source, expected, *, guarded=False):
                     controller.resume_state = None
                     controller.stages = {'lighthouse': 'pending', 'board': 'pending'}
                     controller.board_reused = False
-            pool.remove_active_slot_on_disconnect(source, files(source))
+            if pool.supports_multi_account(source):
+                pool.remove_active_slot_on_disconnect(source, files(source))
             _invalidate_source_caches(source)
             _bump_state_epoch(source)
             discard_meta(source)
@@ -561,8 +690,14 @@ def _require_platform_operator(request: Request, source: str):
     return require_account(request)
 
 
-def _prepare_add_account_sync(source: str, user: dict) -> dict:
+def _require_multi_account_source(source: str) -> None:
     validate(source)
+    if not pool.supports_multi_account(source):
+        raise HTTPException(400, '该平台为单账号模式，仅风神和商翼支持多账号同时登录')
+
+
+def _prepare_add_account_sync(source: str, user: dict) -> dict:
+    _require_multi_account_source(source)
     _cancel_login_if_busy(source, '添加新账户', timeout=5.0)
     with operation(source, wait_timeout=1.5), idle_guard(source), _source_lock(source):
         _cancel_login_if_busy(source, '添加新账户', timeout=2.0)
@@ -573,7 +708,7 @@ def _prepare_add_account_sync(source: str, user: dict) -> dict:
 
 
 def _activate_account_sync(source: str, slot_id: str, user: dict) -> dict:
-    validate(source)
+    _require_multi_account_source(source)
     _cancel_login_if_busy(source, '切换账户', timeout=5.0)
     with operation(source, wait_timeout=1.5), idle_guard(source), _source_lock(source):
         _cancel_login_if_busy(source, '切换账户', timeout=2.0)
@@ -584,7 +719,7 @@ def _activate_account_sync(source: str, slot_id: str, user: dict) -> dict:
 
 
 def _remove_account_sync(source: str, slot_id: str, user: dict) -> dict:
-    validate(source)
+    _require_multi_account_source(source)
     _cancel_login_if_busy(source, '移除账户', timeout=5.0)
     with operation(source, wait_timeout=1.5), idle_guard(source), _source_lock(source):
         _cancel_login_if_busy(source, '移除账户', timeout=2.0)
@@ -644,6 +779,7 @@ async def do_activate_account(source: str, slot_id: str, request: Request):
 @router.patch('/{source}/accounts/{slot_id}')
 async def do_update_account_alias(source: str, slot_id: str, request: Request):
     user = _require_platform_operator(request, source)
+    _require_multi_account_source(source)
     data = await request.json()
     if not isinstance(data, dict):
         raise HTTPException(400, '请求格式无效')
@@ -651,6 +787,34 @@ async def do_update_account_alias(source: str, slot_id: str, request: Request):
     with operation(source):
         pool.update_slot_alias(source, files(source), slot_id, alias)
         return status(source, user=user)
+
+
+@router.post('/{source}/accounts/check-all')
+async def do_check_all_accounts(source: str, request: Request):
+    user = _require_platform_operator(request, source)
+    _require_multi_account_source(source)
+    from starlette.concurrency import run_in_threadpool
+    from workspace_context import current_workspace, bind_workspace
+    wid = current_workspace()
+    def _run():
+        with bind_workspace(wid):
+            check(source, force=True)
+            return status(source, user=user)
+    return await run_in_threadpool(_run)
+
+
+@router.post('/{source}/accounts/{slot_id}/check')
+async def do_check_account_slot(source: str, slot_id: str, request: Request):
+    user = _require_platform_operator(request, source)
+    _require_multi_account_source(source)
+    from starlette.concurrency import run_in_threadpool
+    from workspace_context import current_workspace, bind_workspace
+    wid = current_workspace()
+    def _run():
+        with bind_workspace(wid):
+            probe_slot(source, slot_id)
+            return status(source, user=user)
+    return await run_in_threadpool(_run)
 
 
 @router.post('/{source}/accounts/{slot_id}/remove')
@@ -764,6 +928,16 @@ async def do_disconnect(source: str, request: Request):
 @router.post('/{source}/cancel')
 def do_cancel(source: str, request: Request):
     _require_platform_operator(request, source)
-    if source == 'fengshen': raise HTTPException(409, '请在风神认证窗口内使用取消按钮；业务任务不会在此被取消')
+    if source == 'fengshen':
+        if pool.supports_multi_account(source):
+            restored = pool.restore_pending_add_if_cancelled(source, files(source))
+            if restored is not None:
+                _apply_slot_to_controller(source, restored)
+                return status(source)
+        raise HTTPException(409, '请在风神认证窗口内使用取消按钮；业务任务不会在此被取消')
     target(source).cancel(source)
+    if pool.supports_multi_account(source):
+        restored = pool.restore_pending_add_if_cancelled(source, files(source))
+        if restored is not None:
+            _apply_slot_to_controller(source, restored)
     return status(source)

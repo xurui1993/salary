@@ -71,6 +71,10 @@ interface DownloadOptions {
   cities: { name: string; id: string; disabled?: boolean; note?: string }[];
   cities_source?: 'fengshen' | 'config';
   cities_updated_at?: string;
+  mdr_cities?: { name: string; id: string; project_codes?: string[]; project_names?: string[]; disabled?: boolean; note?: string }[];
+  mdr_cities_source?: 'lanorange_mdr' | 'fallback';
+  mdr_projects?: { code: string; name: string }[];
+  mdr_allowed_projects?: string[];
   datasets: { id: string; label: string; group?: string; scope?: string }[];
   timezone: string;
   order_window_days: number;
@@ -196,6 +200,7 @@ interface Props {
 const API_ROOT = '/api/fengshen-downloads';
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const LANORANGE_CITIES = ['保定','北京','潮州','大连','东莞','广州','惠州','宁波','泉州','三亚','汕头','上海','韶关','深圳','台州','天津'];
+const MDR_ALLOWED_PROJECTS = ['淘宝闪购', '闪购城代', '小象超市', '闪购高校'] as const;
 
 function cleanBindingPlatforms(value: unknown): Record<string, BindingPlatform> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
@@ -408,6 +413,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const [lanorangeMonths, setLanorangeMonths] = useState<string[]>(() => [defaultMonthRange(platform === 'xiaoxiang').start.slice(0, 7)]);
   const [xiaoxiangAllDates, setXiaoxiangAllDates] = useState(false);
   const [blueCities, setBlueCities] = useState<string[]>([]);
+  const [mdrSelectedProjects, setMdrSelectedProjects] = useState<string[]>([...MDR_ALLOWED_PROJECTS]);
   const [includeSeparation, setIncludeSeparation] = useState(false);
   const [excludeSeparation, setExcludeSeparation] = useState(true);
   const scopeSelections = useRef<Record<string, {cities:string[];start:string;end:string;selectedMonths:string[];includeSeparation:boolean;excludeSeparation:boolean;allDates:boolean}>>({});
@@ -722,7 +728,15 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     }
   }, [getJson]);
 
-  const stationDirectory=useStationDirectory(platform==='xiaoxiang'?'xiaoxiang':'fengshen',apiRef.current,platform!=='payout');
+  const stationDirectory = useStationDirectory(
+    platform === 'xiaoxiang'
+      ? 'xiaoxiang'
+      : platform === 'lanorange_mdr'
+        ? 'lanorange_mdr'
+        : 'fengshen',
+    apiRef.current,
+    platform !== 'payout' && platform !== 'lanorange',
+  );
 
   useEffect(() => {
     const handler = (event: Event) => {
@@ -1098,8 +1112,57 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const invalidBaizeMix = !platform && datasets.some(isPayoutPlatform) && !datasets.every(isPayoutPlatform);
   const invalidBenlaiMix = false;
   const invalidXiaoxiangMix = !platform && datasets.some(isXiaoxiang) && !xiaoxiangOnly;
+  const availableMdrProjects = React.useMemo<Array<{ code: string; name: string }>>(() => {
+    const allowedSet = new Set<string>(MDR_ALLOWED_PROJECTS);
+    const raw = (stationDirectory.data?.projects as Array<{ code?: string; name?: string }> | undefined)
+      ?? options?.mdr_projects
+      ?? [];
+    const byName = new Map<string, string>();
+    for (const item of raw) {
+      const name = String(item?.name || '').trim();
+      const code = String(item?.code || '').trim();
+      if (name && allowedSet.has(name) && !byName.has(name)) {
+        byName.set(name, code || name);
+      }
+    }
+    return MDR_ALLOWED_PROJECTS.map(name => ({ code: byName.get(name) || name, name }));
+  }, [stationDirectory.data?.projects, options?.mdr_projects]);
+
   const displayedCities = React.useMemo<Array<{ id: string; name: string; disabled?: boolean; note?: string }>>(() => {
     const baseCities = options?.cities ?? [];
+    if (platform === 'lanorange_mdr' || mdrOnly) {
+      const activeProjectSet = new Set(mdrSelectedProjects);
+      const matchesProject = (city: any) => {
+        if (activeProjectSet.size === 0 || activeProjectSet.size >= MDR_ALLOWED_PROJECTS.length) return true;
+        const pNames: string[] = Array.isArray(city?.project_names) ? city.project_names : [];
+        if (pNames.length === 0) return true;
+        return pNames.some(name => activeProjectSet.has(name));
+      };
+      const rawDirCities = stationDirectory.data?.cities ?? [];
+      const seenNames = new Set<string>();
+      const mdrRealCities: Array<{ id: string; name: string }> = [];
+      for (const city of rawDirCities) {
+        if (!matchesProject(city)) continue;
+        const normalized = String(city?.name || '').trim().replace(/市$/, '');
+        const cid = String(city?.id || normalized).trim();
+        if (!normalized || !cid || seenNames.has(normalized)) continue;
+        seenNames.add(normalized);
+        mdrRealCities.push({ id: cid, name: normalized });
+      }
+      if (mdrRealCities.length > 0) {
+        return mdrRealCities;
+      }
+      const mdrAuthorized = options?.mdr_cities ?? [];
+      if (mdrAuthorized.length > 0) {
+        return mdrAuthorized
+          .filter(matchesProject)
+          .map(city => ({
+            id: city.id,
+            name: city.name.replace(/市$/, ''),
+          }));
+      }
+      return [];
+    }
     if (platform !== 'xiaoxiang' && !xiaoxiangOnly) {
       return baseCities;
     }
@@ -1107,17 +1170,26 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       .filter(city => city?.name)
       .map(city => ({ id: city.id || city.name, name: city.name }));
     return sortCitiesWithLanorangeFirst(realCities);
-  }, [options?.cities, platform, xiaoxiangOnly, stationDirectory.data?.cities]);
+  }, [options?.cities, options?.mdr_cities, platform, mdrOnly, xiaoxiangOnly, stationDirectory.data?.cities, mdrSelectedProjects]);
   const selectableCities = displayedCities.filter(city => !city.disabled);
   const selectableCityNames = selectableCities.map(city => city.name).join('\u0001');
   useEffect(() => {
+    if (platform === 'lanorange_mdr' || mdrOnly) {
+      if (stationDirectory.data?.status !== 'ready' && !options?.mdr_cities?.length) return;
+      const known = new Set(selectableCities.map(city => city.name));
+      setCities(previous => {
+        const kept = previous.filter(name => known.has(name));
+        return kept.length === previous.length ? previous : kept;
+      });
+      return;
+    }
     if (!xiaoxiangOnly || stationDirectory.data?.status !== 'ready') return;
     const known = new Set(selectableCities.map(city => city.name));
     setCities(previous => {
       const kept = previous.filter(name => known.has(name));
       return kept.length === previous.length ? previous : kept;
     });
-  }, [xiaoxiangOnly, stationDirectory.data?.status, selectableCityNames]);
+  }, [platform, mdrOnly, options?.mdr_cities?.length, xiaoxiangOnly, stationDirectory.data?.status, selectableCityNames]);
   const invalidMerchantMix=hasAttendance&&!merchantDateValid;
 
   const fengshenNeedsCities =
@@ -1130,7 +1202,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     ? datasets.length > 0 &&
       !fengshenMissingCities &&
       (activePlatform !== 'lanorange_mdr' || groupedByPlatform.lanorange_mdr.length === 0 || (
-        blueCities.length > 0
+        cities.length > 0
         && (!mdrNeedsMonths || activeSelectedMonths.length > 0 || lanorangeMonths.length > 0)
         && (!mdrCommissionOnly || (activeSelectedMonths.length > 0 ? activeSelectedMonths.length : lanorangeMonths.length) === 1)
       )) &&
@@ -1152,7 +1224,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
         : archiveOnly || blueOnly || payoutOnly || abnormalRidersOnly ||
           (xiaoxiangDated && xiaoxiangDateValid) ||
           (cities.length > 0 && (activeSelectedMonths.length > 0 ? monthRunChunks.length > 0 : validDates))) &&
-      (groupedByPlatform.lanorange_mdr.length === 0 || blueCities.length > 0);
+      (groupedByPlatform.lanorange_mdr.length === 0 || cities.length > 0);
 
   const monthlyDatasets = rawSelectedDatasets.filter(dataset => MONTHLY_DATASETS.has(dataset));
   const periodDatasets = rawSelectedDatasets.filter(dataset => !isLanorange(dataset) && !MONTHLY_DATASETS.has(dataset) && !SNAPSHOT_DATASETS.has(dataset));
@@ -1183,7 +1255,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     cities: blueOnly
       ? (blueCities.length && !hasAbnormalRiders ? blueCities : ['全部城市'])
       : mdrOnly
-        ? blueCities
+        ? cities
         : payoutOnly
         ? ['全部城市']
         : xiaoxiangOnly
@@ -1214,6 +1286,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     ...(waybillAllCitySend && rawSelectedDatasets.includes('delivery_waybill') ? { waybill_all_city_send: true } : {}),
     ...(blueOnly && rawSelectedDatasets.includes('lanorange_part_price') ? { lanorange_months: resolvedLanorangeMonths } : {}),
     ...(mdrNeedsMonths ? { lanorange_months: resolvedLanorangeMonths } : {}),
+    ...(mdrOnly && mdrSelectedProjects.length > 0 ? { mdr_projects: mdrSelectedProjects } : {}),
     ...(rawSelectedDatasets.some(isMerchant) ? { merchant_by_city: true } : {}),
     ...(!noCity && !rawSelectedDatasets.every(isMerchant) && !xiaoxiangOnly ? { exclude_separation: excludeSeparation } : {}),
   };
@@ -1241,13 +1314,14 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       const pScope = getPlatformScope(plat);
 
       if (plat === 'lanorange_mdr') {
-        if (!blueCities.length) continue;
+        if (!cities.length) continue;
         allPayloads.push({
           task_kind: 'download',
-          cities: blueCities,
+          cities,
           datasets: platDatasets,
           start: today,
           end: today,
+          ...(mdrSelectedProjects.length > 0 ? { mdr_projects: mdrSelectedProjects } : {}),
           ...(platDatasets.some(id => id === 'lcmdr_part_price' || id === 'lcmdr_commission_proxy')
             ? { lanorange_months: resolvedLanorangeMonths } : {}),
         });
@@ -1922,7 +1996,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const submitReady = !!uncertainCreate || canSubmit;
   const railSummary = buildExecutionRailSummary({
     datasetsCount: datasets.length,
-    cities: railPayoutOnly || abnormalRidersOnly ? [] : (railBlueOnly || mdrOnly) ? (hasAbnormalRiders ? [] : blueCities) : cities,
+    cities: railPayoutOnly || abnormalRidersOnly ? [] : (railBlueOnly && !mdrOnly) ? (hasAbnormalRiders ? [] : blueCities) : cities,
     start,
     end,
     selectedMonths: activeSelectedMonths,
@@ -1961,7 +2035,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
 
   /** 引导到 02 作用范围与账期 城市区（跨平台时先切回风神平台再定位）。 */
   const goToCitiesStep = () => {
-    if (platform && platform !== 'fengshen') {
+    if (platform && platform !== 'fengshen' && platform !== 'lanorange_mdr') {
       onSelectPlatform?.('fengshen');
       setTimeout(() => scrollToStep('cities'), 80);
       return;
@@ -1974,7 +2048,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
    * 文案/样式只此一套，`run` 存在时整行可点击定位。
    */
   const railHint: {text: string; tone: 'warn'; title?: string; run?: () => void} | null = (() => {
-    if (!canSubmit && !uncertainCreate && !creating && !platform && groupedByPlatform.lanorange_mdr.length > 0 && blueCities.length === 0) {
+    if (!canSubmit && !uncertainCreate && !creating && !platform && groupedByPlatform.lanorange_mdr.length > 0 && cities.length === 0) {
       return {
         text: '请为新蓝橙资料选择至少 1 个城市',
         tone: 'warn',
@@ -1982,7 +2056,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
         run: goToCitiesStep,
       };
     }
-    if (!canSubmit && !uncertainCreate && !creating && mdrOnly && blueCities.length === 0) {
+    if (!canSubmit && !uncertainCreate && !creating && mdrOnly && cities.length === 0) {
       return {
         text: '请为新蓝橙资料选择至少 1 个城市',
         tone: 'warn',
@@ -2748,7 +2822,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                           <div className="wb-step-badge">
                             <span className="wb-step-number">02</span>
                             <span id="download-cities-label" className="wb-step-title">处理城市与站点</span>
-                            {(blueOnly || mdrOnly) ? (
+                            {blueOnly ? (
                               <span className="wb-step-count-pill tabular-nums">
                                 {blueCities.length > 0
                                   ? `已选 ${blueCities.length} / ${LANORANGE_CITIES.length}`
@@ -2761,13 +2835,15 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                                     ? `默认账号全量（已选 0 / ${selectableCities.length}）`
                                     : `已选 ${cities.length} / ${selectableCities.length}`}
                                 </span>
-                                {optionsLoading && <span className="text-xs text-sky-600 flex items-center gap-1"><Loader2 size={12} className="animate-spin" />同步中</span>}
+                                {(optionsLoading || ((platform === 'lanorange_mdr' || mdrOnly) && stationDirectory.data?.status === 'loading')) && (
+                                  <span className="text-xs text-sky-600 flex items-center gap-1"><Loader2 size={12} className="animate-spin" />同步中</span>
+                                )}
                               </>
                             )}
                           </div>
 
                           <div className="wb-inline-city-toolbar flex-wrap">
-                            {(blueOnly || mdrOnly) ? (
+                            {blueOnly ? (
                               <>
                                 <button
                                   type="button"
@@ -2958,7 +3034,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                                   </button>
                                 )}
                                     <span className="wbx-toolbar-sep" aria-hidden="true" />
-                                {(!platform || platform === 'fengshen' || platform === 'xiaoxiang') && (
+                                {(!platform || platform === 'fengshen' || platform === 'xiaoxiang' || platform === 'lanorange_mdr') && (
                                   <button
                                     type="button"
                                     className="wb-city-preset-btn"
@@ -2992,7 +3068,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                           </div>
                         </div>
 
-                        {(blueOnly || mdrOnly) ? (
+                        {blueOnly ? (
                           <div className="wb-inline-city-grid" role="group" aria-label="处理城市列表">
                             {LANORANGE_CITIES.map(city => {
                               const selected = blueCities.includes(city);
@@ -3015,6 +3091,36 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                           </div>
                         ) : (
                           <>
+                            {(platform === 'lanorange_mdr' || mdrOnly) && (
+                              <div className="wb-station-scope-bar mb-3" role="group" aria-label="项目名称筛选">
+                                <span className="wb-station-scope-label">项目名称：</span>
+                                <div className="wb-station-radio-group flex-wrap">
+                                  {availableMdrProjects.map(project => {
+                                    const active = mdrSelectedProjects.includes(project.name);
+                                    return (
+                                      <button
+                                        key={project.name}
+                                        type="button"
+                                        disabled={formLocked}
+                                        aria-pressed={active}
+                                        onClick={() => {
+                                          setMdrSelectedProjects(prev => {
+                                            if (prev.includes(project.name)) {
+                                              const next = prev.filter(item => item !== project.name);
+                                              return next.length > 0 ? next : prev;
+                                            }
+                                            return [...prev, project.name];
+                                          });
+                                        }}
+                                        className={`wb-city-preset-btn ${active ? 'is-active' : ''}`}
+                                      >
+                                        {project.name}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
                             <div className="wb-inline-city-grid" role="group" aria-label="处理城市列表">
                               {displayedCities.map(city => {
                                 const selected = !city.disabled && cities.includes(city.name);
@@ -3054,7 +3160,13 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                               </div>
                             )}
                             {!selectableCities.length && (
-                              <p className="wb-notice mt-3">暂无可下载城市，请检查{platform === 'xiaoxiang' ? '灯塔' : '风神'}权限或网络连接。</p>
+                              <p className="wb-notice mt-3">
+                                {platform === 'lanorange_mdr' || mdrOnly
+                                  ? (stationDirectory.data?.status === 'loading'
+                                      ? '正在同步新蓝橙授权城市与站点数量…'
+                                      : '请先登录新蓝橙账号，登录后将自动加载当前账号真实授权城市与站点数量。')
+                                  : `暂无可下载城市，请检查${platform === 'xiaoxiang' ? '灯塔' : '风神'}权限或网络连接。`}
+                              </p>
                             )}
                             {(stationDirectory.error || stationDirectory.data?.message) && (
                               <div className="wb-city-count-note">
@@ -3456,7 +3568,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                     )}
                     <div className="wbx-rail__fact">
                       <dt>处理城市</dt>
-                      <dd title={(railBlueOnly ? blueCities : cities).join('、')}>
+                      <dd title={(railBlueOnly && !mdrOnly ? blueCities : cities).join('、')}>
                         {datasets.length === 0 ? (
                           <span className="wbx-rail__pending-hint">待选资料后配置</span>
                         ) : railSummary.cityLabel === '未选择城市' ? (
@@ -3737,199 +3849,180 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
             .then(data => { if (!controller.signal.aborted) selectRun(data.run); }).catch(error => { if (!controller.signal.aborted) setRequestError(error.message); });
         }}
         execution={<>
-{selectedRun && <div className={`${panel} wb-task-detail min-w-0 space-y-4 p-4 sm:p-5`}>
+{selectedRun && (() => {
+  const totalItemsCount = selectedRun.items?.length || 0;
+  const successItemsCount = selectedRun.items?.filter(i => i.status === 'success').length || 0;
+  const keyLogs = (selectedRun.logs || []).filter((entry, idx, arr) => {
+    if (idx === 0 || idx === arr.length - 1) return true;
+    return /\[汇总\]|\[完成\]|\[失败\]|\[限流降速\]|失败|异常|错误|取消|中断|已完成|待认证|警告/.test(entry.message || '');
+  });
+  return <div className="min-w-0 space-y-3 text-xs">
+    {/* 精简关键概览栏 */}
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2.5">
+      <div className="flex flex-wrap items-center gap-2 text-slate-700">
+        <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${statusInfo(selectedRun.status).color}`}>
+          {activeRun ? phaseLabel(selectedRun.phase) : runStatusLabel}
+        </span>
+        <span className="tabular-nums font-medium">
+          完成 {successItemsCount} / {totalItemsCount} 项
+          {failedItems.length > 0 ? ` · 失败 ${failedItems.length} 项` : ''}
+        </span>
+        {activeRun && selectedRun.phase_since && <span className="text-slate-500"><LiveElapsedLabel since={selectedRun.phase_since} /></span>}
+        {selectedRun.queue_position ? <span className="text-amber-700">排队第 {selectedRun.queue_position} 位</span> : null}
+      </div>
+      <div className="flex items-center gap-1.5">
+        {activeRun ? (
+          <button type="button" className={smallButton} disabled={cancelling || ['cancelling', 'canceling'].includes(selectedRun.status)} onClick={() => void cancelDownload()}>
+            {cancelling ? <Loader2 size={12} className="animate-spin" /> : <Square size={12} />}停止
+          </button>
+        ) : (
+          <button type="button" className={smallButton} disabled={selectedRun.items?.some(item => item.submission_state === 'unknown')} onClick={() => prefillFromRun(selectedRun)}>
+            <RefreshCw size={12} />重新采集
+          </button>
+        )}
+      </div>
+    </div>
 
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div><h3 className="flex flex-wrap items-center gap-2 text-base font-semibold text-slate-900">{selectedRun.datasets.every(isBaize) ? '商翼全量员工资料' : selectedRun.datasets.every(isBenlai) ? '本来人力全量灵工资料' : selectedRun.datasets.every(id => id === 'abnormal_riders') ? '异常名单（全量）' : selectedRun.datasets.every(isLanorange) ? (selectedRun.lanorange_by_city ? `蓝橙 ${selectedRun.cities.join('、')}` : '蓝橙全量') : selectedRun.cities.length > 2 ? `${selectedRun.cities.length} 个城市` : selectedRun.cities.join('、')}的{selectedRun.datasets.every(isGenerator) ? '报表任务' : '下载任务'} <span className={`rounded-md px-2 py-1 text-xs font-normal ${statusInfo(selectedRun.status).color}`}>{runStatusLabel}</span></h3><p className="mt-2 text-xs text-slate-500">{selectedRun.datasets.every(id => id === 'abnormal_riders') ? '全部授权城市 · 全量最新档案整理' : selectedRun.datasets.every(isLanorange) ? (selectedRun.lanorange_by_city ? '所选城市、全部状态、不按日期筛选' : '全部城市、全部状态、不按日期筛选') : `${selectedRun.start} 至 ${selectedRun.end}`} · {selectedRun.datasets.length} 类资料</p></div>
-                {!activeRun && <details><summary className="wb-link">需要重新采集？</summary><p className="text-xs">先处理下方可恢复项。新任务不会继续原导出；结果未知时请先核对原回执。</p><button type="button" className={smallButton} disabled={selectedRun.items?.some(item => item.submission_state === 'unknown')} onClick={() => prefillFromRun(selectedRun)}>重新采集并创建新任务</button></details>}
-                {activeRun && <button type="button" className={smallButton} disabled={cancelling || ['cancelling', 'canceling'].includes(selectedRun.status)} onClick={() => void cancelDownload()}>{cancelling ? <Loader2 size={13} className="animate-spin" /> : <Square size={13} />}停止任务</button>}
-              </div>
-              <div role="status" className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500"><span>{activeRun ? phaseLabel(selectedRun.phase) : statusInfo(selectedRun.status).label}{selectedRun.queue_position ? ` · 排队第 ${selectedRun.queue_position} 位` : ''}{activeRun && selectedRun.phase_since ? <LiveElapsedLabel since={selectedRun.phase_since} /> : null}</span><span>{Math.round(progress)}%</span></div>
-                {selectedRun.status === 'queued' && <p className="wb-muted">{selectedRun.queue_wait_reason === 'local_capacity' ? '正在等待本机处理名额；最多同时保留两个在途任务。' : '正在等待前一项平台采集结束；采集完成后的纯蓝橙整理可释放队列。'}</p>}
-                <div role="progressbar" aria-label="下载进度" aria-valuenow={Math.round(progress)} aria-valuemin={0} aria-valuemax={100} className="h-1.5 overflow-hidden rounded-full bg-slate-200"><div style={{ width: `${progress}%` }} className="h-full bg-sky-700" /></div>
-                {summaryHint && <p role="status" className={`text-xs ${summaryDetail?.stage === 'failed' ? 'text-rose-700' : 'text-sky-700'}`}>{summaryHint}</p>}
-                {summary && typeof summary.total === 'number' && <p className="text-xs text-slate-500">完成 {summary.success || 0} / {summary.total} 项{summary.error ? ` · 失败 ${summary.error} 项` : ''}{summary.cancelled ? ` · 取消 ${summary.cancelled} 项` : ''}</p>}
-                {typeof selectedRun.summary === 'string' && <p className="text-xs text-slate-500">{selectedRun.summary}</p>}
-                {selectedRun.order_progress && <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs text-slate-700 space-y-1" aria-label="运单分批处理进度"><p>{({ collecting: '采集资料与后台处理并行中', processing: '本地校验处理中', merging: '合并并生成成品', completed: '分批处理完成' } as Record<string, string>)[selectedRun.order_progress.stage || ''] || '运单处理中'} · 批次 {selectedRun.order_progress.batch || 0}/{selectedRun.order_progress.batches || 0}</p><p>已获取 {selectedRun.order_progress.obtained || 0} 批 · 已校验 {selectedRun.order_progress.processed || 0} 批 · 已处理 {(selectedRun.order_progress.processed_rows || 0).toLocaleString()} 条运单</p><p>复用历史 {selectedRun.order_progress.cached_days || 0} 天 · 本次下载 {formatSize(selectedRun.order_progress.download_bytes || 0)} · 已用 {Math.round(selectedRun.order_progress.elapsed_seconds || 0)} 秒</p></div>}
-              </div>
-              {waitingLogin && <div className="rounded-lg bg-amber-50 border border-amber-200 p-3 text-sm text-amber-800">{selectedRun.datasets.some(id => isLanorange(id) || isBaize(id) || isBenlai(id) || isXiaoxiang(id)) ? <><p>此任务需要来源认证。</p><button className={`${smallButton} mt-2`} onClick={() => window.dispatchEvent(new CustomEvent('workbench:connections', { detail: selectedRun.datasets.some(isBaize) ? 'baize' : selectedRun.datasets.some(isBenlai) ? 'benlai' : selectedRun.datasets.some(isXiaoxiang) ? 'xiaoxiang' : 'lanorange' }))}>完成验证</button></> : <><p>完成风神登录后，任务会继续。</p>{onOpenFengshenLogin ? <button type="button" onClick={() => onOpenFengshenLogin(user.id)} className={`${smallButton} mt-2`}><KeyRound size={14} />打开风神登录</button> : <p>请在运行系统的电脑上完成风神登录。</p>}</>}</div>}
-              {selectedRun.phase === 'waiting_manual' && <p role="status" className="rounded-lg bg-amber-50 border border-amber-200 p-3 text-sm text-amber-800">平台要求额外验证，当前任务已暂停。请打开风神验证窗口查看具体原因。</p>}
-              {selectedRun.error && <p role="alert" className="rounded-lg bg-rose-50 border border-rose-200 p-3 text-xs text-rose-700 break-words">{selectedRun.error}</p>}
+    {activeRun && (
+      <div role="progressbar" aria-label="下载进度" aria-valuenow={Math.round(progress)} aria-valuemin={0} aria-valuemax={100} className="h-1.5 overflow-hidden rounded-full bg-slate-200">
+        <div style={{ width: `${progress}%` }} className="h-full bg-sky-700 transition-all" />
+      </div>
+    )}
 
-              {canRecoverDetail(selectedRun) && <div className="rounded-lg bg-sky-50 border border-sky-200 p-3 text-xs text-sky-800"><p>可继续查询已提交的明细任务。</p><button type="button" className={`${smallButton} mt-2`} disabled={!!resumingRunId} onClick={() => void resumeDetail()}>{resumingRunId ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}恢复已有明细下载</button>{recoveryError?.runId === selectedRun.id && <p role="alert" className="mt-2 text-amber-700">{recoveryError.message}</p>}</div>}
-              {!!selectedRun.items?.length && <details key={`items-${selectedRun.id}`} open={failedItems.length > 0} className="border-t border-slate-200 pt-3">
-                <summary className="cursor-pointer text-sm text-slate-700">任务明细{failedItems.length > 0 ? ` · ${failedItems.length} 项需要处理` : ` · ${selectedRun.items.length} 项`}</summary>
-                <div className="mt-3 space-y-3">
-                  {!activeRun && selectedRecoverable.length > 0 && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-orange-50/70 border border-orange-200/80">
-                      <label className="flex items-center gap-2 text-xs text-orange-950 font-medium">
-                        <input
-                          type="checkbox"
-                          disabled={retryPending || uncertainRetry}
-                          checked={selectedRecoverable.every(item => retryKeys.includes(itemKey(item)))}
-                          onChange={event => setRetryKeys(event.target.checked ? selectedRecoverable.map(itemKey) : [])}
-                          className="accent-orange-600 rounded"
-                        />
-                        全选可重试项 ({selectedRecoverable.length})
-                      </label>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          className="wb-retry-all-failed-btn"
-                          disabled={retryPending || uncertainRetry}
-                          onClick={() => void retrySelected(selectedRecoverable)}
-                          title="批量为所有失败或未完成城市发起补采重试"
-                        >
-                          <RefreshCw size={12} className={retryPending ? 'animate-spin' : ''} />
-                          <span>一键重试全部失败城 ({selectedRecoverable.length} 项)</span>
-                        </button>
-                        <button
-                          type="button"
-                          className={smallButton}
-                          disabled={retryPending || uncertainRetry || !selectedRecoverable.some(item => retryKeys.includes(itemKey(item)))}
-                          onClick={() => void retrySelected()}
-                        >
-                          {retryPending ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
-                          <span>处理所选项</span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                  <div className="max-h-96 space-y-2 overflow-y-auto">
-                    {selectedRun.items.map((item, index) => (
-                      <div key={`${itemKey(item)}-${index}`} className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs">
-                        <div className="flex items-start justify-between gap-3">
-                          <label className="flex items-start gap-2">
-                            {!activeRun && recoverable(item) && (
-                              <input
-                                aria-label={`选择处理${item.city}${datasetLabel(item.dataset)}${item.start}`}
-                                type="checkbox"
-                                disabled={retryPending || uncertainRetry}
-                                checked={retryKeys.includes(itemKey(item))}
-                                onChange={() => toggle(itemKey(item), retryKeys, setRetryKeys)}
-                                className="accent-sky-700 rounded mt-0.5"
-                              />
-                            )}
-                            <span className="font-medium text-slate-800">{item.city} · {datasetLabel(item.dataset)}</span>
-                          </label>
-                          <div className="flex items-center gap-2 shrink-0">
-                            {!activeRun && recoverable(item) && (
-                              <button
-                                type="button"
-                                className="wb-retry-single-btn"
-                                disabled={retryPending || uncertainRetry}
-                                onClick={() => void retrySelected(item)}
-                                title={`仅重试 ${item.city} 的 ${datasetLabel(item.dataset)}`}
-                              >
-                                <RefreshCw size={11} className={retryPending ? 'animate-spin' : ''} />
-                                <span>重试此城 ({item.city})</span>
-                              </button>
-                            )}
-                            <span className={`shrink-0 rounded px-1.5 py-0.5 ${statusInfo(item.status).color}`}>
-                              {statusInfo(item.status).label}
-                            </span>
-                          </div>
-                        </div>
-                    <p className="mt-1.5 text-slate-500">{isBaize(item.dataset) ? '商翼全量员工原表 · 不按城市或日期筛选' : isBenlai(item.dataset) ? '本来人力全量灵工原表 · 不按城市或日期筛选 · 签约城市实时读取' : isRiderArchive(item.dataset) ? '小象灯塔骑手档案 · 全部站点当前快照 · 手机号/身份证为明文 · 照片以链接提供' : item.dataset === 'xiaoxiang_activity_site' || item.dataset === 'xiaoxiang_activity_person' ? `灯塔平台活动导出 · 全部活动汇总 · 免选日期` : item.dataset === 'rider_order_detail' || item.dataset === 'xiaoxiang_attendance_detail' ? `灯塔通知附件合并 · ${item.start} 至 ${item.end} · 按附件数据日期筛选` : isXiaoxiang(item.dataset) ? (item.start===item.end ? `小象灯塔商配送看板 · ${item.start} 单日 · 全部站点一份工作簿` : `小象灯塔商配送看板 · ${item.start} 至 ${item.end} 区间合并 · 全部站点一份工作簿${item.dataset === 'rider_daily' ? ' · 按附件20列格式' : ''}`) : item.dataset === 'abnormal_riders' ? '生成表 · 由本任务的 5 类蓝橙成品整理生成（全部城市一份）' : isLanorange(item.dataset) ? (item.city === '全部城市' ? selectedRun.lanorange_full_delivery ? '全量统一交付 · 全部状态、无日期筛选；缺失批次不计为完成' : '全量原始表 · 全部城市、全部状态、无业务筛选' : item.dataset === 'lanorange_batch_quit' ? '平台城市批次原表 · 汇总按骑手城市归属筛选' : '城市原始表 · 全部状态、不按日期筛选') : item.dataset === 'rider_info' ? '当前快照' : `${item.start} 至 ${item.end}`}{item.phase && !['completed', 'failed', 'cancelled', 'interrupted'].includes(item.phase) ? ` · ${phaseLabel(item.phase)}` : ''}</p>
-                    {item.error && <p className="mt-2 break-words text-rose-700">{item.error}</p>}
-                    {!activeRun && item.status !== 'success' && item.recovery && <div className="mt-2"><p className={item.recovery.mode === 'blocked' ? 'text-amber-800' : 'text-sky-800'}>{!recoverable(item) ? '需人工核对后处理' : item.recovery.mode === 'resume_existing' ? '复用已有资料，继续处理' : '尚未提交，可重新执行'}</p><details open className="mt-1 text-slate-500"><summary className="cursor-pointer">原因与处理说明</summary><p className="mt-2 leading-relaxed">{item.recovery.reason}</p>{item.failure_phase && <p className="mt-1">失败阶段：{phaseLabel(item.failure_phase)}</p>}</details>{recoverable(item) && <button type="button" className="wb-button wb-item-recovery" disabled={retryPending || uncertainRetry} onClick={() => void retrySelected(item)}>{item.recovery.mode === 'resume_existing' ? '继续此项已有资料' : '仅重试此未提交项'}</button>}</div>}
-                  </div>))}</div>
-                </div>
-              </details>}
-              {selectedRun.performance && (() => {
-                const perf = selectedRun.performance;
-                const totalSec = Number(perf.total_seconds ?? perf.elapsed_seconds ?? 0);
-                const queueSec = Number(perf.queued_seconds || 0);
-                const summarySec = Number(perf.summary_seconds || 0);
-                const phaseEntries = Object.entries(perf.stages || {}).filter(
-                  ([key, value]) => key.startsWith('phase:') && Number((value as any)?.seconds || 0) >= 0.05,
-                );
-                const gens = perf.generators || [];
-                return (
-                  <details className="wb-performance">
-                    <summary>耗时诊断（总计 {totalSec.toFixed(1)} 秒）</summary>
-                    <div className="wb-row wb-muted">
-                      <span>总耗时 {totalSec.toFixed(1)} 秒</span>
-                      {queueSec >= 0.1 && <span>排队 {queueSec.toFixed(1)} 秒</span>}
-                      {summarySec >= 0.1 && <span>多城汇总 {summarySec.toFixed(1)} 秒</span>}
-                    </div>
-                    {phaseEntries.length > 0 && (
-                      <dl>
-                        {phaseEntries.map(([key, value]) => (
-                          <div className="wb-row wb-space" key={key}>
-                            <dt>{phaseLabel(key.slice(6))}</dt>
-                            <dd>{Number((value as any)?.seconds || 0).toFixed(1)} 秒</dd>
-                          </div>
-                        ))}
-                      </dl>
-                    )}
-                    {gens.length > 0 && (
-                      <div className="space-y-1">
-                        {gens.length > 3 ? (
-                          <details className="text-xs">
-                            <summary className="cursor-pointer wb-muted">
-                              分城市生成明细（共 {gens.length} 项，单城最快 {Math.min(...gens.map(g => Number(g.elapsed_seconds || 0))).toFixed(1)} 秒 / 最慢 {Math.max(...gens.map(g => Number(g.elapsed_seconds || 0))).toFixed(1)} 秒）
-                            </summary>
-                            <div className="mt-1.5 space-y-1 pl-2">
-                              {gens.map((generator, index) => (
-                                <p key={index} className="wb-muted">
-                                  {datasetLabel(generator.name)}
-                                  {generator.scope ? ` · ${generator.scope.city} · ${generator.scope.month}` : ` · 子任务 ${index + 1}`} · {Number(generator.elapsed_seconds || 0).toFixed(1)} 秒
-                                </p>
-                              ))}
-                            </div>
-                          </details>
-                        ) : (
-                          gens.map((generator, index) => (
-                            <p key={index} className="wb-muted">
-                              {datasetLabel(generator.name)}
-                              {generator.scope ? ` · ${generator.scope.city} · ${generator.scope.month}` : ` · 子任务 ${index + 1}`} · {Number(generator.elapsed_seconds || 0).toFixed(1)} 秒
-                            </p>
-                          ))
-                        )}
-                      </div>
-                    )}
+    {summaryHint && (
+      <p role="status" className={`rounded-md px-2.5 py-1.5 ${summaryDetail?.stage === 'failed' ? 'bg-rose-50 text-rose-700' : 'bg-sky-50 text-sky-700'}`}>
+        {summaryHint}
+      </p>
+    )}
+    {waitingLogin && (
+      <div className="rounded-lg bg-amber-50 border border-amber-200 p-2.5 text-amber-800 flex items-center justify-between gap-2">
+        <span>{selectedRun.datasets.some(id => isLanorange(id) || isBaize(id) || isBenlai(id) || isXiaoxiang(id)) ? '此任务需要来源认证。' : '完成风神登录后，任务将继续。'}</span>
+        {selectedRun.datasets.some(id => isLanorange(id) || isBaize(id) || isBenlai(id) || isXiaoxiang(id)) ? (
+          <button className={smallButton} onClick={() => window.dispatchEvent(new CustomEvent('workbench:connections', { detail: selectedRun.datasets.some(isBaize) ? 'baize' : selectedRun.datasets.some(isBenlai) ? 'benlai' : selectedRun.datasets.some(isXiaoxiang) ? 'xiaoxiang' : 'lanorange' }))}>完成验证</button>
+        ) : onOpenFengshenLogin ? (
+          <button type="button" onClick={() => onOpenFengshenLogin(user.id)} className={smallButton}><KeyRound size={12} />打开风神登录</button>
+        ) : null}
+      </div>
+    )}
+    {selectedRun.phase === 'waiting_manual' && (
+      <p role="status" className="rounded-lg bg-amber-50 border border-amber-200 p-2.5 text-amber-800">平台要求额外验证，当前任务已暂停。</p>
+    )}
+    {selectedRun.error && (
+      <p role="alert" className="rounded-lg bg-rose-50 border border-rose-200 p-2.5 text-rose-700 break-words">{selectedRun.error}</p>
+    )}
+    {canRecoverDetail(selectedRun) && (
+      <div className="rounded-lg bg-sky-50 border border-sky-200 p-2.5 text-sky-800 flex items-center justify-between gap-2">
+        <span>可继续查询已提交的明细任务。</span>
+        <button type="button" className={smallButton} disabled={!!resumingRunId} onClick={() => void resumeDetail()}>
+          {resumingRunId ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}恢复下载
+        </button>
+      </div>
+    )}
+
+    {/* 异常/失败子项直接高亮展示 */}
+    {failedItems.length > 0 && (
+      <div className="space-y-2 rounded-lg border border-rose-200/80 bg-rose-50/40 p-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-medium text-rose-800">异常待处理项（{failedItems.length}）</span>
+          {!activeRun && selectedRecoverable.length > 0 && (
+            <button
+              type="button"
+              className="wb-retry-all-failed-btn"
+              disabled={retryPending || uncertainRetry}
+              onClick={() => void retrySelected(selectedRecoverable)}
+            >
+              <RefreshCw size={11} className={retryPending ? 'animate-spin' : ''} />
+              <span>一键重试全部失败城（{selectedRecoverable.length}）</span>
+            </button>
+          )}
+        </div>
+        <div className="space-y-1.5 max-h-56 overflow-y-auto">
+          {failedItems.map((item, index) => (
+            <div key={`${itemKey(item)}-fail-${index}`} className="rounded-md bg-white border border-rose-100 px-2.5 py-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-slate-800">{item.city} · {datasetLabel(item.dataset)}</span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {!activeRun && recoverable(item) && (
                     <button
                       type="button"
-                      className="wb-button"
-                      onClick={() =>
-                        saveDownloadBlob(
-                          new Blob(
-                            [
-                              JSON.stringify(
-                                {
-                                  format_version: 1,
-                                  exported_at: new Date().toISOString(),
-                                  task: {
-                                    id: selectedRun.id,
-                                    cities: selectedRun.cities,
-                                    start: selectedRun.start,
-                                    end: selectedRun.end,
-                                    datasets: selectedRun.datasets,
-                                    status: selectedRun.status,
-                                  },
-                                  performance: perf,
-                                },
-                                null,
-                                2,
-                              ),
-                            ],
-                            { type: 'application/json' },
-                          ),
-                          `性能诊断_${selectedRun.id.slice(0, 8)}.json`,
-                        )
-                      }
+                      className="wb-retry-single-btn"
+                      disabled={retryPending || uncertainRetry}
+                      onClick={() => void retrySelected(item)}
                     >
-                      导出诊断 JSON
+                      <RefreshCw size={10.5} className={retryPending ? 'animate-spin' : ''} />
+                      <span>重试</span>
                     </button>
-                  </details>
-                );
-              })()}
-              <details className="border-t border-slate-200 pt-3 text-xs text-slate-500"><summary className="cursor-pointer w-fit">任务信息与保存位置</summary><div className="mt-3 space-y-2"><p>编号：{selectedRun.archive_code || selectedRun.id.slice(0, 6).toUpperCase()}</p><p className="break-all">任务目录：{selectedRun.archive_relative_dir || '旧版任务保留原存放位置'}</p><p>城市：{selectedRun.cities.join('、')}</p><p>资料：{selectedRun.datasets.map(datasetLabel).join('、')}</p>{selectedRun.retry_of && <p>此任务处理原任务 {selectedRun.retry_of.slice(0, 6).toUpperCase()} 的未完成项。</p>}{selectedRun.recovery_of && <p>此任务恢复原有平台导出。</p>}{!activeRun && <button type="button" className={smallButton} disabled={rawBusy} onClick={() => void downloadRawBundle()}>下载已保留原始资料</button>}{selectedRun.last_activity_at && <p>最近进展：{displayTime(selectedRun.last_activity_at)}</p>}{!activeRun && <button type="button" className={smallButton} disabled={!!downloadingSummaryId} onClick={() => void downloadSummary()}>{downloadingSummaryId ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}下载说明</button>}</div></details>
+                  )}
+                  <span className={`rounded px-1.5 py-0.5 ${statusInfo(item.status).color}`}>{statusInfo(item.status).label}</span>
+                </div>
+              </div>
+              {item.error && <p className="mt-1 text-rose-700 break-words">{item.error}</p>}
+            </div>
+          ))}
+        </div>
+      </div>
+    )}
 
-              {!!selectedRun.logs?.length && <details className="border-t border-slate-200 pt-3 text-xs text-slate-600"><summary className="cursor-pointer w-fit">执行日志</summary><div className="mt-3 max-h-48 space-y-2 overflow-y-auto font-mono bg-slate-50 border border-slate-200 rounded-lg p-3">{selectedRun.logs.map((log, index) => <p key={index} className="break-words"><span className="mr-2 text-slate-400">{displayTime(log.time)}</span>{log.message}</p>)}</div></details>}
-            </div>}
+    {/* 精简关键节点日志 */}
+    {keyLogs.length > 0 && (
+      <div className="space-y-1.5">
+        <div className="text-[11px] font-medium text-slate-500">关键执行节点（{keyLogs.length}）</div>
+        <ol className="space-y-1 rounded-lg border border-slate-200/80 bg-white p-2.5 max-h-48 overflow-y-auto">
+          {keyLogs.map((log, index) => (
+            <li key={index} className="flex items-start gap-2 text-slate-700 leading-relaxed">
+              <span className="shrink-0 font-mono text-[11px] text-slate-400 tabular-nums">{displayTime(log.time).slice(-8)}</span>
+              <span className="break-words">{log.message}</span>
+            </li>
+          ))}
+        </ol>
+      </div>
+    )}
+
+    {/* 详细子项与完整日志默认折叠 */}
+    <div className="space-y-2 border-t border-slate-200 pt-2.5 text-slate-500">
+      {totalItemsCount > 0 && (
+        <details key={`items-${selectedRun.id}`}>
+          <summary className="cursor-pointer w-fit hover:text-slate-800">
+            查看全部子项明细（{successItemsCount}/{totalItemsCount} 成功）
+          </summary>
+          <div className="mt-2 max-h-64 space-y-1.5 overflow-y-auto">
+            {(selectedRun.items || []).map((item, index) => (
+              <div key={`${itemKey(item)}-${index}`} className="flex items-center justify-between gap-2 rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+                <span className="text-slate-700 truncate">{item.city} · {datasetLabel(item.dataset)}</span>
+                <span className={`shrink-0 rounded px-1.5 py-0.5 ${statusInfo(item.status).color}`}>{statusInfo(item.status).label}</span>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+      {!!selectedRun.logs?.length && selectedRun.logs.length > keyLogs.length && (
+        <details>
+          <summary className="cursor-pointer w-fit hover:text-slate-800">展开完整原始日志（{selectedRun.logs.length} 条）</summary>
+          <div className="mt-2 max-h-48 space-y-1 overflow-y-auto font-mono bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-[11px] text-slate-600">
+            {selectedRun.logs.map((log, index) => (
+              <p key={index} className="break-words"><span className="mr-2 text-slate-400">{displayTime(log.time)}</span>{log.message}</p>
+            ))}
+          </div>
+        </details>
+      )}
+      <details>
+        <summary className="cursor-pointer w-fit hover:text-slate-800">任务信息与说明下载</summary>
+        <div className="mt-2 space-y-1.5 pl-1">
+          <p>编号：{selectedRun.archive_code || selectedRun.id.slice(0, 6).toUpperCase()} · 周期：{selectedRun.start} 至 {selectedRun.end}</p>
+          <p className="break-all">目录：{selectedRun.archive_relative_dir || '默认归档目录'}</p>
+          {!activeRun && (
+            <div className="flex flex-wrap gap-2 pt-1">
+              <button type="button" className={smallButton} disabled={rawBusy} onClick={() => void downloadRawBundle()}>下载原始资料</button>
+              <button type="button" className={smallButton} disabled={!!downloadingSummaryId} onClick={() => void downloadSummary()}>
+                {downloadingSummaryId ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}下载说明
+              </button>
+            </div>
+          )}
+        </div>
+      </details>
+    </div>
+  </div>;
+})()}
         </>}
               />
             </div>
@@ -3980,18 +4073,18 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                   {presetModal.mode === 'create' ? '将包含以下已选城市：' : '当前预设所含城市：'}
                 </div>
                 <div className="text-xs text-slate-600 break-words leading-relaxed">
-                  {(presetModal.mode === 'create' ? ((blueOnly || mdrOnly) ? blueCities : cities) : (presetModal.cities || [])).join('、') || '（未选城市）'}
+                  {(presetModal.mode === 'create' ? (blueOnly ? blueCities : cities) : (presetModal.cities || [])).join('、') || '（未选城市）'}
                 </div>
                 {presetModal.mode === 'edit' && (
                   <label className="flex items-center gap-2 mt-2 pt-2 border-t border-slate-200 text-xs text-sky-700 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={!!presetModal.syncWithCurrentSelection}
-                      disabled={!((blueOnly || mdrOnly) ? blueCities : cities).length}
+                      disabled={!(blueOnly ? blueCities : cities).length}
                       onChange={e => setPresetModal(prev => prev ? { ...prev, syncWithCurrentSelection: e.target.checked } : null)}
                       className="rounded text-sky-600 focus:ring-sky-500"
                     />
-                    <span>以当前已勾选的 {((blueOnly || mdrOnly) ? blueCities : cities).length} 个城市覆盖更新此预设</span>
+                    <span>以当前已勾选的 {(blueOnly ? blueCities : cities).length} 个城市覆盖更新此预设</span>
                   </label>
                 )}
               </div>
@@ -4037,7 +4130,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                   if (!trimmed) return;
                   if (presetModal.mode === 'create') {
                     if (presetModal.type === 'region') {
-                      const cur = (blueOnly || mdrOnly) ? blueCities : cities;
+                      const cur = blueOnly ? blueCities : cities;
                       const next = [...regionPresets, { id: `custom_reg_${Date.now()}`, label: trimmed, cities: [...cur] }];
                       saveRegionPresetsToStorage(next);
                     } else {
@@ -4046,7 +4139,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                     }
                   } else if (presetModal.id) {
                     if (presetModal.type === 'region') {
-                      const cur = (blueOnly || mdrOnly) ? blueCities : cities;
+                      const cur = blueOnly ? blueCities : cities;
                       const targetCities = presetModal.syncWithCurrentSelection && cur.length > 0
                         ? [...cur]
                         : (presetModal.cities || []);
@@ -4103,7 +4196,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                 if (!trimmed) return;
                 if (presetModal.mode === 'create') {
                   if (presetModal.type === 'region') {
-                    const cur = (blueOnly || mdrOnly) ? blueCities : cities;
+                    const cur = blueOnly ? blueCities : cities;
                     const next = [...regionPresets, { id: `custom_reg_${Date.now()}`, label: trimmed, cities: [...cur] }];
                     saveRegionPresetsToStorage(next);
                   } else {
@@ -4112,7 +4205,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                   }
                 } else if (presetModal.id) {
                   if (presetModal.type === 'region') {
-                    const cur = (blueOnly || mdrOnly) ? blueCities : cities;
+                    const cur = blueOnly ? blueCities : cities;
                     const targetCities = presetModal.syncWithCurrentSelection && cur.length > 0
                       ? [...cur]
                       : (presetModal.cities || []);

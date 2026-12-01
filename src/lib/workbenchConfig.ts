@@ -179,6 +179,7 @@ export const SUBMODULE_CATALOG: SubmoduleCatalogItem[] = [
   { id: 'workspace:approval', groupId: 'payroll', defaultLabel: '价格审批', hint: '薪资核算 · 子模块' },
   { id: 'workspace:pickup', groupId: 'admin', defaultLabel: '组内共享', hint: '平台管理 · 子模块' },
   { id: 'workspace:platform-auth', groupId: 'admin', defaultLabel: '授权管理', hint: '平台管理 · 子模块' },
+  { id: 'workspace:scheduled-tasks', groupId: 'admin', defaultLabel: '定时任务', hint: '平台管理 · 子模块' },
   { id: 'workspace:accounts', groupId: 'admin', defaultLabel: '用户权限分配', hint: '平台管理 · 子模块' },
   { id: 'workspace:global-config', groupId: 'admin', defaultLabel: '全局配置', hint: '平台管理 · 子模块' },
 ];

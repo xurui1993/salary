@@ -229,7 +229,7 @@ class LanorangeQrAndFastLaunchTests(unittest.TestCase):
         self.assertTrue(sources.SOURCES['lanorange_mdr'].get('dingtalk_qr'))
         auth = sources.SourceAuth()
         self.assertEqual(auth.login_mode('lanorange'), 'qr')
-        self.assertEqual(auth.login_mode('lanorange_mdr'), 'qr')
+        self.assertEqual(auth.login_mode('lanorange_mdr'), 'password')
         self.assertEqual(auth.login_mode('baize'), 'sms')
         self.assertEqual(auth.login_mode('benlai'), 'sms')
         self.assertEqual(auth.login_mode('xiaoxiang'), 'sms')

@@ -160,6 +160,21 @@ class DownloadTests(unittest.TestCase):
         with self.assertRaises(Exception):
             downloader.verify_file(path, cancelled)
 
+    def test_archive_filename_and_task_label_cover_all_8_mdr_datasets(self):
+        import download_archive as archive
+        for key in catalog.DATASETS:
+            with self.subTest(dataset=key):
+                self.assertIn(key, archive.LABELS)
+                months = ['2026-11'] if key in (catalog.PRICE_DATASETS | catalog.MONTH_DATASETS) else None
+                name = archive.archive_filename('广州', key, '2026-11-01', '2026-11-30',
+                                                suffix='.xlsx', stamp='2026-12-01', months=months)
+                self.assertTrue(name.startswith('广州新蓝橙'))
+                self.assertTrue(name.endswith('.xlsx'))
+                if months:
+                    self.assertIn('2026-11', name)
+                label = archive.task_archive_label([key])
+                self.assertTrue(label.startswith('新蓝橙_'))
+
 
 if __name__ == '__main__':
     unittest.main()

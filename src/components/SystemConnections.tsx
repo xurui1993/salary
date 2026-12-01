@@ -283,7 +283,7 @@ export function SystemConnections({
     }
   }, [statuses, activeSessionKey]);
 
-  async function handleStartLogin(source: string) {
+  async function handleStartLogin(source: string, startQr = false) {
     if (!acquireLock(source, 'login')) return;
     try {
       const current = await fetchPlatformAuthJson(
@@ -293,7 +293,7 @@ export function SystemConnections({
         10000,
       );
       updateStatus(source, current);
-      if (current.state === 'ready') return;
+      if (current.state === 'ready' && !startQr) return;
       if ((source === 'xiaoxiang' || source === 'benlai') && current.can_manage === false) {
         recordError(source, new Error('该平台为全局共享连接，请联系管理员或授权维护人完成扫码登录'));
         return;
@@ -304,6 +304,9 @@ export function SystemConnections({
         return;
       }
       setActiveSessionKey(source);
+      if (source === 'lanorange_mdr' && !startQr) {
+        return;
+      }
       if (
         !current.cancelling &&
         (['starting', 'waiting_login', 'refreshing'].includes(current.state || '') || current.busy)
@@ -318,6 +321,31 @@ export function SystemConnections({
       updateStatus(source, started);
     } catch (err) {
       recordError(source, err);
+    } finally {
+      releaseLock(source);
+    }
+  }
+
+  async function handlePasswordLogin(
+    source: string,
+    payload: { username: string; password: string; save: boolean; useSaved: boolean },
+  ) {
+    if (!acquireLock(source, 'login')) return;
+    try {
+      const result = await fetchPlatformAuthJson(
+        apiFetch,
+        `/api/fengshen-downloads/source-auth/${source}/password-login`,
+        {
+          username: payload.username,
+          password: payload.password,
+          save: payload.save,
+          use_saved: payload.useSaved,
+        },
+        25000,
+      );
+      updateStatus(source, result);
+      setActiveSessionKey(null);
+      onRefreshAll();
     } finally {
       releaseLock(source);
     }
@@ -790,8 +818,27 @@ export function SystemConnections({
           errorMessage={errors[activeDef.key] || ''}
           startActionLabel={getActionLabel(activeDef.key, activeStatus) === '登录' ? '立即验证并登录' : getActionLabel(activeDef.key, activeStatus)}
           onClose={() => handleCloseAuthModal(activeDef.key)}
-          onStartLogin={() => void handleStartLogin(activeDef.key)}
+          onStartLogin={() => void handleStartLogin(activeDef.key, true)}
           onCredentialAction={decision => void handleCredential(decision)}
+          onPasswordLogin={
+            activeDef.key === 'lanorange_mdr'
+              ? payload => handlePasswordLogin(activeDef.key, payload)
+              : undefined
+          }
+          onCancelQrMode={
+            activeDef.key === 'lanorange_mdr'
+              ? () => {
+                  void fetchPlatformAuthJson(
+                    apiFetch,
+                    `/api/fengshen-downloads/platform-auth/${activeDef.key}/cancel`,
+                    {},
+                    10000,
+                  )
+                    .then(next => updateStatus(activeDef.key, next))
+                    .catch(() => {});
+                }
+              : undefined
+          }
         >
           {activeStatus.state === 'waiting_login' &&
             activeStatus.session_id &&

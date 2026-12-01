@@ -22,6 +22,7 @@ export interface ShellNavState {
     | 'pickup'
     | 'accounts'
     | 'platform-auth'
+    | 'scheduled-tasks'
     | 'global-config';
   taskKind: 'download' | 'generate' | 'payroll';
   downloadPlatform: DownloadPlatform;
@@ -42,6 +43,7 @@ export type ShellCommandAction =
         | 'pickup'
         | 'accounts'
         | 'platform-auth'
+        | 'scheduled-tasks'
         | 'global-config';
     }
   | { type: 'open-dock'; source?: string }
@@ -66,6 +68,7 @@ export type QuickTargetId =
   | 'workspace:history'
   | 'workspace:pickup'
   | 'workspace:platform-auth'
+  | 'workspace:scheduled-tasks'
   | 'workspace:accounts'
   | 'workspace:global-config';
 
@@ -294,6 +297,16 @@ export const QUICK_TARGETS: QuickTargetMeta[] = [
     action: { type: 'workspace', view: 'accounts' },
   },
   {
+    id: 'workspace:scheduled-tasks',
+    groupId: 'admin',
+    label: '定时任务',
+    shortLabel: '定时',
+    moduleLabel: '平台管理',
+    hint: '月初自动备份全城历史数据、漏跑自动补跑与兼职核算历史复用',
+    accent: 'sapphire',
+    action: { type: 'workspace', view: 'scheduled-tasks' },
+  },
+  {
     id: 'workspace:global-config',
     groupId: 'admin',
     label: '全局配置',
@@ -317,6 +330,7 @@ export function getActiveNavGroup(state: Pick<ShellNavState, 'workspaceView' | '
   if (
     state.workspaceView === 'accounts' ||
     state.workspaceView === 'platform-auth' ||
+    state.workspaceView === 'scheduled-tasks' ||
     state.workspaceView === 'global-config'
   ) {
     return 'admin';
@@ -338,6 +352,7 @@ export function getCurrentQuickTargetId(state: ShellNavState): QuickTargetId {
   const groupId = getActiveNavGroup(state);
   if (groupId === 'admin') {
     if (state.workspaceView === 'platform-auth') return 'workspace:platform-auth';
+    if (state.workspaceView === 'scheduled-tasks') return 'workspace:scheduled-tasks';
     if (state.workspaceView === 'global-config') return 'workspace:global-config';
     return 'workspace:accounts';
   }
@@ -563,6 +578,13 @@ export function getBreadcrumbModel(
       active: state.workspaceView === 'platform-auth',
       action: { type: 'workspace', view: 'platform-auth' },
     },
+    {
+      id: 'scheduled-tasks',
+      label: resolveSubmoduleLabel('workspace:scheduled-tasks', '定时任务', cfg),
+      hint: '月初自动备份全城历史数据、漏跑自动补跑与兼职核算历史复用',
+      active: state.workspaceView === 'scheduled-tasks',
+      action: { type: 'workspace', view: 'scheduled-tasks' },
+    },
     ...(isAdmin
       ? [
           {
@@ -774,6 +796,15 @@ export function buildShellCommands(
       keywords: ['auth', 'login', 'platform', 'dl', 'pt', 'sq', '授权管理', '平台授权', '平台', '登录', '授权', '通道', '扫码', '换号', '切换'],
       active: state.workspaceView === 'platform-auth',
       action: { type: 'workspace', view: 'platform-auth' },
+    },
+    {
+      id: 'nav-scheduled-tasks',
+      group: adminGroupName,
+      label: resolveSubmoduleLabel('workspace:scheduled-tasks', '定时任务', cfg),
+      subtitle: '定时自动备份全城历史数据（问题单/支付绑定/异常跟进/风神核算底座），支持漏跑自动补跑',
+      keywords: ['schedule', 'cron', 'backup', 'ds', 'dsrw', '定时任务', '定时下载', '月度备份', '历史备份', '自动采集'],
+      active: state.workspaceView === 'scheduled-tasks',
+      action: { type: 'workspace', view: 'scheduled-tasks' },
     },
   );
 

@@ -50,8 +50,8 @@ def clean_months(values):
 
 
 def platform_months(config, dataset):
-    """价格档案的平台侧月份筛选：纯蓝橙按所选月份；混合任务按风神日期区间月份。"""
-    if dataset != PART_PRICE:
+    """价格档案/佣金代领的平台侧月份筛选：纯蓝橙/新蓝橙按所选月份；混合任务按风神日期区间月份。"""
+    if dataset not in (PART_PRICE, 'lcmdr_part_price', 'lcmdr_commission_proxy'):
         return None
     selected = clean_months(config.get('lanorange_months'))
     if selected:

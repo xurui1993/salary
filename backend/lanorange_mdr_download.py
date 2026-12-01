@@ -25,7 +25,7 @@ def _base(path):
 def _json(session, path, params, log=None):
     response = session.get(_base(path), params=params, timeout=TIMEOUT, allow_redirects=False)
     if response.status_code in (401, 403):
-        raise SourceAuthenticationRequired('新蓝橙登录已失效，请重新扫码认证')
+        raise SourceAuthenticationRequired('新蓝橙登录已失效，请重新登录认证')
     if response.status_code != 200:
         raise BillCollectionError(f'新蓝橙查询失败（HTTP {response.status_code}）')
     try:
@@ -36,7 +36,7 @@ def _json(session, path, params, log=None):
         raise BillCollectionError('新蓝橙查询响应结构异常')
     code = str(payload.get('code'))
     if code == '401':
-        raise SourceAuthenticationRequired('新蓝橙登录已失效，请重新扫码认证')
+        raise SourceAuthenticationRequired('新蓝橙登录已失效，请重新登录认证')
     if code not in ('200', '0'):
         message = str(payload.get('msg') or payload.get('message') or '查询失败')
         raise BillCollectionError('新蓝橙查询失败：' + message[:120])
@@ -45,7 +45,26 @@ def _json(session, path, params, log=None):
 
 def platform_cities(log, cancelled):
     with authenticated(SOURCE, log, cancelled) as session:
+        try:
+            import lanorange_mdr_directory as mdr_dir
+            rows = mdr_dir.platform_rows(log, cancelled)
+            if isinstance(rows, list) and rows:
+                return rows
+        except SourceAuthenticationRequired:
+            raise
+        except Exception:
+            pass
         rows = _json(session, '/admin/base/project/cities', [], log)
+        if isinstance(rows, list) and rows and all(not isinstance(item, dict) for item in rows):
+            area_rows = _json(session, '/admin/base/area/cities', [], log)
+            ref = {}
+            for item in area_rows if isinstance(area_rows, list) else ():
+                if isinstance(item, dict):
+                    cid = item.get('id') if item.get('id') is not None else item.get('cityId')
+                    cname = item.get('areaName') or item.get('cityName') or item.get('name')
+                    if cid is not None and cname:
+                        ref[str(cid)] = str(cname)
+            rows = [{'id': str(item), 'cityName': ref.get(str(item), str(item))} for item in rows]
     if not isinstance(rows, list):
         raise BillCollectionError('新蓝橙城市清单结构异常，未提交导出')
     return rows
@@ -62,6 +81,33 @@ def resolve_city(log, cancelled, city):
     return city_id, project_code
 
 
+def _detect_extension(response, fallback='.xlsx'):
+    disposition = str(response.headers.get('Content-Disposition') or '')
+    lowered = disposition.lower()
+    for ext in ('.xlsx', '.xlsm', '.xls', '.csv'):
+        if ext in lowered:
+            return ext
+    content_type = str(response.headers.get('Content-Type') or '').lower()
+    if 'text/csv' in content_type or 'application/csv' in content_type:
+        return '.csv'
+    if 'application/vnd.ms-excel' in content_type and 'openxml' not in content_type:
+        return '.xls'
+    return fallback
+
+
+def _extract_total(page):
+    if isinstance(page, list):
+        return len(page)
+    if isinstance(page, dict):
+        for key in ('total', 'totalCount', 'count'):
+            val = page.get(key)
+            if type(val) is int and val >= 0:
+                return val
+            if isinstance(val, str) and val.strip().isdigit():
+                return int(val.strip())
+    return None
+
+
 def _export(session, path, params, target, cancelled):
     target = Path(target)
     if target.exists():
@@ -73,34 +119,49 @@ def _export(session, path, params, target, cancelled):
                    'submission_state': 'unknown', 'transport': 'http', 'started_at': started},
                   stream, ensure_ascii=False)
     temporary = target.with_suffix(target.suffix + '.part')
+    def _stream_download(response, method_name):
+        if response.status_code in (401, 403):
+            raise SourceAuthenticationRequired('新蓝橙登录已失效，请重新登录认证')
+        if response.status_code != 200:
+            raise BillCollectionError(f'新蓝橙导出失败（HTTP {response.status_code}）')
+        content_type = str(response.headers.get('Content-Type') or '').lower()
+        if 'json' in content_type or 'html' in content_type:
+            detail = response.text[:200] if 'json' in content_type else ''
+            raise BillCollectionError('新蓝橙导出未返回文件' + (f'：{detail}' if detail else ''))
+        ext = _detect_extension(response, target.suffix or '.xlsx')
+        final_target = target.with_suffix(ext)
+        if final_target != target and final_target.exists():
+            final_target.unlink()
+        written = 0
+        with temporary.open('wb') as stream:
+            for chunk in response.iter_content(1024 * 256):
+                if cancelled.is_set():
+                    raise BillCollectionError('新蓝橙下载已取消，提交回执已保留')
+                if not chunk:
+                    continue
+                written += len(chunk)
+                if written > MAX_BYTES:
+                    raise BillCollectionError('新蓝橙导出文件超过大小限制')
+                stream.write(chunk)
+        if written == 0:
+            raise BillCollectionError('新蓝橙导出文件为空')
+        temporary.replace(final_target)
+        atomic_json(ledger, {'source': SOURCE, 'endpoint': path, 'method': method_name, 'params': params,
+                             'submission_state': 'submitted', 'bytes': written})
+        return final_target
+
     try:
+        need_post = False
         with session.get(_base(path), params=params, stream=True, timeout=TIMEOUT,
                          allow_redirects=False) as response:
-            if response.status_code in (401, 403):
-                raise SourceAuthenticationRequired('新蓝橙登录已失效，请重新扫码认证')
-            if response.status_code != 200:
-                raise BillCollectionError(f'新蓝橙导出失败（HTTP {response.status_code}）')
-            content_type = str(response.headers.get('Content-Type') or '').lower()
-            if 'json' in content_type or 'html' in content_type:
-                detail = response.text[:200] if 'json' in content_type else ''
-                raise BillCollectionError('新蓝橙导出未返回文件' + (f'：{detail}' if detail else ''))
-            written = 0
-            with temporary.open('wb') as stream:
-                for chunk in response.iter_content(1024 * 256):
-                    if cancelled.is_set():
-                        raise BillCollectionError('新蓝橙下载已取消，提交回执已保留')
-                    if not chunk:
-                        continue
-                    written += len(chunk)
-                    if written > MAX_BYTES:
-                        raise BillCollectionError('新蓝橙导出文件超过大小限制')
-                    stream.write(chunk)
-            if written == 0:
-                raise BillCollectionError('新蓝橙导出文件为空')
-            temporary.replace(target)
-        atomic_json(ledger, {'source': SOURCE, 'endpoint': path, 'params': params,
-                             'submission_state': 'submitted', 'bytes': written})
-        return target
+            if response.status_code == 405 and hasattr(session, 'post'):
+                need_post = True
+            else:
+                return _stream_download(response, 'GET')
+        if need_post:
+            with session.post(_base(path), params=params, stream=True, timeout=TIMEOUT,
+                              allow_redirects=False) as response:
+                return _stream_download(response, 'POST')
     finally:
         if temporary.exists():
             temporary.unlink(missing_ok=True)
@@ -110,7 +171,8 @@ def verify_file(path, cancelled):
     path = Path(path)
     if not path.is_file() or path.stat().st_size <= 0:
         raise BillCollectionError('新蓝橙导出文件缺失或为空')
-    if path.suffix.lower() in ('.xlsx', '.xlsm') or zipfile.is_zipfile(path):
+    suffix = path.suffix.lower()
+    if suffix in ('.xlsx', '.xlsm') or zipfile.is_zipfile(path):
         try:
             with zipfile.ZipFile(path) as archive:
                 if archive.testzip() is not None:
@@ -120,7 +182,11 @@ def verify_file(path, cancelled):
                     raise BillCollectionError('新蓝橙导出文件缺少工作表')
         except zipfile.BadZipFile:
             raise BillCollectionError('新蓝橙导出文件无法读取') from None
-    elif path.suffix.lower() != '.csv':
+    elif suffix == '.xls':
+        header = path.read_bytes()[:8]
+        if not header.startswith(b'\xd0\xcf\x11\xe0'):
+            raise BillCollectionError('新蓝橙导出 XLS 文件格式无效')
+    elif suffix != '.csv':
         raise BillCollectionError('新蓝橙导出文件格式无法识别')
     if cancelled.is_set():
         raise BillCollectionError('新蓝橙校验已取消，原始文件已保留')
@@ -158,7 +224,7 @@ def collect(dataset, directory, log, cancelled, resume=None, *, city, city_id=No
     params = build_params(dataset, months=months, city_id=city_id, project_code=project_code)
     with authenticated(SOURCE, log, cancelled) as session:
         page = _json(session, meta['page'], params + [('pageNum', '1'), ('pageSize', '1')], log)
-        total = page.get('total') if isinstance(page, dict) else None
+        total = _extract_total(page)
         if type(total) is not int or total < 0:
             raise BillCollectionError('新蓝橙分页总数未确认，未提交导出')
         atomic_json(directory / 'query_receipt.json',

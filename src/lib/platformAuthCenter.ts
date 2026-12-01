@@ -17,6 +17,15 @@ export interface PlatformCapabilityProbeDef {
   description: string;
 }
 
+export const MULTI_ACCOUNT_PLATFORMS: ReadonlySet<ConnectionChipKey> = new Set([
+  'fengshen',
+  'baize',
+]);
+
+export function supportsMultiAccount(key: ConnectionChipKey): boolean {
+  return MULTI_ACCOUNT_PLATFORMS.has(key);
+}
+
 export interface PlatformRegistryEntry {
   key: ConnectionChipKey;
   displayName: string;
@@ -174,7 +183,7 @@ export const PLATFORM_AUTH_REGISTRY: PlatformRegistryEntry[] = [
     businessLine: '新蓝橙人事管理系统',
     scope: 'personal',
     scopeLabel: '个人独立',
-    authMethodLabel: '钉钉扫码 / 账号认证',
+    authMethodLabel: '账号密码 / 钉钉扫码',
     accent: 'cyan',
     usedByModules: ['新蓝橙数据', '骑手档案', '兼全职变更', '佣金代领'],
     description: '新蓝橙系统骑手档案、离职请假、兼全职变更、佣金代领与兼职价格档案采集通道。',
@@ -388,9 +397,11 @@ function buildPlatformAccountSlots(options: {
   hasSavedAccount: boolean;
 }): PlatformAccountSlotViewModel[] {
   const { entry, raw, baizeAccount, isReady, hasSavedAccount } = options;
-  const rawAccounts = Array.isArray(raw.accounts) ? raw.accounts : [];
+  const multiSupported = supportsMultiAccount(entry.key);
+  const rawAccounts = multiSupported && Array.isArray(raw.accounts) ? raw.accounts : [];
 
   if (rawAccounts.length > 0) {
+    const multipleOnline = rawAccounts.length > 1;
     return rawAccounts.map((item, idx) => {
       const isActive = Boolean(item.is_active);
       const alias = (item.alias || '').trim();
@@ -430,20 +441,20 @@ function buildPlatformAccountSlots(options: {
         if (item.credential_saved || (isActive && raw.credential_saved)) {
           subParts.push('已存本机加密凭据');
         } else {
-          subParts.push(isActive ? '当前生效会话' : '本机驻留会话 · 可秒级切换');
+          subParts.push(multipleOnline ? '独立会话 · 同时在线' : '本机加密会话');
         }
       }
 
       const slotState = isActive ? raw.state || item.state : item.state;
-      const slotReady = isActive ? isReady : slotState === 'ready' || slotState === 'saved';
-      const tone: 'ready' | 'warn' | 'idle' = isActive
-        ? isReady
-          ? 'ready'
-          : 'warn'
-        : slotReady
-          ? 'ready'
-          : 'warn';
-      const badgeText = isActive ? (isReady ? '当前使用' : '待验证') : '已驻留';
+      const slotReady = isActive ? isReady : slotState === 'ready' || slotState === 'partial';
+      const tone: 'ready' | 'warn' | 'idle' = slotReady ? 'ready' : 'warn';
+      const badgeText = slotReady
+        ? multipleOnline
+          ? '同时在线'
+          : '在线'
+        : slotState === 'login_required'
+          ? '需重登'
+          : '待检测';
 
       return {
         slotId: item.slot_id,

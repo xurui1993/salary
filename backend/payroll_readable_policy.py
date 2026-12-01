@@ -25,6 +25,8 @@ def collect(folder,state,manager):
         # Files are staged under a dedicated directory so skipped/corrupt optional
         # sources cannot be rediscovered by the calculation engine's file scanner.
         destination=folder/'input'/'usable';destination.mkdir(parents=True,exist_ok=True)
+        if old.get('status') == 'ready' and old.get('reused_backup'):
+            continue
         for obsolete in destination.glob(LABELS[kind]+'*'):
             if obsolete.is_file() and not obsolete.is_symlink():obsolete.unlink()
         parts=[];reasons=[]
@@ -53,6 +55,9 @@ def collect(folder,state,manager):
                 state['items'][kind]={'label':old['label'],'status':'ready','file':str(target.relative_to(folder/'input'))}
                 continue
             except Exception as exc:reasons.append('资料整理失败：'+source_reason(exc,'input_validation'))
+        from payroll_inputs import _try_reuse_historical_backup
+        if _try_reuse_historical_backup(folder, state, kind, usable_dir=destination, reason='风神实时抓取未返回可用资料'):
+            continue
         note=input_note(reasons)
         state['items'][kind]={'label':old['label'],'status':'unavailable' if kind=='delivery_fee' else 'omitted',
                               'note':note}

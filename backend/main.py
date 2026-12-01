@@ -68,9 +68,13 @@ async def lifespan(app):
         xiang_auth.start_keepalive()
         threading.Thread(target=_warm_city_catalog, daemon=True).start()
         threading.Thread(target=_warm_download_manager, daemon=True).start()
+        from scheduled_downloads import start_scheduler
+        start_scheduler()
     try:
         yield
     finally:
+        from scheduled_downloads import stop_scheduler
+        stop_scheduler()
         from lanorange_approvals import shutdown as shutdown_approvals
         shutdown_approvals()
         from lanorange_price_export import shutdown as shutdown_prices
@@ -136,6 +140,8 @@ from workspace_auth_routes import (
 app.include_router(workspace_auth_router)
 app.include_router(workspace_admin_router)
 app.include_router(workbench_config_router)
+from scheduled_downloads import router as scheduled_downloads_router
+app.include_router(scheduled_downloads_router)
 
 
 class ConfigRequest(BaseModel):

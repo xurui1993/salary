@@ -314,8 +314,7 @@ def _confirm_dingtalk(page):
     return None
 
 
-def load_token(source):
-    path = session_path(source)
+def load_token_from_path(source, path: Path):
     if not path.exists():
         return None
     if path.is_symlink() or path.stat().st_size > 65536:
@@ -330,13 +329,20 @@ def load_token(source):
         raise BillCollectionError('外部系统本机会话无法解密，请重新登录') from None
 
 
+def load_token(source):
+    return load_token_from_path(source, session_path(source))
+
+
 def save_token(source, token):
     path = session_path(source)
     _write_encrypted(path, json.dumps({'source': source, 'token': token}).encode())
 
 
+CREDENTIAL_SOURCES = ('baize', 'benlai', 'lanorange_mdr')
+
+
 def credentials_path(source):
-    if source not in ('baize', 'benlai'):
+    if source not in CREDENTIAL_SOURCES:
         raise BillCollectionError('此来源不支持保存登录凭据')
     return _source_root(source) / (source + '.credentials.dpapi')
 
@@ -367,7 +373,7 @@ def save_credentials(source, username, password):
 
 
 def clear_credentials(source):
-    if source not in ('baize', 'benlai'):
+    if source not in CREDENTIAL_SOURCES:
         return
     try:
         credentials_path(source).unlink(missing_ok=True)
@@ -375,8 +381,7 @@ def clear_credentials(source):
         pass
 
 
-def load_state(source):
-    path = state_path(source)
+def load_state_from_path(source, path: Path):
     if not path.exists():
         return None
     if path.is_symlink() or path.stat().st_size > STATE_LIMIT:
@@ -388,6 +393,10 @@ def load_state(source):
         return _scoped_state(source, data.get('state'))
     except Exception:
         raise BillCollectionError('外部系统本机浏览器会话无法解密，请重新登录') from None
+
+
+def load_state(source):
+    return load_state_from_path(source, state_path(source))
 
 
 def save_state(source, state):
@@ -429,6 +438,14 @@ def client(source, token=None, state=None):
                 'Accept-Language': 'zh-CN,zh;q=0.9',
                 'Referer': 'https://' + config['host'] + '/staff',
             })
+        elif source == 'lanorange_mdr':
+            session.headers.update({
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36',
+                'Accept-Language': 'zh-CN,zh;q=0.9',
+            })
+            if isinstance(token, str) and token and token not in ('cookie-marker', 'browser-session'):
+                session.headers['Authorization'] = token if token.lower().startswith('bearer ') else 'Bearer ' + token
+                session.cookies.set(config['token'], token, domain=config['host'], path='/', secure=True)
         if state is None:
             try:
                 state = load_state(source) if state_path(source).exists() else None
@@ -488,6 +505,87 @@ def client(source, token=None, state=None):
             except (TypeError, ValueError):
                 continue
     return session
+
+
+def _extract_mdr_token(payload, cookies):
+    if isinstance(payload, dict):
+        data = payload.get('data')
+        if isinstance(data, str) and data.strip():
+            return data.strip()
+        if isinstance(data, dict):
+            for key in ('token', 'accessToken', 'access_token', 'hr_admin_token'):
+                val = data.get(key)
+                if isinstance(val, str) and val.strip():
+                    return val.strip()
+        for key in ('token', 'accessToken', 'access_token', 'hr_admin_token'):
+            val = payload.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    if cookies:
+        for key in ('hr_admin_token', 'token', 'Authorization'):
+            val = cookies.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    return None
+
+
+def _mdr_password_login_http(username: str, password: str):
+    """Direct HTTP username/password login for New Lanorange (mdr.lanchengsz.cn)."""
+    config = SOURCES['lanorange_mdr']
+    host = config['host']
+    url = f'https://{host}/api/admin/login'
+    headers = {
+        'Accept': 'application/json, text/plain, */*',
+        'Content-Type': 'application/json',
+        'Origin': f'https://{host}',
+        'Referer': f'https://{host}/login',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36',
+        'Accept-Language': 'zh-CN,zh;q=0.9',
+    }
+    try:
+        response = requests.post(
+            url,
+            json={'username': username, 'password': password},
+            headers=headers,
+            timeout=(10, 20),
+            allow_redirects=False,
+        )
+    except requests.RequestException as exc:
+        raise BillCollectionError(f'新蓝橙登录请求失败，请检查网络：{_safe_detail(exc)}') from None
+    if response.status_code != 200:
+        raise BillCollectionError(f'新蓝橙登录接口返回异常（HTTP {response.status_code}）')
+    try:
+        payload = _response_json(response)
+    except Exception:
+        raise BillCollectionError('新蓝橙登录响应无法解析，请稍后重试') from None
+    if not isinstance(payload, dict):
+        raise BillCollectionError('新蓝橙登录响应格式异常')
+    code = str(payload.get('code'))
+    if code not in ('200', '0'):
+        message = str(payload.get('msg') or payload.get('message') or '用户名或密码错误').strip()
+        raise BillCollectionError(message[:160] or '用户名或密码错误')
+    token = _extract_mdr_token(payload, response.cookies)
+    if not token:
+        raise BillCollectionError('新蓝橙登录成功但未返回访问令牌，请稍后重试')
+    cookies = []
+    for cookie in response.cookies:
+        cookies.append({
+            'name': cookie.name,
+            'value': cookie.value,
+            'domain': cookie.domain or host,
+            'path': cookie.path or '/',
+            'secure': bool(cookie.secure),
+        })
+    state = {
+        'cookies': cookies,
+        'origins': [{
+            'origin': f'https://{host}',
+            'localStorage': [{'name': config['token'], 'value': token}],
+        }],
+    }
+    with client('lanorange_mdr', token=token, state=state) as session:
+        user_info = identity('lanorange_mdr', session, timeout=(5, 15))
+    return token, state, user_info
 
 
 class SourceAuthenticationRequired(BillCollectionError):
@@ -579,6 +677,8 @@ class SourceAuth:
         self.auto_login_failed_until = {}
 
     def login_mode(self, source):
+        if source == 'lanorange_mdr':
+            return 'password'
         return 'qr' if SOURCES.get(source, {}).get('dingtalk_qr') else 'sms'
 
     def sms_key(self,source,control_id=None):
@@ -590,8 +690,22 @@ class SourceAuth:
 
     def status(self, source):
         session_path(source)
+        saved_cred = None
+        if source in CREDENTIAL_SOURCES:
+            try:
+                saved_cred = load_credentials(source)
+            except Exception:
+                saved_cred = None
         with self.lock:
             state = self.states.get(source, {})
+            extra_cred = {}
+            if saved_cred:
+                extra_cred['credential_saved'] = True
+                extra_cred['credential_account'] = _mask_account(saved_cred['username'])
+                if source == 'lanorange_mdr':
+                    extra_cred['saved_username'] = saved_cred['username']
+            elif source in CREDENTIAL_SOURCES:
+                extra_cred['credential_saved'] = False
             return {'source': source, 'login_mode':self.login_mode(source), 'state': state.get('state', 'saved' if session_path(source).exists() else 'signed_out'),
                     'sms_retry_after':self.sms_delay(source),
                     'busy': bool(self.workers.get(source) and self.workers[source].is_alive()),
@@ -600,8 +714,9 @@ class SourceAuth:
                     **{key: state[key] for key in ('checked_at', 'verified_at', 'account_label', 'organization', 'organization_reference', 'input_pending', 'input_seq', 'input_completed', 'cancelling', 'phase', 'phase_started_at') if key in state},
                     'input_error': state.get('input_error', ''), 'input_result': state.get('input_result', ''),
                     'session_id': state.get('session_id'), 'interactive': state.get('state') == 'waiting_login',
+                    **extra_cred,
                     **({'credential_prompt': True, 'credential_account': self.credential_prompt[source].get('account', '')}
-                       if source in ('baize', 'benlai') and self.credential_prompt.get(source)
+                       if source in CREDENTIAL_SOURCES and self.credential_prompt.get(source)
                        else {'credential_prompt': False}),
                     **{k: v for k, v in self.desktop.get(source, {}).items() if not k.startswith('_')}}
 
@@ -895,7 +1010,7 @@ class SourceAuth:
                 region=desktop.get('regions',{}).get('qr')
                 with self.lock:old_image=self.states.get(source,{}).get('image')
                 image=None
-                if preferred=='qr' and region and trusted(source,page.url):
+                if (preferred=='qr' or SOURCES.get(source, {}).get('dingtalk_qr')) and region and trusted(source,page.url):
                     if not old_image or time.monotonic()-self.qr_captured_at.get(source,0)>=1:
                         candidate=None
                         try:
@@ -1070,8 +1185,80 @@ class SourceAuth:
                     result.update(display_identity(data))
             self.states[source] = result
 
+    def password_login(self, source, username='', password='', *, save=True, use_saved=False):
+        if source != 'lanorange_mdr':
+            raise HTTPException(400, '此来源不支持直接账号密码接口登录')
+        username = str(username or '').strip()
+        password = str(password or '')
+        if use_saved or (not password and username):
+            saved = None
+            try:
+                saved = load_credentials(source)
+            except Exception:
+                saved = None
+            if saved:
+                if not username:
+                    username = saved['username']
+                if not password and username == saved['username']:
+                    password = saved['password']
+        if not username or not password:
+            raise HTTPException(400, '请输入新蓝橙用户名和密码')
+        # 取消正在进行的钉钉扫码会话（如有）
+        try:
+            self.cancel(source)
+        except Exception:
+            pass
+        try:
+            token, state, user_info = _mdr_password_login_http(username, password)
+        except BillCollectionError as exc:
+            raise HTTPException(400, str(exc)) from None
+        save_token(source, token)
+        try:
+            save_state(source, state)
+        except Exception:
+            pass
+        if save:
+            save_credentials(source, username, password)
+        else:
+            clear_credentials(source)
+        now = datetime.now(timezone.utc).isoformat()
+        from platform_auth_control import display_identity, discard_meta
+        identity_fields = display_identity(user_info) if isinstance(user_info, dict) else {}
+        if not identity_fields.get('account_label'):
+            identity_fields['account_label'] = username
+        with self.lock:
+            self.epochs[source] = self.epochs.get(source, 0) + 1
+            self.desktop.pop(source, None)
+            self.form_bindings.pop(source, None)
+            self.pending_credentials.pop(source, None)
+            self.credential_prompt.pop(source, None)
+            self.auto_login_failed_until.pop(source, None)
+            self.states[source] = {
+                'state': 'ready',
+                'message': '已通过账号密码连接新蓝橙，下载使用 HTTP 接口',
+                'checked_at': now,
+                'verified_at': now,
+                **identity_fields,
+            }
+        try:
+            discard_meta(source)
+        except Exception:
+            pass
+        return self.status(source)
+
     def refresh(self, source):
         session_path(source)
+        if source == 'lanorange_mdr':
+            try:
+                saved = load_credentials(source)
+            except Exception:
+                saved = None
+            if saved:
+                try:
+                    self.password_login(source, saved['username'], saved['password'], save=True)
+                    return True
+                except Exception as exc:
+                    _log.warning('新蓝橙凭据静默续期失败 error=%s: %s', type(exc).__name__, _safe_detail(exc))
         with self.lock:
             if self.states.get(source, {}).get('state') in ('starting', 'waiting_login', 'refreshing'): return False
             epoch = self.epochs.get(source, 0) + 1
@@ -1088,7 +1275,7 @@ class SourceAuth:
         return bool(refreshed)
 
     def _offer_credentials(self, source):
-        if source not in ('baize', 'benlai'):
+        if source not in CREDENTIAL_SOURCES:
             return
         pending = self.pending_credentials.get(source)
         if not pending or not pending.get('username') or not pending.get('password'):
@@ -1104,7 +1291,7 @@ class SourceAuth:
         self.credential_prompt[source] = {'account': _mask_account(pending['username'])}
 
     def confirm_credentials(self, source, save):
-        if source not in ('baize', 'benlai'):
+        if source not in CREDENTIAL_SOURCES:
             raise BillCollectionError('此来源不支持保存登录凭据')
         with self.lock:
             pending = self.pending_credentials.pop(source, None)
@@ -1119,7 +1306,7 @@ class SourceAuth:
 
     def recover(self, source):
         """Try SSO refresh, then saved credentials, without making the user log in."""
-        if source not in ('baize', 'benlai'):
+        if source not in CREDENTIAL_SOURCES:
             return False
         with self.lock:
             if self.states.get(source, {}).get('state') in ('starting', 'waiting_login', 'refreshing'):
@@ -1158,6 +1345,30 @@ class SourceAuth:
         return False
 
     def _auto_login(self, source, credentials):
+        if source == 'lanorange_mdr':
+            token, state, user_info = _mdr_password_login_http(
+                credentials['username'], credentials['password']
+            )
+            save_token(source, token)
+            try:
+                save_state(source, state)
+            except Exception:
+                pass
+            now = datetime.now(timezone.utc).isoformat()
+            from platform_auth_control import display_identity
+            identity_fields = display_identity(user_info) if isinstance(user_info, dict) else {}
+            if not identity_fields.get('account_label'):
+                identity_fields['account_label'] = credentials['username']
+            with self.lock:
+                self.states[source] = {
+                    'state': 'ready',
+                    'message': '已使用保存的账号密码自动登录新蓝橙，下载使用 HTTP 接口',
+                    'checked_at': now,
+                    'verified_at': now,
+                    **identity_fields,
+                }
+            self.auto_login_last.pop(source, None)
+            return True
         from playwright.sync_api import sync_playwright
         from auth_browser_runtime import launch_edge, navigate
         from desktop_auth_page import inspect_login_page, trusted
@@ -1252,7 +1463,10 @@ class SourceAuth:
             return False
         except Exception as exc:
             _log.warning('来源会话保活校验失败 source=%s error=%s: %s', source, type(exc).__name__, _safe_detail(exc))
-            self._probe_result(source, 'unknown', '连接暂未确认，请检查网络后重试；原会话保留', epoch=epoch)
+            with self.lock:
+                prev_state = self.states.get(source, {}).get('state')
+            if prev_state != 'ready':
+                self._probe_result(source, 'unknown', '连接暂未确认，请检查网络后重试；原会话保留', epoch=epoch)
             return False
         with self.lock:
             if self.states.get(source, {}).get('state') in ('starting', 'waiting_login', 'refreshing'): return False
@@ -1289,6 +1503,12 @@ class SourceAuth:
                     except Exception as exc:
                         _log.warning('空间来源会话保活失败 wid=%s source=%s error=%s: %s',
                                      wid, source, type(exc).__name__, _safe_detail(exc))
+            try:
+                from platform_auth_control import keepalive_multi_account_slots
+                with bind_workspace(self._wid):
+                    keepalive_multi_account_slots()
+            except Exception as exc:
+                _log.warning('多账号并发保活失败 error=%s: %s', type(exc).__name__, _safe_detail(exc))
             time.sleep(KEEPALIVE_SECONDS)
 
     @staticmethod
@@ -1698,6 +1918,11 @@ class _WorkspaceSourceAuthProxy:
     def confirm_credentials(self, source, save):
         return get_source_auth(source).confirm_credentials(source, save)
 
+    def password_login(self, source, username='', password='', *, save=True, use_saved=False):
+        return get_source_auth(source).password_login(
+            source, username, password, save=save, use_saved=use_saved
+        )
+
     def keepalive(self, source):
         return get_source_auth(source).keepalive(source)
 
@@ -1791,10 +2016,33 @@ async def interact(source: str, request: Request):
     return target.interact(source, command)
 
 
+@router.post('/{source}/password-login')
+async def password_login_route(source: str, request: Request):
+    _require_source_operator(request, source)
+    if source != 'lanorange_mdr':
+        raise HTTPException(404, '此来源不支持直接账号密码接口登录')
+    try:
+        data = await request.json()
+    except (ValueError, UnicodeError):
+        raise HTTPException(400, '登录参数格式无效') from None
+    if not isinstance(data, dict):
+        raise HTTPException(400, '登录参数格式无效')
+    username = str(data.get('username') or '').strip()
+    password = str(data.get('password') or '')
+    save = bool(data.get('save', True))
+    use_saved = bool(data.get('use_saved', False))
+    from platform_auth_control import operation, discard_meta
+    with operation(source):
+        discard_meta(source)
+        return get_source_auth(source).password_login(
+            source, username, password, save=save, use_saved=use_saved
+        )
+
+
 @router.post('/{source}/credentials')
 async def credentials(source: str, request: Request):
     _require_source_operator(request, source)
-    if source not in ('baize', 'benlai'):
+    if source not in CREDENTIAL_SOURCES:
         raise HTTPException(404, '此来源不支持保存登录凭据')
     try:
         data = await request.json()

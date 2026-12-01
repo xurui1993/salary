@@ -120,12 +120,12 @@ test('buildPlatformAuthCardViewModels & summarizePlatformAuthOverview support mu
   assert.equal(baizeCard.accounts.length, 2);
   assert.equal(baizeCard.accounts[0].displayTitle, '华南闪购主号');
   assert.equal(baizeCard.accounts[0].isActive, true);
-  assert.equal(baizeCard.accounts[0].badgeText, '当前使用');
+  assert.equal(baizeCard.accounts[0].badgeText, '同时在线');
   assert.ok(baizeCard.accounts[0].subtitle.includes('sy_enterprise_01'));
   assert.ok(baizeCard.accounts[0].subtitle.includes('闪购业务账户'));
   assert.equal(baizeCard.accounts[1].displayTitle, '华东小象专户');
   assert.equal(baizeCard.accounts[1].isActive, false);
-  assert.equal(baizeCard.accounts[1].badgeText, '已驻留');
+  assert.equal(baizeCard.accounts[1].badgeText, '同时在线');
 
   // Non-admin without shared_auth_manage cannot manage shared platforms (xiaoxiang / benlai)
   const xiaoxiangCard = cards.find(c => c.entry.key === 'xiaoxiang')!;
@@ -198,13 +198,14 @@ test('shellNav places workspace:platform-auth under 平台管理 for all users',
   const breadcrumb = getBreadcrumbModel(state);
   assert.equal(breadcrumb.moduleLabel, '平台管理');
   assert.equal(breadcrumb.viewLabel, '授权管理');
-  assert.equal(breadcrumb.siblings.length, 4);
+  assert.equal(breadcrumb.siblings.length, 5);
 
   const memberBreadcrumb = getBreadcrumbModel(state, undefined, false);
-  assert.equal(memberBreadcrumb.siblings.length, 2);
+  assert.equal(memberBreadcrumb.siblings.length, 3);
 
   const memberCommands = buildShellCommands(state, { isAdmin: false });
   assert.ok(memberCommands.some(c => c.id === 'nav-platform-auth' && c.group === '平台管理' && c.label === '授权管理'));
+  assert.ok(memberCommands.some(c => c.id === 'nav-scheduled-tasks' && c.group === '平台管理' && c.label === '定时任务'));
   assert.ok(!memberCommands.some(c => c.id === 'nav-accounts'));
   assert.ok(!memberCommands.some(c => c.id === 'nav-global-config'));
 });

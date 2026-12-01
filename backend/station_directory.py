@@ -59,6 +59,8 @@ def _load_disk_state(key: tuple[str, str], expected_version: str) -> dict | None
         state['account_scope'] = copy.deepcopy(item['account_scope'])
     if isinstance(item.get('separation_cities'), list):
         state['separation_cities'] = list(item['separation_cities'])
+    if isinstance(item.get('projects'), list):
+        state['projects'] = copy.deepcopy(item['projects'])
     return state
 
 
@@ -90,6 +92,8 @@ def _save_disk_state(key: tuple[str, str], state: dict) -> None:
             payload['account_scope'] = state['account_scope']
         if state.get('separation_cities'):
             payload['separation_cities'] = list(state['separation_cities'])
+        if isinstance(state.get('projects'), list):
+            payload['projects'] = state['projects']
         existing[_cache_id(key)] = payload
         CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
         atomic_json(CACHE_PATH, existing)
@@ -98,7 +102,7 @@ def _save_disk_state(key: tuple[str, str], state: dict) -> None:
 
 
 def _state_key(platform: str) -> tuple[str, str]:
-    if platform == 'xiaoxiang':
+    if platform in ('xiaoxiang', 'lanorange_mdr'):
         return ('shared', platform)
     from workspace_context import current_workspace
     return (current_workspace(), platform)
@@ -125,11 +129,18 @@ def _scan(platform, version):
             directory = read_directory(expected_version=version)
             cities = directory['city_entries']
             stations = [{**s, 'platform': platform} for s in directory['stations']]
+        elif platform == 'lanorange_mdr':
+            import lanorange_mdr_directory as mdr_dir
+            directory = mdr_dir.load(expected_version=version)
+            cities = [dict(c) for c in directory.get('cities', [])]
+            stations = [{**s, 'platform': platform} for s in directory.get('stations', [])]
+            mdr_projects = list(directory.get('projects', []))
         else:
             first = catalog(platform)
             cities, stations = first['cities'], first['stations']
         def initial(state):
-            if platform != 'lanorange' and first.get('account_scope'): state['account_scope'] = first['account_scope']
+            if platform not in ('lanorange', 'lanorange_mdr') and first.get('account_scope'): state['account_scope'] = first['account_scope']
+            if platform == 'lanorange_mdr': state['projects'] = mdr_projects
             existing = {c['id']: c for c in state['cities']}
             state.update(cities=[{**c, 'station_count': existing.get(c['id'], {}).get('station_count'), 'status': existing.get(c['id'], {}).get('status', 'pending')} for c in cities],
                          stations=state['stations'] if platform == 'fengshen' else stations)
@@ -165,6 +176,8 @@ def _scan(platform, version):
         _publish(platform, version, lambda state: state.update(status='ready', fetched_at=datetime.now(timezone.utc).isoformat()))
     except Exception as error:
         code = getattr(error, 'status_code', None)
+        from binding_source_auth import SourceAuthenticationRequired
+        auth_required = code in (401, 403) or isinstance(error, SourceAuthenticationRequired)
         def failed(state):
             detail = str(getattr(error, 'detail', ''))
             has_verified = bool(state.get('cities')) and any(c.get('status') == 'ready' for c in state['cities'])
@@ -174,7 +187,7 @@ def _scan(platform, version):
                 state['message'] = detail or '后台采集进行中，当前展示已缓存站点目录'
                 state['_retry_at'] = time.monotonic() + 10
                 return
-            state.update(status='unavailable', message='请先完成平台登录后刷新' if code in (401, 403) else '目录暂不可用，请在当前采集或认证结束后刷新')
+            state.update(status='unavailable', message='请先完成平台登录后刷新' if auth_required else '目录暂不可用，请在当前采集或认证结束后刷新')
             if code == 409 and detail:
                 state['message'] = detail
             if code == 409 and '恢复' not in detail and ('正在' in detail or '忙' in detail):
@@ -186,7 +199,7 @@ def _scan(platform, version):
 
 
 def snapshot(platform, refresh=False):
-    if platform not in ('fengshen', 'xiaoxiang', 'lanorange'):
+    if platform not in ('fengshen', 'xiaoxiang', 'lanorange', 'lanorange_mdr'):
         from fastapi import HTTPException
         raise HTTPException(400, '平台无效')
     version = _version(platform)

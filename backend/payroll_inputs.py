@@ -137,6 +137,73 @@ def stage(folder, state, kind, path, origin):
                             'sha256': digest(target), 'origin': origin}
 
 
+def _try_reuse_historical_backup(folder, state, kind, *, usable_dir=None, reason=''):
+    """当风神超期（>2个月）或实时抓取失败时，自动命中并复用本地月度历史备份文件。"""
+    if kind not in LABELS:
+        return False
+    plan = state.get('plan') or {}
+    city = plan.get('city') or ''
+    month = plan.get('month') or (str(plan.get('start') or '')[:7])
+    if not city or not month:
+        return False
+    try:
+        from scheduled_downloads import find_historical_backup
+        matches = find_historical_backup(
+            city, month, kind,
+            start_date=str(plan.get('start') or ''),
+            end_date=str(plan.get('end') or ''),
+        )
+    except Exception:
+        return False
+    if not matches:
+        return False
+    chosen = next((m for m in matches if not m.get('artifact_role')), None)
+    if chosen is None:
+        chosen = next((m for m in matches if m.get('artifact_role') == 'problem_summary'), matches[0])
+    backup_path = Path(chosen['file_path'])
+    if not backup_path.is_file():
+        return False
+    try:
+        validate_upload(backup_path, kind, readability_only=True)
+    except Exception:
+        return False
+    origin = {
+        'run_id': chosen.get('run_id', ''),
+        'file_id': chosen.get('file_id', ''),
+        'source': 'historical_backup',
+        'month': month,
+    }
+    if usable_dir is not None:
+        usable_dir = Path(usable_dir)
+        usable_dir.mkdir(parents=True, exist_ok=True)
+        if kind == 'rider_monthly':
+            from types import SimpleNamespace
+            target = usable_dir / ('UB骑手账单_cleaned_' + month + '.csv')
+            clean_rider_bill(backup_path, target, SimpleNamespace(**plan))
+        else:
+            target = usable_dir / (LABELS[kind] + backup_path.suffix.lower())
+            shutil.copy2(backup_path, target)
+        state['items'][kind] = {
+            'label': LABELS[kind],
+            'status': 'ready',
+            'file': str(target.relative_to(folder / 'input')),
+            'reused_backup': True,
+            'backup_month': month,
+            'origin': origin,
+        }
+    else:
+        stage(folder, state, kind, backup_path, origin)
+        state['items'][kind]['reused_backup'] = True
+        state['items'][kind]['backup_month'] = month
+    prefix = f'{reason}，' if reason else ''
+    message = f"【{LABELS[kind]}】{prefix}已自动复用 {month} 历史备份（{chosen.get('file_name') or backup_path.name}）"
+    history = state.setdefault('execution_logs', [])
+    if not any(entry.get('text') == message for entry in history):
+        history.append({'text': message, 'level': 'INFO'})
+    state['execution_logs'] = history[-300:]
+    return True
+
+
 def validate_upload(path, kind, readability_only=False):
     """Reject wrong/corrupt supplements before payroll can continue."""
     from openpyxl import load_workbook
@@ -436,6 +503,27 @@ def start_download(folder, state, manager):
         return start_xiaoxiang_download(folder, state, manager)
     from download_service import validate_request
     plan = state['plan']
+    # 风神仅保留近约 2 个月数据：账期超出 58 天时，优先从本地历史月度备份自动复用
+    try:
+        from datetime import date as _date, datetime as _dt, timedelta as _td, timezone as _tz
+        _today = _dt.now(_tz(_td(hours=8))).date()
+        _first = _date.fromisoformat(str(plan['start'])[:10])
+        _beyond_window = (_today - _first).days > 58
+    except Exception:
+        _beyond_window = False
+    if _beyond_window:
+        usable_dir = (folder / 'input' / 'usable') if state.get('input_policy') == 'readable_delivery_v1' else None
+        for kind in list(LABELS):
+            if state['items'].get(kind, {}).get('status') == 'pending':
+                _try_reuse_historical_backup(
+                    folder, state, kind, usable_dir=usable_dir, reason='账期超出风神可抓取范围'
+                )
+        if usable_dir is not None and any(v.get('reused_backup') for v in state['items'].values()):
+            template = folder / 'input' / plan['template']
+            if template.is_file():
+                usable_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(template, usable_dir / Path(plan['template']).name)
+                state['calculation_input'] = 'usable'
     config = validate_request({'cities': [plan['city']], 'start': plan['start'], 'end': plan['end'],
                                'datasets': ['delivery_fee'], 'refresh_history': True})
     # Optional order-window restrictions are evaluated per item by the executor;
@@ -574,6 +662,8 @@ def collect_finished(folder, state, manager):
             if kind not in state['items'] or state['items'][kind]['status'] in ('ready', 'omitted'):
                 continue
             if item['status'] != 'success':
+                if _try_reuse_historical_backup(folder, state, kind, reason='风神实时抓取未成功'):
+                    continue
                 state['items'][kind].update(status='failed', error=item.get('error') or '下载未完成',
                     recovery_allowed=item.get('recovery', {}).get('mode') in ('resume_existing', 'retry_unsubmitted'),
                     run_id=job_id, recovery_reason=item.get('recovery', {}).get('reason', ''))

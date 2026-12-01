@@ -2,13 +2,17 @@ import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Building2,
+  Eye,
+  EyeOff,
   KeyRound,
   Layers,
   Loader2,
+  Lock,
   QrCode,
   Radar,
   ShieldCheck,
   Sparkles,
+  User,
   Users,
   X,
 } from 'lucide-react';
@@ -20,7 +24,9 @@ export interface PlatformModalStatus {
   session_id?: string;
   cancelling?: boolean;
   credential_prompt?: boolean;
+  credential_saved?: boolean;
   credential_account?: string;
+  saved_username?: string;
   [key: string]: unknown;
 }
 
@@ -47,19 +53,19 @@ export function getPlatformAuthModalMeta(
         subtitle: '使用手机钉钉扫描下方安全二维码，确认授权后自动同步企业团队会话。',
         channelPill: '钉钉安全通道',
         footnote:
-          '扫码确认后蓝橙站点、审批及账单拉取任务将自动恢复；支持多账户独立会话保存与快速切换。',
+          '扫码确认后蓝橙站点、审批及账单拉取任务将自动恢复；与新蓝橙通道会话隔离、互不干扰。',
         defaultStatusText: '请使用手机钉钉扫描下方二维码，确认后自动连接蓝橙',
         iconKey: 'qr',
       };
     case 'lanorange_mdr':
       return {
         title: '新蓝橙登录验证',
-        tag: '钉钉扫码授权',
-        subtitle: '使用手机钉钉扫描下方安全二维码，确认授权后自动同步新蓝橙业务会话。',
-        channelPill: '钉钉安全通道',
+        tag: '账号密码 / 钉钉扫码',
+        subtitle: '默认使用新蓝橙用户名与密码直连登录，也支持切换至钉钉扫码认证。',
+        channelPill: '本机加密会话',
         footnote:
-          '扫码确认后新蓝橙排班与业务数据通道将自动就绪；与原蓝橙通道会话隔离、互不干扰。',
-        defaultStatusText: '请使用手机钉钉扫描下方二维码，确认后自动连接新蓝橙',
+          '勾选记住账号和密码后将使用本机 DPAPI 加密保存，后续自动回填且会话过期时可静默续期。',
+        defaultStatusText: '请输入新蓝橙用户名与密码直接登录，或切换至钉钉扫码',
         iconKey: 'layers',
       };
     case 'baize':
@@ -67,9 +73,9 @@ export function getPlatformAuthModalMeta(
         title: '商翼登录验证',
         tag: '企业账号认证',
         subtitle: '输入白泽商翼企业账号、登录密码与算式答案，认证完成后自动同步会话。',
-        channelPill: '本机加密会话',
+        channelPill: '独立会话隔离',
         footnote:
-          '登录成功后可选择保存本机加密凭据，后续切换账户或重启工作台时可自动恢复连接。',
+          '支持小象与闪购等多账号同时在线、独立会话隔离，任务执行时自动匹配对应业务线账号。',
         defaultStatusText: '商翼安全认证通道已就绪，请输入企业账号、密码与算式答案',
         iconKey: 'users',
       };
@@ -143,6 +149,13 @@ interface UnifiedPlatformAuthModalProps {
   onClose: () => void;
   onStartLogin: () => void;
   onCredentialAction: (decision: 'save' | 'skip') => void;
+  onPasswordLogin?: (payload: {
+    username: string;
+    password: string;
+    save: boolean;
+    useSaved: boolean;
+  }) => Promise<void>;
+  onCancelQrMode?: () => void;
   children?: React.ReactNode;
 }
 
@@ -156,12 +169,45 @@ export function UnifiedPlatformAuthModal({
   onClose,
   onStartLogin,
   onCredentialAction,
+  onPasswordLogin,
+  onCancelQrMode,
   children,
 }: UnifiedPlatformAuthModalProps) {
   const [animPhase, setAnimPhase] = useState<'entering' | 'entered'>('entering');
   const [waitSeconds, setWaitSeconds] = useState<number>(0);
 
+  const isMdrPasswordCapable = sourceKey === 'lanorange_mdr' && typeof onPasswordLogin === 'function';
+  const [mdrMode, setMdrMode] = useState<'password' | 'qr'>(() =>
+    sourceKey === 'lanorange_mdr' &&
+    ['starting', 'waiting_login'].includes(status.state || '') &&
+    Boolean(status.session_id)
+      ? 'qr'
+      : 'password',
+  );
+  const [mdrUsername, setMdrUsername] = useState<string>(() =>
+    String(status.saved_username || ''),
+  );
+  const [mdrPassword, setMdrPassword] = useState<string>('');
+  const [mdrSaveCred, setMdrSaveCred] = useState<boolean>(true);
+  const [mdrShowPwd, setMdrShowPwd] = useState<boolean>(false);
+  const [mdrSubmitting, setMdrSubmitting] = useState<boolean>(false);
+  const [mdrLocalError, setMdrLocalError] = useState<string>('');
+
+  useEffect(() => {
+    if (sourceKey === 'lanorange_mdr' && status.saved_username && !mdrUsername) {
+      setMdrUsername(String(status.saved_username));
+    }
+  }, [sourceKey, status.saved_username, mdrUsername]);
+
+  const isMdrPasswordView = isMdrPasswordCapable && mdrMode === 'password';
+  const hasSavedMdrCred = Boolean(status.credential_saved && status.saved_username);
+  const usingSavedMdrPassword =
+    hasSavedMdrCred &&
+    !mdrPassword &&
+    (!mdrUsername.trim() || mdrUsername.trim() === String(status.saved_username || ''));
+
   const isPreparingSession =
+    !isMdrPasswordView &&
     !status.session_id &&
     (status.state === 'starting' ||
       status.state === 'refreshing' ||
@@ -237,9 +283,38 @@ export function UnifiedPlatformAuthModal({
 
   const phaseClass = animPhase === 'entered' ? 'is-entered' : 'is-entering';
   const showStartTrigger =
+    !isMdrPasswordView &&
     !pending &&
     !status.busy &&
     !['starting', 'waiting_login', 'refreshing', 'ready'].includes(status.state || '');
+
+  async function handleMdrPasswordSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!onPasswordLogin || mdrSubmitting) return;
+    const uname = mdrUsername.trim();
+    if (!uname) {
+      setMdrLocalError('请输入新蓝橙用户名');
+      return;
+    }
+    if (!mdrPassword && !usingSavedMdrPassword) {
+      setMdrLocalError('请输入新蓝橙登录密码');
+      return;
+    }
+    setMdrLocalError('');
+    setMdrSubmitting(true);
+    try {
+      await onPasswordLogin({
+        username: uname,
+        password: mdrPassword,
+        save: mdrSaveCred,
+        useSaved: usingSavedMdrPassword,
+      });
+    } catch (err) {
+      setMdrLocalError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMdrSubmitting(false);
+    }
+  }
 
   const modalNode = (
     <div
@@ -353,7 +428,137 @@ export function UnifiedPlatformAuthModal({
             </div>
           )}
 
-          {children}
+          {isMdrPasswordCapable && (
+            <div className="flex items-center justify-between gap-2 pb-1">
+              <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-[12px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (mdrMode !== 'password') {
+                      setMdrMode('password');
+                      setMdrLocalError('');
+                      onCancelQrMode?.();
+                    }
+                  }}
+                  className={`px-3 py-1 rounded-md font-medium transition cursor-pointer ${
+                    mdrMode === 'password'
+                      ? 'bg-white text-[#18191C] shadow-xs'
+                      : 'text-[#61666D] hover:text-[#18191C]'
+                  }`}
+                >
+                  账号密码登录
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (mdrMode !== 'qr') {
+                      setMdrMode('qr');
+                      setMdrLocalError('');
+                      onStartLogin();
+                    }
+                  }}
+                  className={`px-3 py-1 rounded-md font-medium transition cursor-pointer inline-flex items-center gap-1 ${
+                    mdrMode === 'qr'
+                      ? 'bg-white text-[#18191C] shadow-xs'
+                      : 'text-[#61666D] hover:text-[#18191C]'
+                  }`}
+                >
+                  <QrCode size={13} />
+                  <span>钉钉扫码登录</span>
+                </button>
+              </div>
+              {hasSavedMdrCred && mdrMode === 'password' && (
+                <span className="text-[11.5px] text-emerald-700 font-medium">
+                  已加密记住账号 {status.credential_account || status.saved_username}
+                </span>
+              )}
+            </div>
+          )}
+
+          {isMdrPasswordView ? (
+            <form onSubmit={e => void handleMdrPasswordSubmit(e)} className="space-y-3">
+              <label className="block space-y-1">
+                <span className="text-[12px] font-medium text-[#4E5969]">用户名</span>
+                <div className="relative flex items-center">
+                  <User
+                    size={15}
+                    className="absolute left-3 text-[#9499A0] pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="text"
+                    autoComplete="username"
+                    value={mdrUsername}
+                    onChange={e => setMdrUsername(e.target.value)}
+                    placeholder="请输入新蓝橙用户名"
+                    disabled={mdrSubmitting || pending}
+                    className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-200 bg-white text-[13px] text-[#18191C] focus:border-[#00AEEC] focus:outline-none"
+                  />
+                </div>
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-[12px] font-medium text-[#4E5969]">密码</span>
+                <div className="relative flex items-center">
+                  <Lock
+                    size={15}
+                    className="absolute left-3 text-[#9499A0] pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type={mdrShowPwd ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    value={mdrPassword}
+                    onChange={e => setMdrPassword(e.target.value)}
+                    placeholder={
+                      usingSavedMdrPassword
+                        ? '已保存加密密码（留空则直接登录）'
+                        : '请输入新蓝橙登录密码'
+                    }
+                    disabled={mdrSubmitting || pending}
+                    className="w-full h-10 pl-9 pr-10 rounded-lg border border-slate-200 bg-white text-[13px] text-[#18191C] focus:border-[#00AEEC] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    aria-label={mdrShowPwd ? '隐藏密码' : '显示密码'}
+                    onClick={() => setMdrShowPwd(v => !v)}
+                    className="absolute right-2.5 p-1 text-[#9499A0] hover:text-[#18191C] cursor-pointer"
+                  >
+                    {mdrShowPwd ? <EyeOff size={15} /> : <Eye size={15} />}
+                  </button>
+                </div>
+              </label>
+
+              <label className="flex items-center gap-2 text-[12px] text-[#4E5969] select-none cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={mdrSaveCred}
+                  onChange={e => setMdrSaveCred(e.target.checked)}
+                  disabled={mdrSubmitting || pending}
+                  className="rounded border-slate-300 text-[#00AEEC] focus:ring-[#00AEEC]"
+                />
+                <span>本地加密记住账号和密码（自动回填，过期静默续期）</span>
+              </label>
+
+              <div className="wbx-fs-actions">
+                <button
+                  type="submit"
+                  className="wb-primary wbx-fs-submit-btn"
+                  disabled={mdrSubmitting || pending}
+                >
+                  {mdrSubmitting || pending ? (
+                    <Loader2 size={16} className="wbx-fs-spin" />
+                  ) : (
+                    <ShieldCheck size={16} />
+                  )}
+                  <span>{mdrSubmitting ? '正在登录新蓝橙…' : '立即登录'}</span>
+                </button>
+              </div>
+            </form>
+          ) : (
+            children
+          )}
 
           {showStartTrigger && (
             <div className="wbx-fs-actions">
@@ -373,9 +578,9 @@ export function UnifiedPlatformAuthModal({
             </div>
           )}
 
-          {errorMessage && (
+          {(mdrLocalError || errorMessage) && (
             <p role="alert" className="wb-error wbx-fs-alert">
-              {errorMessage}
+              {mdrLocalError || errorMessage}
             </p>
           )}
 

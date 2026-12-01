@@ -22,6 +22,13 @@ import binding_source_auth as sources
 _POOL_LOCKS_GUARD = threading.Lock()
 _POOL_LOCKS: dict[str, threading.RLock] = {}
 
+# 仅风神和商翼支持多账号同时登录；其他平台统一为纯单账号模式。
+MULTI_ACCOUNT_SOURCES = frozenset({'fengshen', 'baize'})
+
+
+def supports_multi_account(source: str) -> bool:
+    return source in MULTI_ACCOUNT_SOURCES
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -70,21 +77,22 @@ def _is_masked_or_phone(value: str) -> bool:
 def load_manifest(source: str, primary_files: list[Path]) -> dict[str, Any]:
     path = _manifest_path(source, primary_files)
     if not path.exists():
-        return {'active_slot_id': None, 'pending_new_slot': False, 'accounts': []}
+        return {'active_slot_id': None, 'previous_active_slot_id': None, 'pending_new_slot': False, 'accounts': []}
     try:
         raw = json.loads(path.read_text(encoding='utf-8'))
         if not isinstance(raw, dict):
-            return {'active_slot_id': None, 'pending_new_slot': False, 'accounts': []}
+            return {'active_slot_id': None, 'previous_active_slot_id': None, 'pending_new_slot': False, 'accounts': []}
         accounts = raw.get('accounts')
         return {
             'active_slot_id': raw.get('active_slot_id') if isinstance(raw.get('active_slot_id'), str) else None,
+            'previous_active_slot_id': raw.get('previous_active_slot_id') if isinstance(raw.get('previous_active_slot_id'), str) else None,
             'pending_new_slot': bool(raw.get('pending_new_slot')),
             'accounts': [row for row in accounts if isinstance(row, dict) and isinstance(row.get('slot_id'), str)]
             if isinstance(accounts, list)
             else [],
         }
     except Exception:
-        return {'active_slot_id': None, 'pending_new_slot': False, 'accounts': []}
+        return {'active_slot_id': None, 'previous_active_slot_id': None, 'pending_new_slot': False, 'accounts': []}
 
 
 def save_manifest(source: str, primary_files: list[Path], manifest: dict[str, Any]) -> None:
@@ -595,8 +603,112 @@ def prepare_add_account(
             path.unlink(missing_ok=True)
 
         manifest['pending_new_slot'] = True
+        manifest['previous_active_slot_id'] = active_slot_id
         manifest['active_slot_id'] = None
         save_manifest(source, primary_files, manifest)
+
+
+def slot_dir(source: str, primary_files: list[Path], slot_id: str) -> Path:
+    return pool_dir(source, primary_files) / slot_id
+
+
+def update_slot_probe_result(
+    source: str,
+    primary_files: list[Path],
+    slot_id: str,
+    *,
+    state: str,
+    account_label: str = '',
+    organization: str = '',
+    verified_at: str = '',
+    checked_at: str = '',
+    warning: str = '',
+    preserve_ready_on_transient: bool = True,
+) -> dict[str, Any] | None:
+    """Update a single slot's isolated probe state without touching primary files.
+
+    Hardening: transient network errors ('unknown') never downgrade an already-ready
+    slot into 'saved' / '待验证' or 'login_required'.
+    """
+    with _pool_lock(source, primary_files):
+        manifest = load_manifest(source, primary_files)
+        slot = next((item for item in manifest['accounts'] if item.get('slot_id') == slot_id), None)
+        if slot is None:
+            return None
+        prev_state = str(slot.get('state') or '')
+        if state == 'unknown' and preserve_ready_on_transient and prev_state in ('ready', 'partial'):
+            effective_state = prev_state
+        else:
+            effective_state = state
+        slot['state'] = effective_state
+        clean_label = _norm_text(account_label)
+        if clean_label and not (_is_masked_or_phone(clean_label) and _norm_text(slot.get('account_label')) and not _is_masked_or_phone(slot.get('account_label'))):
+            slot['account_label'] = clean_label
+        clean_org = _norm_text(organization)
+        if clean_org:
+            slot['organization'] = clean_org
+        now = checked_at or _now_iso()
+        slot['checked_at'] = now
+        if effective_state in ('ready', 'partial') and verified_at:
+            slot['verified_at'] = verified_at
+        if warning:
+            slot['last_probe_warning'] = str(warning)[:160]
+        elif effective_state in ('ready', 'partial'):
+            slot.pop('last_probe_warning', None)
+        slot['updated_at'] = _now_iso()
+        save_manifest(source, primary_files, manifest)
+        return dict(slot)
+
+
+def restore_pending_add_if_cancelled(
+    source: str,
+    primary_files: list[Path],
+) -> dict[str, Any] | None:
+    """If adding a new account was cancelled before login finished, restore the
+    previous online slot back to primary files so existing sessions stay active.
+    """
+    with _pool_lock(source, primary_files):
+        manifest = load_manifest(source, primary_files)
+        if not manifest.get('pending_new_slot'):
+            return None
+        if any(p.exists() for p in primary_files):
+            return None
+        candidates = []
+        prev_id = manifest.get('previous_active_slot_id')
+        if prev_id:
+            prev_slot = next((item for item in manifest['accounts'] if item.get('slot_id') == prev_id), None)
+            if prev_slot is not None:
+                candidates.append(prev_slot)
+        for item in manifest['accounts']:
+            if item not in candidates and item.get('state') in ('ready', 'partial'):
+                candidates.append(item)
+        for item in manifest['accounts']:
+            if item not in candidates:
+                candidates.append(item)
+        for slot in candidates:
+            sid = slot['slot_id']
+            if not _slot_has_primary_files(source, primary_files, sid):
+                continue
+            sdir = pool_dir(source, primary_files) / sid
+            for dst in _managed_files(source, primary_files):
+                src = sdir / dst.name
+                if src.exists():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    tmp = dst.with_suffix(dst.suffix + '.restore.part')
+                    tmp.write_bytes(src.read_bytes())
+                    tmp.replace(dst)
+                else:
+                    dst.unlink(missing_ok=True)
+            manifest['active_slot_id'] = sid
+            manifest['previous_active_slot_id'] = None
+            manifest['pending_new_slot'] = False
+            slot['updated_at'] = _now_iso()
+            save_manifest(source, primary_files, manifest)
+            return dict(slot)
+        manifest['pending_new_slot'] = False
+        manifest['previous_active_slot_id'] = None
+        save_manifest(source, primary_files, manifest)
+        return None
 
 
 def activate_slot(

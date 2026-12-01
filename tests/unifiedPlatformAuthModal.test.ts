@@ -23,7 +23,7 @@ test('platform modal metadata provides cohesive titles, tags, and channel pills 
   assert.equal(lanorange.title, '蓝橙登录验证');
   assert.equal(lanorange.tag, '钉钉扫码授权');
   assert.equal(lanorangeMdr.title, '新蓝橙登录验证');
-  assert.equal(lanorangeMdr.tag, '钉钉扫码授权');
+  assert.equal(lanorangeMdr.tag, '账号密码 / 钉钉扫码');
   assert.equal(baize.title, '商翼登录验证');
   assert.equal(baize.tag, '企业账号认证');
   assert.equal(benlai.title, '本来人力登录验证');
@@ -96,7 +96,7 @@ test('lanorange and lanorange_mdr render unified centered modal with DingTalk QR
       ),
     );
     assert.match(html, /wbx-unified-auth-modal/);
-    assert.match(html, /钉钉扫码授权/);
+    assert.match(html, source === 'lanorange_mdr' ? /账号密码 \/ 钉钉扫码/ : /钉钉扫码授权/);
     assert.match(html, /正在准备钉钉二维码/);
     assert.match(html, /打开手机端扫一扫/);
     assert.match(html, /重新读取二维码/);

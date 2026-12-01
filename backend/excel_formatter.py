@@ -1,0 +1,225 @@
+"""全平台统一 Excel 排版：微软雅黑 10 号、居中对齐、自适应列宽、冻结首行、表头底色 RGB(248,203,173)。"""
+from __future__ import annotations
+
+import csv
+import os
+from pathlib import Path
+import tempfile
+import unicodedata
+
+from openpyxl import Workbook, load_workbook
+from openpyxl.cell import WriteOnlyCell
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+
+FONT_NAME = '微软雅黑'
+FONT_SIZE = 10
+HEADER_FILL_HEX = 'F8CBAD'  # RGB(248, 203, 173)
+HEADER_FILL_ARGB = 'FFF8CBAD'
+MIN_COL_WIDTH = 10.0
+MAX_COL_WIDTH = 48.0
+WIDTH_SAMPLE_ROWS = 500
+STREAM_THRESHOLD_BYTES = 5 * 1024 * 1024  # 5 MB 以上走流式写盘，保证大表速度
+
+DEFAULT_FONT = Font(name=FONT_NAME, size=FONT_SIZE, bold=False, color='FF000000')
+HEADER_FONT = Font(name=FONT_NAME, size=FONT_SIZE, bold=False, color='FF000000')
+CENTER_ALIGNMENT = Alignment(horizontal='center', vertical='center')
+HEADER_FILL = PatternFill(fill_type='solid', start_color=HEADER_FILL_ARGB, end_color=HEADER_FILL_ARGB)
+
+
+def display_width(value) -> float:
+    """估算单元格显示宽度（中文/全角按 2 格，ASCII 按 1 格）。"""
+    if value is None:
+        return 0.0
+    text = str(value)
+    if not text:
+        return 0.0
+    best = 0.0
+    for line in text.splitlines():
+        width = 0.0
+        for ch in line:
+            width += 2.0 if unicodedata.east_asian_width(ch) in ('F', 'W') else 1.0
+        if width > best:
+            best = width
+    return best
+
+
+def clamp_width(raw: float) -> float:
+    return round(max(MIN_COL_WIDTH, min(MAX_COL_WIDTH, raw + 4.0)), 1)
+
+
+def _apply_column_widths(ws, widths: dict[int, float]) -> None:
+    for col_idx, raw in widths.items():
+        ws.column_dimensions[get_column_letter(col_idx)].width = clamp_width(raw)
+
+
+def _format_standard_xlsx(path: Path) -> None:
+    wb = load_workbook(path)
+    try:
+        for ws in wb.worksheets:
+            if ws.sheet_state != 'visible':
+                continue
+            max_row = ws.max_row or 0
+            max_col = ws.max_column or 0
+            if max_row < 1 or max_col < 1:
+                continue
+            widths: dict[int, float] = {}
+            for row_idx, row in enumerate(ws.iter_rows(min_row=1, max_row=max_row, min_col=1, max_col=max_col), start=1):
+                is_header = row_idx == 1
+                sample_width = row_idx <= WIDTH_SAMPLE_ROWS
+                for col_idx, cell in enumerate(row, start=1):
+                    cell.font = HEADER_FONT if is_header else DEFAULT_FONT
+                    cell.alignment = CENTER_ALIGNMENT
+                    if is_header:
+                        cell.fill = HEADER_FILL
+                    if sample_width and cell.value is not None:
+                        w = display_width(cell.value)
+                        if w > widths.get(col_idx, 0.0):
+                            widths[col_idx] = w
+            _apply_column_widths(ws, widths)
+            ws.freeze_panes = 'A2'
+        handle, tmp_name = tempfile.mkstemp(prefix='.fmt_', suffix='.xlsx', dir=path.parent)
+        os.close(handle)
+        tmp_path = Path(tmp_name)
+        try:
+            wb.save(tmp_path)
+            os.replace(tmp_path, path)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
+    finally:
+        wb.close()
+
+
+def _format_streaming_xlsx(path: Path) -> None:
+    src = load_workbook(path, read_only=True, data_only=False)
+    dst = Workbook(write_only=True)
+    try:
+        for sheet in src.worksheets:
+            if sheet.sheet_state != 'visible':
+                continue
+            rows_iter = sheet.iter_rows(values_only=False)
+            first_batch = []
+            widths: dict[int, float] = {}
+            for row in rows_iter:
+                if len(first_batch) < WIDTH_SAMPLE_ROWS:
+                    vals = [(c.value, c.number_format, c.data_type) for c in row]
+                    for col_idx, (val, _, _) in enumerate(vals, start=1):
+                        if val is not None:
+                            w = display_width(val)
+                            if w > widths.get(col_idx, 0.0):
+                                widths[col_idx] = w
+                    first_batch.append(vals)
+                else:
+                    break
+            ws = dst.create_sheet(title=sheet.title)
+            ws.freeze_panes = 'A2'
+            _apply_column_widths(ws, widths)
+
+            def _emit(row_items, is_header: bool) -> None:
+                out = []
+                for val, num_fmt, dtype in row_items:
+                    cell = WriteOnlyCell(ws, value=val)
+                    cell.font = HEADER_FONT if is_header else DEFAULT_FONT
+                    cell.alignment = CENTER_ALIGNMENT
+                    if is_header:
+                        cell.fill = HEADER_FILL
+                    if num_fmt and num_fmt != 'General':
+                        cell.number_format = num_fmt
+                    if dtype in ('s', 'n', 'b', 'd'):
+                        cell.data_type = dtype
+                    out.append(cell)
+                ws.append(out)
+
+            for idx, vals in enumerate(first_batch):
+                _emit(vals, is_header=(idx == 0))
+            for row in rows_iter:
+                _emit([(c.value, c.number_format, c.data_type) for c in row], is_header=False)
+        if not dst.worksheets:
+            return
+        handle, tmp_name = tempfile.mkstemp(prefix='.fmt_', suffix='.xlsx', dir=path.parent)
+        os.close(handle)
+        tmp_path = Path(tmp_name)
+        try:
+            dst.save(tmp_path)
+            os.replace(tmp_path, path)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
+    finally:
+        src.close()
+        dst.close()
+
+
+def _convert_csv_to_xlsx(src_path: Path, dst_path: Path) -> Path:
+    dst = Workbook(write_only=True)
+    try:
+        ws = dst.create_sheet(title='数据')
+        ws.freeze_panes = 'A2'
+        text_encoding = 'utf-8-sig'
+        raw = src_path.read_bytes()
+        for enc in ('utf-8-sig', 'utf-8', 'gb18030'):
+            try:
+                raw.decode(enc)
+                text_encoding = enc
+                break
+            except UnicodeDecodeError:
+                continue
+        with src_path.open('r', encoding=text_encoding, newline='', errors='replace') as stream:
+            reader = csv.reader(stream)
+            sample_rows = []
+            widths: dict[int, float] = {}
+            for row in reader:
+                if len(sample_rows) < WIDTH_SAMPLE_ROWS:
+                    for col_idx, val in enumerate(row, start=1):
+                        w = display_width(val)
+                        if w > widths.get(col_idx, 0.0):
+                            widths[col_idx] = w
+                    sample_rows.append(row)
+                else:
+                    break
+            _apply_column_widths(ws, widths)
+            for idx, row in enumerate(sample_rows):
+                cells = []
+                for val in row:
+                    cell = WriteOnlyCell(ws, value=val)
+                    cell.font = HEADER_FONT if idx == 0 else DEFAULT_FONT
+                    cell.alignment = CENTER_ALIGNMENT
+                    if idx == 0:
+                        cell.fill = HEADER_FILL
+                    cells.append(cell)
+                ws.append(cells)
+            for row in reader:
+                cells = []
+                for val in row:
+                    cell = WriteOnlyCell(ws, value=val)
+                    cell.font = DEFAULT_FONT
+                    cell.alignment = CENTER_ALIGNMENT
+                    cells.append(cell)
+                ws.append(cells)
+        dst.save(dst_path)
+        return dst_path
+    finally:
+        dst.close()
+
+
+def format_workbook(path: Path | str, *, log=None) -> Path:
+    """对 .xlsx 文件套用全平台统一排版。失败时静默保留原文件不阻断发布。"""
+    target = Path(path)
+    if not target.is_file():
+        return target
+    suffix = target.suffix.lower()
+    if suffix != '.xlsx':
+        return target
+    try:
+        size = target.stat().st_size
+        if size == 0:
+            return target
+        if size >= STREAM_THRESHOLD_BYTES:
+            _format_streaming_xlsx(target)
+        else:
+            _format_standard_xlsx(target)
+    except Exception as exc:
+        if log:
+            log(f'[排版] {target.name} 统一排版跳过（保留原文件）：{exc}')
+    return target

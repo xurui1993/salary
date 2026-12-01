@@ -77,6 +77,7 @@ import { AuthLoadingSplash, AuthPortal } from './components/AuthPortal';
 import { AccountManagementPage, NoModuleAccessNotice } from './components/AccountManagementPage';
 import { GlobalConfigPage } from './components/GlobalConfigPage';
 import { PlatformAuthCenterPage } from './components/PlatformAuthCenterPage';
+import { ScheduledTasksPage } from './components/ScheduledTasksPage';
 import {
   DEFAULT_DISPLAY_CONFIG,
   applyDisplayAdaptationToDocument,
@@ -427,6 +428,7 @@ function AuthenticatedWorkbench({
     | 'pickup'
     | 'accounts'
     | 'platform-auth'
+    | 'scheduled-tasks'
     | 'global-config'
   >('create');
   const [downloadPlatform,setDownloadPlatform]=useState<DownloadPlatform>(()=>{
@@ -559,6 +561,7 @@ function AuthenticatedWorkbench({
       | 'pickup'
       | 'accounts'
       | 'platform-auth'
+      | 'scheduled-tasks'
       | 'global-config',
   ) => {
     if ((view === 'accounts' || view === 'global-config') && !isAdmin) {
@@ -664,6 +667,7 @@ function AuthenticatedWorkbench({
     approval: false,
     priceExport: false,
     pickup: false,
+    scheduledTasks: false,
     accounts: false,
     globalConfig: false,
   });
@@ -677,6 +681,8 @@ function AuthenticatedWorkbench({
     mountedPanelsRef.current.priceExport = true;
   } else if (workspaceView === 'pickup') {
     mountedPanelsRef.current.pickup = true;
+  } else if (workspaceView === 'scheduled-tasks') {
+    mountedPanelsRef.current.scheduledTasks = true;
   } else if (workspaceView === 'accounts' && isAdmin) {
     mountedPanelsRef.current.accounts = true;
   } else if (workspaceView === 'global-config' && isAdmin) {
@@ -2088,6 +2094,7 @@ function AuthenticatedWorkbench({
                 workspaceView === 'pickup' ||
                 workspaceView === 'accounts' ||
                 workspaceView === 'platform-auth' ||
+                workspaceView === 'scheduled-tasks' ||
                 workspaceView === 'global-config' ||
                 (workspaceView === 'create' &&
                   ((taskKind === 'download' && !canCollection) ||
@@ -2192,6 +2199,24 @@ function AuthenticatedWorkbench({
                 />
               </KeepAliveStage>
             </section>
+            {mountedPanels.scheduledTasks && (
+              <section
+                className="wbx-route-stage"
+                hidden={workspaceView !== 'scheduled-tasks'}
+                aria-hidden={workspaceView !== 'scheduled-tasks' || undefined}
+                aria-label="定时任务与月度历史备份"
+              >
+                <KeepAliveStage active={workspaceView === 'scheduled-tasks'}>
+                  <ScheduledTasksPage
+                    apiFetch={fetchWithAuth}
+                    active={workspaceView === 'scheduled-tasks'}
+                    isAdmin={currentUser.role === 'admin'}
+                    onNavigateHistory={() => navigateWorkspace('history')}
+                    onToast={(msg, type) => showToast(msg, type || 'info')}
+                  />
+                </KeepAliveStage>
+              </section>
+            )}
             {mountedPanels.accounts && isAdmin && (
               <section
                 className="wbx-route-stage"

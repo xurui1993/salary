@@ -85,15 +85,37 @@ def group_records(runs):
         if status == 'success' and warnings:
             status = 'partial'
         target = active[-1]['id'] if active else failed[-1]['run_id'] if failed else summary_failures[-1]['id'] if summary_failures else root_id
+        last_member = members[-1]
+        last_activity = (
+            (active[-1].get('last_activity_at') or active[-1].get('phase_since'))
+            if active
+            else (last_member.get('finished_at') or last_member.get('last_activity_at')
+                  or last_member.get('phase_since') or last_member['created_at'])
+        )
+        updated_at = last_activity or last_member['created_at']
+        elapsed_seconds = None
+        if not active:
+            if isinstance(last_member.get('elapsed_seconds'), (int, float)) and len(members) == 1:
+                elapsed_seconds = max(0, int(round(last_member['elapsed_seconds'])))
+            else:
+                try:
+                    import datetime as _dt
+                    start_dt = _dt.datetime.fromisoformat(root['created_at'])
+                    end_dt = _dt.datetime.fromisoformat(updated_at)
+                    if end_dt >= start_dt:
+                        elapsed_seconds = max(0, int(round((end_dt - start_dt).total_seconds())))
+                except Exception:
+                    elapsed_seconds = None
         records.append({
             'kind': category(root), 'generation_target': root.get('generation_target'),
             'parent_batch_id': root.get('parent_batch_id'), 'parent_workspace': root.get('parent_workspace'),
             'id': root_id, 'cities': root['cities'], 'datasets': root['datasets'],
             'start': root['start'], 'end': root['end'], 'created_at': root['created_at'],
-            'updated_at': members[-1]['created_at'], 'status': status,
+            'updated_at': updated_at, 'status': status,
+            **({'elapsed_seconds': elapsed_seconds} if elapsed_seconds is not None else {}),
             'phase': active[-1].get('phase') if active else None,
             'progress': active[-1].get('progress') if active else None,
-            'last_activity_at': (active[-1].get('last_activity_at') or active[-1].get('phase_since')) if active else members[-1].get('last_activity_at') or members[-1]['created_at'],
+            'last_activity_at': last_activity,
             'files': files, 'available_files': sum(file.get('available', True) for file in files),
             'total_items': len(items), 'completed_items': succeeded, 'failed_items': len(failed),
             'incomplete_items': [{key: item.get(key, '') for key in ('city', 'dataset', 'start', 'end', 'status')} for item in failed],

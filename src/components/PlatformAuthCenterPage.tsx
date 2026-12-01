@@ -31,6 +31,7 @@ import {
   filterPlatformAuthCards,
   shouldCancelAuthOnModalClose,
   summarizePlatformAuthOverview,
+  supportsMultiAccount,
   type BaizeAccountMeta,
   type PlatformAccountSlotViewModel,
   type PlatformAuthCardViewModel,
@@ -528,7 +529,7 @@ export function PlatformAuthCenterPage({
     }
   }, [statuses, activeSessionKey]);
 
-  async function handleStartLogin(source: string, forceRelogin = false) {
+  async function handleStartLogin(source: string, forceRelogin = false, startQr = false) {
     if (!acquireLock(source, 'login')) return;
     setFocusedPlatformKey(source);
     try {
@@ -554,6 +555,10 @@ export function PlatformAuthCenterPage({
       }
       // 立即弹出统一认证窗并展示加载反馈，避免点击后先等待状态预检造成卡顿感
       setActiveSessionKey(source);
+      // 新蓝橙默认使用账号密码直连登录，不主动拉起钉钉扫码浏览器；仅在用户主动切换扫码时启动
+      if (source === 'lanorange_mdr' && !startQr) {
+        return;
+      }
       if (
         !cached.cancelling &&
         (['starting', 'waiting_login', 'refreshing'].includes(cached.state || '') || cached.busy)
@@ -582,6 +587,60 @@ export function PlatformAuthCenterPage({
       recordError(source, err);
     } finally {
       releaseLock(source, 'login');
+    }
+  }
+
+  async function handlePasswordLogin(
+    source: string,
+    payload: { username: string; password: string; save: boolean; useSaved: boolean },
+  ) {
+    if (!acquireLock(source, 'login')) return;
+    try {
+      const result = await fetchPlatformAuthJson(
+        apiFetch,
+        `/api/fengshen-downloads/source-auth/${source}/password-login`,
+        {
+          username: payload.username,
+          password: payload.password,
+          save: payload.save,
+          use_saved: payload.useSaved,
+        },
+        25000,
+      );
+      updateStatus(source, result);
+      const refreshed = await fetchPlatformAuthJson(
+        apiFetch,
+        `/api/fengshen-downloads/platform-auth/${source}`,
+        undefined,
+        15000,
+      ).catch(() => null);
+      if (refreshed) updateStatus(source, refreshed);
+      onToastRef.current?.('新蓝橙账号密码登录成功', 'success');
+      setActiveSessionKey(null);
+      onRefreshAll();
+    } finally {
+      releaseLock(source, 'login');
+    }
+  }
+
+  async function handleCheckAccountSlot(
+    source: ConnectionChipKey,
+    slot: PlatformAccountSlotViewModel,
+  ) {
+    if (!acquireLock(source, 'verify')) return;
+    try {
+      const next = await fetchPlatformAuthJson(
+        apiFetch,
+        `/api/fengshen-downloads/platform-auth/${source}/accounts/${encodeURIComponent(slot.slotId)}/check`,
+        {},
+        20000,
+      );
+      updateStatus(source, next);
+      onToastRef.current?.(`已完成账户「${slot.displayTitle}」状态检测`, 'success');
+    } catch (err) {
+      recordError(source, err);
+    } finally {
+      releaseLock(source, 'verify');
     }
   }
 
@@ -1315,16 +1374,16 @@ export function PlatformAuthCenterPage({
                                     </span>
                                   )
                                 ) : (
-                                  card.canManage && (
+                                  card.canManage && supportsMultiAccount(entry.key) && (
                                     <button
                                       type="button"
                                       disabled={Boolean(pendingAction && pendingAction !== 'verify')}
                                       onClick={() => void handleAddNewAccount(card)}
-                                      title="保留当前账户，继续登录另一个新账户"
+                                      title="保持现有账户在线，再同时登录另一个账户"
                                       className="h-8 px-2.5 rounded-lg border border-slate-200/90 bg-white hover:border-[#00AEEC]/70 hover:text-[#0086C4] hover:bg-sky-50/45 text-[#4E5969] text-[12px] font-medium inline-flex items-center justify-center gap-1 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
                                     >
                                       <Plus className="w-3.5 h-3.5" />
-                                      <span>添加账户</span>
+                                      <span>同时登录新账户</span>
                                     </button>
                                   )
                                 )}
@@ -1391,33 +1450,25 @@ export function PlatformAuthCenterPage({
                                           <div className="flex items-center gap-2 min-w-0 flex-1">
                                             <span
                                               className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                                slot.isActive
-                                                  ? slot.tone === 'ready'
-                                                    ? 'bg-emerald-500 ring-3 ring-emerald-500/20'
-                                                    : 'bg-amber-500 ring-3 ring-amber-500/20'
-                                                  : 'bg-slate-300'
+                                                slot.tone === 'ready'
+                                                  ? 'bg-emerald-500 ring-3 ring-emerald-500/20'
+                                                  : 'bg-amber-500 ring-3 ring-amber-500/20'
                                               }`}
                                               aria-hidden="true"
                                             />
 
                                             <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0 flex-1">
                                               <span
-                                                className={`text-[12.5px] truncate ${
-                                                  slot.isActive
-                                                    ? 'font-semibold text-[#18191C]'
-                                                    : 'font-medium text-[#3F4652]'
-                                                }`}
+                                                className="text-[12.5px] font-semibold text-[#18191C] truncate"
                                                 title={slot.displayTitle}
                                               >
                                                 {slot.displayTitle}
                                               </span>
                                               <span
-                                                className={`text-[11px] shrink-0 ${
-                                                  slot.isActive
-                                                    ? slot.tone === 'ready'
-                                                      ? 'text-emerald-700 font-medium'
-                                                      : 'text-amber-700 font-medium'
-                                                    : 'text-[#9499A0]'
+                                                className={`text-[11px] shrink-0 font-medium ${
+                                                  slot.tone === 'ready'
+                                                    ? 'text-emerald-700'
+                                                    : 'text-amber-700'
                                                 }`}
                                               >
                                                 {slot.badgeText}
@@ -1435,34 +1486,36 @@ export function PlatformAuthCenterPage({
 
                                           {card.canManage && (
                                             <div className="flex items-center gap-1 shrink-0">
-                                              {!slot.isActive ? (
+                                              {supportsMultiAccount(entry.key) &&
+                                                slot.slotId !== 'active_default' && (
+                                                  <button
+                                                    type="button"
+                                                    disabled={Boolean(pendingAction)}
+                                                    onClick={() =>
+                                                      void handleCheckAccountSlot(entry.key, slot)
+                                                    }
+                                                    title="单独检测此账户在线状态"
+                                                    className="h-6.5 px-2 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[#4E5969] text-[11.5px] font-medium inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                                  >
+                                                    <RefreshCw className="w-3 h-3" />
+                                                    <span>检测</span>
+                                                  </button>
+                                                )}
+
+                                              {slot.tone !== 'ready' && (
                                                 <button
                                                   type="button"
                                                   disabled={Boolean(pendingAction && pendingAction !== 'verify')}
-                                                  onClick={() =>
-                                                    void handleActivateAccountSlot(entry.key, slot)
-                                                  }
-                                                  title="切换此账户为当前生效账户"
-                                                  className="h-6.5 px-2.5 rounded-md border border-sky-200 bg-white hover:bg-sky-50 text-[#0086C4] text-[11.5px] font-semibold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                                  onClick={() => void handleStartLogin(entry.key, true)}
+                                                  className="h-6.5 px-2.5 rounded-md bg-[#00AEEC] hover:bg-[#009CD6] text-white text-[11.5px] font-semibold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
                                                 >
-                                                  <ArrowRightLeft className="w-3 h-3" />
-                                                  <span>切换使用</span>
+                                                  <LogIn className="w-3 h-3" />
+                                                  <span>重新登录</span>
                                                 </button>
-                                              ) : (
-                                                !card.isReady && (
-                                                  <button
-                                                    type="button"
-                                                    disabled={Boolean(pendingAction && pendingAction !== 'verify')}
-                                                    onClick={() => void handleStartLogin(entry.key, true)}
-                                                    className="h-6.5 px-2.5 rounded-md bg-[#00AEEC] hover:bg-[#009CD6] text-white text-[11.5px] font-semibold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                                                  >
-                                                    <LogIn className="w-3 h-3" />
-                                                    <span>重新验证</span>
-                                                  </button>
-                                                )
                                               )}
 
-                                              {slot.slotId !== 'active_default' && (
+                                              {supportsMultiAccount(entry.key) &&
+                                                slot.slotId !== 'active_default' && (
                                                 <button
                                                   type="button"
                                                   disabled={Boolean(pendingAction && pendingAction !== 'verify')}
@@ -1642,8 +1695,27 @@ export function PlatformAuthCenterPage({
           errorMessage={errors[activeDef.key] || ''}
           startActionLabel="立即验证并登录"
           onClose={() => handleCloseAuthModal(activeDef.key)}
-          onStartLogin={() => void handleStartLogin(activeDef.key)}
+          onStartLogin={() => void handleStartLogin(activeDef.key, true, true)}
           onCredentialAction={decision => void handleCredential(decision)}
+          onPasswordLogin={
+            activeDef.key === 'lanorange_mdr'
+              ? payload => handlePasswordLogin(activeDef.key, payload)
+              : undefined
+          }
+          onCancelQrMode={
+            activeDef.key === 'lanorange_mdr'
+              ? () => {
+                  void fetchPlatformAuthJson(
+                    apiFetch,
+                    `/api/fengshen-downloads/platform-auth/${activeDef.key}/cancel`,
+                    {},
+                    10000,
+                  )
+                    .then(next => updateStatus(activeDef.key, next))
+                    .catch(() => {});
+                }
+              : undefined
+          }
         >
           {activeStatus.state === 'waiting_login' &&
             activeStatus.session_id &&

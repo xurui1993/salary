@@ -59,7 +59,7 @@ def match_city(rows, city):
     for row in rows or ():
         if not isinstance(row, dict):
             continue
-        name = row.get('cityName') or row.get('name') or row.get('city')
+        name = row.get('cityName') or row.get('areaName') or row.get('name') or row.get('city')
         if name is not None and normalize_city(name) == wanted:
             return row
     return None

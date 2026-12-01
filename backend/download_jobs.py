@@ -1999,14 +1999,34 @@ class DownloadManager:
                 run["status"] = "partial"
             else:
                 run["status"] = "success"
+            finished_at = _now()
+            run["finished_at"] = finished_at
+            run["last_activity_at"] = finished_at
+            try:
+                created_dt = dt.datetime.fromisoformat(run["created_at"])
+                finished_dt = dt.datetime.fromisoformat(finished_at)
+                run["elapsed_seconds"] = max(0, int(round((finished_dt - created_dt).total_seconds())))
+            except Exception:
+                run["elapsed_seconds"] = max(0, int(round(time.perf_counter() - execution_started + queued_seconds)))
             run.update(phase="completed" if run["status"] == "success" else "cancelled" if cancelled.is_set() else "failed",
-                       phase_since=_now())
+                       phase_since=finished_at)
             _add_log(run, {"cancelled": "下载任务已取消，已完成的文件已保留", "success": "下载任务已完成",
                            "partial": "下载任务部分完成，请查看各项结果", "error": "下载任务失败，请查看错误提示"}[run["status"]])
             if run["status"] == "partial" and run.get("warning"):
                 _add_log(run, "数据警告：" + run["warning"])
             if run["status"] in ("error", "partial") and run["error"]:
                 _add_log(run, "失败诊断：" + run["error"])
+            if run["status"] in ("success", "partial") and run.get("files"):
+                try:
+                    from scheduled_downloads import record_historical_backups
+                    record_historical_backups(
+                        run_id,
+                        run_dir,
+                        run["files"],
+                        source="scheduled" if config.get("scheduled_backup") else "download",
+                    )
+                except Exception:
+                    pass
         self._mutate(owner, run_id, finish)
         self._summary_best_effort(owner, run_id)
         with self._lock:

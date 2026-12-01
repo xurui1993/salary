@@ -17,6 +17,8 @@ TTL = 300
 _lock = threading.RLock()
 _cache = {}
 _CACHE_LIMIT = 3
+ALLOWED_PROJECTS = ('淘宝闪购', '闪购城代', '小象超市', '闪购高校')
+ALLOWED_PROJECT_SET = frozenset(ALLOWED_PROJECTS)
 
 
 def _rows(value):
@@ -87,11 +89,20 @@ def _fetch(version, log=None, cancelled=None):
             name = _city_name(row)
             if city_id and name and city_id not in reference:
                 reference[city_id] = name
-        projects = []
+        raw_projects = []
         for row in _rows(_request(session, '/admin/base/project/list', [], log)):
             code = _identifier(row.get('projectCode')) if isinstance(row, dict) else None
             if code:
-                projects.append({'code': code, 'name': _text(row.get('projectName')) or code})
+                raw_projects.append({'code': code, 'name': _text(row.get('projectName')) or code})
+        matched_allowed = [p for p in raw_projects if p['name'] in ALLOWED_PROJECT_SET]
+        if matched_allowed:
+            order = {name: idx for idx, name in enumerate(ALLOWED_PROJECTS)}
+            projects = sorted(matched_allowed, key=lambda p: order.get(p['name'], 999))
+            project_filtered = True
+        else:
+            projects = raw_projects
+            project_filtered = False
+        project_name_by_code = {p['code']: p['name'] for p in projects}
         cities = {}
 
         def add_city(city_id, name='', project_code=''):
@@ -107,50 +118,70 @@ def _fetch(version, log=None, cancelled=None):
             if project_code:
                 entry['projects'].add(project_code)
 
+        authorized_ids = set()
         for row in _rows(_request(session, '/admin/base/project/cities', [], log)):
             if isinstance(row, dict):
-                add_city(_city_id(row), _city_name(row))
+                cid = _city_id(row)
+                if cid:
+                    authorized_ids.add(cid)
+                    if not project_filtered:
+                        add_city(cid, _city_name(row))
             else:
-                add_city(_identifier(row), reference.get(_identifier(row)) or '')
+                cid = _identifier(row)
+                if cid:
+                    authorized_ids.add(cid)
+                    if not project_filtered:
+                        add_city(cid, reference.get(cid) or '')
         for project in projects:
             rows = _rows(_request(session, '/admin/base/project/cities-by-project',
                                   [('projectCode', project['code'])], log))
             for row in rows:
                 if isinstance(row, dict):
-                    add_city(_city_id(row), _city_name(row), project['code'])
+                    cid = _city_id(row)
+                    if cid and (not authorized_ids or cid in authorized_ids):
+                        add_city(cid, _city_name(row), project['code'])
                 else:
-                    city_id = _identifier(row)
-                    add_city(city_id, reference.get(city_id) or '', project['code'])
+                    cid = _identifier(row)
+                    if cid and (not authorized_ids or cid in authorized_ids):
+                        add_city(cid, reference.get(cid) or '', project['code'])
+        if project_filtered and not cities and authorized_ids:
+            for cid in authorized_ids:
+                add_city(cid, reference.get(cid) or '')
         result_cities = []
         for entry in cities.values():
             project_codes = sorted(entry.pop('projects'))
+            project_names = [project_name_by_code[c] for c in project_codes if c in project_name_by_code]
             result_cities.append({
                 'id': entry['id'],
                 'name': entry['name'],
                 'project_code': project_codes[0] if len(project_codes) == 1 else '',
+                'project_codes': project_codes,
+                'project_names': project_names,
             })
         result_cities.sort(key=lambda city: (city['name'], city['id']))
 
         stations = []
         seen = set()
         for city in result_cities:
-            params = [('cityId', city['id'])]
-            if city['project_code']:
-                params.append(('projectCode', city['project_code']))
-            try:
-                rows = _rows(_request(session, '/admin/base/point/list', params, log))
-            except SourceAuthenticationRequired:
-                raise
-            except Exception:
-                continue
-            for row in rows:
-                name, code = _point_name(row), _point_code(row)
-                key = (city['id'], code or name)
-                if not name or key in seen:
+            query_codes = city['project_codes'] if (project_filtered and city['project_codes']) else ([city['project_code']] if city['project_code'] else [''])
+            for pcode in query_codes:
+                params = [('cityId', city['id'])]
+                if pcode:
+                    params.append(('projectCode', pcode))
+                try:
+                    rows = _rows(_request(session, '/admin/base/point/list', params, log))
+                except SourceAuthenticationRequired:
+                    raise
+                except Exception:
                     continue
-                seen.add(key)
-                stations.append({'id': code or name, 'name': name, 'city': city['name'],
-                                 'city_id': city['id'], 'project_code': city['project_code']})
+                for row in rows:
+                    name, code = _point_name(row), _point_code(row)
+                    key = (city['id'], code or name)
+                    if not name or key in seen:
+                        continue
+                    seen.add(key)
+                    stations.append({'id': code or name, 'name': name, 'city': city['name'],
+                                     'city_id': city['id'], 'project_code': pcode or city['project_code']})
         stations.sort(key=lambda station: (station['city'], station['name'], station['id']))
         return {'cities': result_cities, 'stations': stations, 'projects': projects}
     finally:
