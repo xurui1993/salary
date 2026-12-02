@@ -141,11 +141,110 @@ def _copy_visible(source, target, note=None):
         target.append(cells)
 
 
+def _filter_workbook_fast(path, output_dir, months, city, cancelled):
+    import zipfile
+    from python_calamine import CalamineWorkbook
+    import xlsxwriter
+    from lanorange_download import _sheet_has_formula, _sheet_members
+
+    with zipfile.ZipFile(path) as archive:
+        members = _sheet_members(archive)
+        for _, state, member in members:
+            if state == 'visible' and _sheet_has_formula(archive, member):
+                raise ValueError('formula cells require openpyxl')
+    visible = [(name, member) for name, state, member in members if state == 'visible']
+    if not visible:
+        raise BillCollectionError('蓝橙价格档案没有可交付工作表')
+    biz_name = next((name for name, _ in visible if name.endswith(SHEET_SUFFIX)), None)
+    if biz_name is None:
+        raise BillCollectionError('蓝橙价格档案缺少「价格档案」工作表')
+    stats = _stats(months)
+    wb = CalamineWorkbook.from_path(str(path))
+    try:
+        biz_rows = wb.get_sheet_by_name(biz_name).to_python(skip_empty_area=False)
+        if not biz_rows:
+            raise BillCollectionError('蓝橙价格档案缺少表头')
+        header = biz_rows[0]
+        date_index, city_index = _positions(header, city)
+        kept = []
+        for idx, row in enumerate(biz_rows[1:], 1):
+            if idx & 4095 == 0:
+                _checkpoint(cancelled)
+            if not any(val is not None and val != '' for val in row):
+                continue
+            stats['before'] += 1
+            val = row[date_index] if date_index < len(row) else None
+            month = month_of(val)
+            if month not in months:
+                if month is None:
+                    stats['invalid'] += 1
+                else:
+                    stats['month'] += 1
+                continue
+            if city is not None:
+                cval = row[city_index] if city_index < len(row) else None
+                if normalize_city(cval) != city:
+                    stats['city'] += 1
+                    continue
+            stats['after'] += 1
+            kept.append(row)
+        other_sheets = []
+        for name, _ in visible:
+            if name == biz_name:
+                continue
+            other_sheets.append((name, wb.get_sheet_by_name(name).to_python(skip_empty_area=False)))
+    finally:
+        close = getattr(wb, 'close', None)
+        if callable(close):
+            close()
+    result = output_dir / ('.价格档案_' + uuid.uuid4().hex + '.xlsx')
+    try:
+        out_wb = xlsxwriter.Workbook(str(result), {
+            'default_date_format': 'yyyy-mm-dd',
+            'strings_to_numbers': False,
+            'strings_to_urls': False,
+            'strings_to_formulas': False,
+        })
+        try:
+            ws = out_wb.add_worksheet(biz_name[:31])
+            ws.write_row(0, 0, [None if v == '' else v for v in header])
+            write_row = ws.write_row
+            for r_idx, row in enumerate(kept, 1):
+                write_row(r_idx, 0, [None if v == '' else v for v in row])
+            for name, rows in other_sheets:
+                note = None
+                if name.endswith('下载说明'):
+                    note = ('账号全部可访问数据；全部状态；按月份筛选 '
+                            + '、'.join(sorted(months))
+                            + f'（{stats["before"]} → {stats["after"]} 行；平台导出原件保留于后台）')
+                ows = out_wb.add_worksheet(name[:31])
+                for r_idx, row in enumerate(rows):
+                    converted = []
+                    for c_idx, val in enumerate(row):
+                        if note is not None and c_idx == 1 and isinstance(val, str) and '不按日期筛选' in val:
+                            val = note
+                        converted.append(None if val == '' else val)
+                    ows.write_row(r_idx, 0, converted)
+        finally:
+            out_wb.close()
+        return result, stats
+    except Exception:
+        result.unlink(missing_ok=True)
+        raise
+
+
 def filter_workbook(path, output_dir, months, city=None, cancelled=None):
     """生成按月份/城市筛选的临时副本，返回 (副本路径, 统计)，原文件不变。"""
     months = _month_set(months)
     city = normalize_city(city) if city is not None else None
     path, output_dir = Path(path), Path(output_dir)
+    if path.stat().st_size >= 256 * 1024:
+        try:
+            return _filter_workbook_fast(path, output_dir, months, city, cancelled)
+        except BillCollectionError:
+            raise
+        except Exception:
+            pass
     source = load_workbook(path, read_only=True, data_only=False)
     target = Workbook(write_only=True)
     stats = _stats(months)

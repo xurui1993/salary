@@ -342,7 +342,8 @@ def prepare_order_slice(download, raw, plan, start, end, include_violations, *, 
 
 @measured("finalize_seconds")
 def prepare_order_files(downloads, raw, inputs, plan, batches, selected_kinds=None, *,
-                        prepared_slices=None, separation_include=None, issue_rules=None):
+                        prepared_slices=None, separation_include=None, issue_rules=None,
+                        problem_csv_only=False):
     from fengshen_orders import OrderRequest
     from order_dates import natural_dates
     if isinstance(selected_kinds, str):
@@ -425,7 +426,8 @@ def prepare_order_files(downloads, raw, inputs, plan, batches, selected_kinds=No
     if "欺诈单" in selected_kinds:
         write_order_csv(fraud, Path(inputs) / (plan.city + "-欺诈单_auto.csv"))
     if include_violations:
-        _write_problem_deliverables(summarised, details, problem_paths(inputs, plan.city))
+        _write_problem_deliverables(summarised, details, problem_paths(inputs, plan.city),
+                                    csv_only=problem_csv_only)
     return result
 
 
@@ -596,16 +598,18 @@ def _verify_sheet(path, sheet, frame):
     _verify_workbook(path, [(sheet, frame)])
 
 
-def _write_problem_deliverables(summary, details, targets):
+def _write_problem_deliverables(summary, details, targets, *, csv_only=False):
     directory = targets["csv"].parent
+    specs = (("csv", ".csv"),) if csv_only else (("csv", ".csv"), ("summary", ".xlsx"), ("detail", ".xlsx"))
     temporary = {key: directory / (".问题单_" + uuid.uuid4().hex + suffix)
-                 for key, suffix in (("csv", ".csv"), ("summary", ".xlsx"), ("detail", ".xlsx"))}
+                 for key, suffix in specs}
     try:
         write_order_csv(summary, temporary["csv"])
-        _write_xlsx_sheets(temporary["summary"], [("问题单汇总", summary)])
-        _write_xlsx_sheets(temporary["detail"], details if details else [("Sheet1", pd.DataFrame())])
-        _verify_workbook(temporary["summary"], [("问题单汇总", summary)])
-        _verify_workbook(temporary["detail"], details)
+        if not csv_only:
+            _write_xlsx_sheets(temporary["summary"], [("问题单汇总", summary)])
+            _write_xlsx_sheets(temporary["detail"], details if details else [("Sheet1", pd.DataFrame())])
+            _verify_workbook(temporary["summary"], [("问题单汇总", summary)])
+            _verify_workbook(temporary["detail"], details)
         for key in temporary:
             os.replace(temporary[key], targets[key])
     except Exception:

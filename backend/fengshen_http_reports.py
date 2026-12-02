@@ -30,9 +30,9 @@ from fengshen_orders import (
 
 MONTHLY_SCOPE_ATTEMPTS = 3
 DEFAULT_ORDER_EXPORT_CONCURRENCY = 3
-ORDER_EXPORT_MIN_INTERVAL = 6.0
-ADAPTIVE_SPLIT_ROW_THRESHOLD = 235_000
-ADAPTIVE_TARGET_BATCH_ROWS = 155_000
+ORDER_EXPORT_MIN_INTERVAL = 2.0
+ADAPTIVE_SPLIT_ROW_THRESHOLD = 260_000
+ADAPTIVE_TARGET_BATCH_ROWS = 195_000
 OSS_DOWNLOAD_WORKERS = 4
 WAYBILL_FETCH_ATTEMPTS = 8
 # High-volume cities expand about 10x (7 days ~1.7GB); the default cap targets small bills.
@@ -943,8 +943,8 @@ class ReportHttpCollector:
             concurrency = int(concurrency)
         except (TypeError, ValueError):
             raise HttpTransportError("运单导出并发数无效") from None
-        if concurrency not in (1, 2, 3):
-            raise HttpTransportError("运单导出并发数只能为 1、2 或 3")
+        if concurrency not in (1, 2, 3, 4):
+            raise HttpTransportError("运单导出并发数只能为 1、2、3 或 4")
         raw = Path(raw)
         max_days = 90 if set(selected) == {"problem"} else 60
         batches = list(batches if batches is not None

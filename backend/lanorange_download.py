@@ -143,13 +143,91 @@ def _validate_all_cities(path, cancelled):
     return sheets
 
 
+def _sheet_has_formula(archive, member):
+    with archive.open(member) as stream:
+        tail = b''
+        while True:
+            chunk = stream.read(_ROW_CHUNK)
+            if not chunk:
+                return False
+            window = tail + chunk
+            if b'<f>' in window or b'<f ' in window:
+                return True
+            tail = chunk[-4:]
+
+
+def _validate_city_calamine(path, cancelled, city):
+    from python_calamine import CalamineWorkbook
+    with zipfile.ZipFile(path) as archive:
+        members = _sheet_members(archive)
+        for _, _, member in members:
+            if cancelled.is_set():
+                raise BillCollectionError('蓝橙资料校验已取消，原始文件已保留')
+            if _sheet_has_formula(archive, member):
+                raise ValueError('formula cells require strict parser')
+    wb = CalamineWorkbook.from_path(str(path))
+    try:
+        sheets = []
+        target = city.removesuffix('市')
+        for name, state, _ in members:
+            if cancelled.is_set():
+                raise BillCollectionError('蓝橙资料校验已取消，原始文件已保留')
+            rows_list = wb.get_sheet_by_name(name).to_python(skip_empty_area=False)
+            if not rows_list:
+                raise BillCollectionError('蓝橙原始文件缺少表头，未发布文件')
+            header = rows_list[0]
+            if not any(value is not None and value != '' for value in header):
+                raise BillCollectionError('蓝橙原始文件缺少表头，未发布文件')
+            city_columns = [i for i, value in enumerate(header) if value in ('城市', '城市名称')]
+            count = selected_rows = other_rows = 0
+            for idx, row in enumerate(rows_list[1:], 1):
+                if idx & 4095 == 0 and cancelled.is_set():
+                    raise BillCollectionError('蓝橙资料校验已取消，原始文件已保留')
+                if not any(value is not None and str(value).strip() for value in row):
+                    continue
+                if state == 'visible':
+                    if not city_columns:
+                        raise BillCollectionError('蓝橙原始业务表缺少城市字段，未发布城市资料')
+                    names = [
+                        str(row[i]).strip().removesuffix('市')
+                        if i < len(row) and row[i] is not None else ''
+                        for i in city_columns
+                    ]
+                    if not any(names):
+                        continue
+                    count += 1
+                    if all(item_name == target for item_name in names):
+                        selected_rows += 1
+                    else:
+                        other_rows += 1
+                else:
+                    count += 1
+            sheets.append({
+                'name': name, 'rows': count, 'columns': len(header), 'state': state,
+                'selected_rows': selected_rows, 'other_city_rows': other_rows,
+            })
+        if not sheets:
+            raise BillCollectionError('蓝橙原始文件没有工作表')
+        return sheets
+    finally:
+        close = getattr(wb, 'close', None)
+        if callable(close):
+            close()
+
+
 def validate_original(path, cancelled, city=None):
     # Full delivery reaches hundreds of thousands of rows; stream the sheet XML.
-    # City-scoped exports still use the strict parser because they inspect each
-    # cell's city value. Structural surprises fall back to the strict parser.
+    # City-scoped exports use calamine when formula-free, falling back to strict parser.
     if city is None:
         try:
             return _validate_all_cities(path, cancelled)
+        except BillCollectionError:
+            raise
+        except Exception:
+            pass
+    elif Path(path).stat().st_size >= 256 * 1024:
+        try:
+            return _validate_city_calamine(path, cancelled, city)
         except BillCollectionError:
             raise
         except Exception:

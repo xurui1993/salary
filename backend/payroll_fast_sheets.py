@@ -1,15 +1,19 @@
 """Fast streaming OOXML worksheet writer and calamine sheet reader for payroll."""
 from __future__ import annotations
 
+from concurrent.futures import ProcessPoolExecutor
 import datetime as dt
 import html
 import math
+import multiprocessing
 import os
 import re
 import shutil
+import struct
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from pathlib import Path
 
 import pandas as pd
@@ -210,6 +214,186 @@ def _resolve_sheet_zip_paths(zf: zipfile.ZipFile) -> dict[str, str]:
     return mapping
 
 
+def _gf2_matrix_times(mat: list[int], vec: int) -> int:
+    s = 0
+    idx = 0
+    while vec:
+        if vec & 1:
+            s ^= mat[idx]
+        vec >>= 1
+        idx += 1
+    return s
+
+
+def _gf2_matrix_square(sq: list[int], mat: list[int]) -> None:
+    for n in range(32):
+        sq[n] = _gf2_matrix_times(mat, mat[n])
+
+
+def _crc32_combine(crc1: int, crc2: int, len2: int) -> int:
+    if len2 <= 0:
+        return crc1 & 0xFFFFFFFF
+    odd = [0xEDB88320] + [1 << i for i in range(31)]
+    even = [0] * 32
+    _gf2_matrix_square(even, odd)
+    _gf2_matrix_square(odd, even)
+    while True:
+        _gf2_matrix_square(even, odd)
+        if len2 & 1:
+            crc1 = _gf2_matrix_times(even, crc1)
+        len2 >>= 1
+        if len2 == 0:
+            break
+        _gf2_matrix_square(odd, even)
+        if len2 & 1:
+            crc1 = _gf2_matrix_times(odd, crc1)
+        len2 >>= 1
+        if len2 == 0:
+            break
+    return (crc1 ^ crc2) & 0xFFFFFFFF
+
+
+def copy_raw_zip_member(src_zf: zipfile.ZipFile, dst_zf: zipfile.ZipFile, src_info: zipfile.ZipInfo) -> None:
+    """Copy a ZIP member's compressed payload directly without inflate/deflate."""
+    src_fp = src_zf.fp
+    dst_fp = dst_zf.fp
+    if src_fp is None or dst_fp is None:
+        raise RuntimeError("ZipFile underlying stream is closed")
+    src_fp.seek(src_info.header_offset)
+    fheader = src_fp.read(30)
+    if len(fheader) != 30 or fheader[:4] != zipfile.stringFileHeader:
+        raise zipfile.BadZipFile(f"Invalid local file header for {src_info.filename}")
+    fname_len, extra_len = struct.unpack("<HH", fheader[26:30])
+    src_fp.seek(src_info.header_offset + 30 + fname_len + extra_len)
+
+    zinfo = zipfile.ZipInfo(filename=src_info.filename, date_time=src_info.date_time)
+    zinfo.compress_type = src_info.compress_type
+    zinfo.comment = src_info.comment
+    zinfo.internal_attr = src_info.internal_attr
+    zinfo.external_attr = src_info.external_attr
+    zinfo.create_system = src_info.create_system
+    zinfo.flag_bits = src_info.flag_bits & ~0x08
+    zinfo.CRC = src_info.CRC
+    zinfo.compress_size = src_info.compress_size
+    zinfo.file_size = src_info.file_size
+
+    zip64 = zinfo.file_size > zipfile.ZIP64_LIMIT or zinfo.compress_size > zipfile.ZIP64_LIMIT
+    if zip64:
+        zinfo.create_version = max(zinfo.create_version, 45)
+        zinfo.extract_version = max(zinfo.extract_version, 45)
+    else:
+        zinfo.create_version = max(zinfo.create_version, 20)
+        zinfo.extract_version = max(zinfo.extract_version, 20)
+
+    zinfo.header_offset = dst_fp.tell()
+    dst_fp.write(zinfo.FileHeader(zip64))
+
+    remaining = src_info.compress_size
+    chunk_len = 4 * 1024 * 1024
+    while remaining > 0:
+        data = src_fp.read(min(chunk_len, remaining))
+        if not data:
+            raise zipfile.BadZipFile(f"Truncated compressed stream for {src_info.filename}")
+        dst_fp.write(data)
+        remaining -= len(data)
+
+    dst_zf.start_dir = dst_fp.tell()
+    dst_zf.filelist.append(zinfo)
+    dst_zf.NameToInfo[zinfo.filename] = zinfo
+
+
+def _render_xml_deflate_chunk(
+    columns_data: list[list],
+    col_letters: list[str],
+    start_row_num: int,
+    s_big_str: str,
+    s_date_str: str,
+    out_bin_path: str,
+) -> tuple[str, int, int, int]:
+    """Render rows to OOXML and raw-deflate (Z_SYNC_FLUSH) into `out_bin_path`."""
+    inline_cache: dict[str, str] = {}
+    compressor = zlib.compressobj(1, zlib.DEFLATED, -15)
+    raw_len = 0
+    comp_len = 0
+    crc = 0
+    row_num = start_row_num
+    lines_buf: list[str] = []
+    c_open = [f'<c r="{letter}' for letter in col_letters]
+    big_suffix = f'"{s_big_str}><v>'
+    date_suffix = f'"{s_date_str}><v>'
+
+    with open(out_bin_path, "wb", buffering=2 * 1024 * 1024) as out_fp:
+        for row in zip(*columns_data):
+            cells_xml: list[str] = [f'<row r="{row_num}">']
+            r_str = str(row_num)
+            for col_zero, val in enumerate(row):
+                if val is None:
+                    continue
+                prefix_c = c_open[col_zero] + r_str
+                t_val = type(val)
+                if t_val is str:
+                    if val.startswith("="):
+                        cells_xml.append(f'{prefix_c}"><f>{_escape_xml_text(val[1:])}</f></c>')
+                    else:
+                        frag = inline_cache.get(val)
+                        if frag is None:
+                            frag = _inline_str_fragment(val)
+                            if len(inline_cache) < 32768:
+                                inline_cache[val] = frag
+                        cells_xml.append(f'{prefix_c}"{frag}')
+                elif t_val is int:
+                    if val >= 10_000_000_000:
+                        cells_xml.append(f"{prefix_c}{big_suffix}{val}</v></c>")
+                    else:
+                        cells_xml.append(f'{prefix_c}"><v>{val}</v></c>')
+                elif t_val is float:
+                    if not math.isfinite(val):
+                        continue
+                    if val >= 1e10:
+                        v_txt = format(val, ".0f") if abs(val) < 1e15 and val == int(val) else repr(val)
+                        cells_xml.append(f"{prefix_c}{big_suffix}{v_txt}</v></c>")
+                    else:
+                        cells_xml.append(f'{prefix_c}"><v>{val}</v></c>')
+                elif t_val is bool:
+                    cells_xml.append(f'{prefix_c}" t="b"><v>{1 if val else 0}</v></c>')
+                elif isinstance(val, (dt.datetime, dt.date)):
+                    serial = to_excel(val)
+                    if serial is not None:
+                        cells_xml.append(f"{prefix_c}{date_suffix}{serial}</v></c>")
+                else:
+                    text_val = str(val)
+                    cells_xml.append(f'{prefix_c}"{_inline_str_fragment(text_val)}')
+            cells_xml.append("</row>")
+            lines_buf.append("".join(cells_xml))
+            row_num += 1
+            if len(lines_buf) >= 8192:
+                raw_bytes = "".join(lines_buf).encode("utf-8")
+                lines_buf.clear()
+                raw_len += len(raw_bytes)
+                crc = zlib.crc32(raw_bytes, crc)
+                comp = compressor.compress(raw_bytes)
+                if comp:
+                    out_fp.write(comp)
+                    comp_len += len(comp)
+
+        if lines_buf:
+            raw_bytes = "".join(lines_buf).encode("utf-8")
+            lines_buf.clear()
+            raw_len += len(raw_bytes)
+            crc = zlib.crc32(raw_bytes, crc)
+            comp = compressor.compress(raw_bytes)
+            if comp:
+                out_fp.write(comp)
+                comp_len += len(comp)
+
+        flushed = compressor.flush(zlib.Z_SYNC_FLUSH)
+        if flushed:
+            out_fp.write(flushed)
+            comp_len += len(flushed)
+
+    return out_bin_path, raw_len, comp_len, crc & 0xFFFFFFFF
+
+
 class DeferredDeliveryWriter:
     """Streams multi-hundred-thousand-row pure-data sheets outside openpyxl's DOM."""
 
@@ -233,10 +417,10 @@ class DeferredDeliveryWriter:
         sheet_name: str,
         frame: pd.DataFrame,
         *,
-        chunk_rows: int = 50000,
+        chunk_rows: int = 120000,
         progress_cb=None,
     ) -> None:
-        """Measure exact column widths on placeholder `ws` and stream rows to XML file."""
+        """Measure exact column widths via unique column values and stage frame for parallel deflate."""
         ncols = len(frame.columns)
         total_rows = len(frame)
         col_letters = [get_column_letter(c) for c in range(1, max(ncols, 2) + 1)]
@@ -246,99 +430,65 @@ class DeferredDeliveryWriter:
         ws.cell(row=2, column=2, value=dt.datetime(2026, 1, 1, 0, 0))
 
         widths: dict[int, int] = {}
-        width_cache: dict[str, int] = {}
 
-        def measure_row(row_vals) -> None:
-            for col_idx, value in enumerate(row_vals, 1):
-                if value is None or widths.get(col_idx, 0) >= 60:
-                    continue
-                text = str(value)
-                w = width_cache.get(text)
-                if w is None:
-                    w = min(60, sum(2 if ord(ch) > 127 else 1 for ch in text) + 2)
-                    if len(width_cache) < 8192:
-                        width_cache[text] = w
-                if w > widths.get(col_idx, 8):
-                    widths[col_idx] = w
-                elif col_idx not in widths:
-                    widths[col_idx] = 8
-
-        measure_row([cell.value for cell in ws[1]])
-
-        xml_file = self._temp_dir / f"sheet_{len(self._staged)}.rows.xml"
-        inline_cache: dict[str, str] = {}
+        def _text_width(text: str) -> int:
+            if text.isascii():
+                return min(60, len(text) + 2)
+            return min(60, sum(2 if ord(ch) > 127 else 1 for ch in text) + 2)
 
         with timed("write_details_seconds", "生成配送明细工作表"):
-            with xml_file.open("wb", buffering=4 * 1024 * 1024) as out_fp:
-                for start_offset in range(0, total_rows, chunk_rows):
-                    chunk = frame.iloc[start_offset : start_offset + chunk_rows].astype(object)
-                    chunk[pd.isna(chunk)] = None
-                    lines_buf: list[str] = []
-                    row_num = start_offset + 2  # Row 1 is header
-                    for row in chunk.itertuples(index=False, name=None):
-                        measure_row(row)
-                        cells_xml: list[str] = [f'<row r="{row_num}">']
-                        for col_zero, val in enumerate(row):
-                            if val is None:
-                                continue
-                            coord = f"{col_letters[col_zero]}{row_num}"
-                            t_val = type(val)
-                            if t_val is str:
-                                if val.startswith("="):
-                                    cells_xml.append(f'<c r="{coord}"><f>{_escape_xml_text(val[1:])}</f></c>')
-                                else:
-                                    frag = inline_cache.get(val)
-                                    if frag is None:
-                                        frag = _inline_str_fragment(val)
-                                        if len(inline_cache) < 16384:
-                                            inline_cache[val] = frag
-                                    cells_xml.append(f'<c r="{coord}"{frag}')
-                            elif t_val is int:
-                                if val >= 10_000_000_000:
-                                    cells_xml.append(f'<c r="{coord}"__S_BIG__><v>{val}</v></c>')
-                                else:
-                                    cells_xml.append(f'<c r="{coord}"><v>{val}</v></c>')
-                            elif t_val is float:
-                                if not math.isfinite(val):
-                                    continue
-                                if val >= 1e10:
-                                    v_txt = format(val, ".0f") if abs(val) < 1e15 and val == int(val) else repr(val)
-                                    cells_xml.append(f'<c r="{coord}"__S_BIG__><v>{v_txt}</v></c>')
-                                else:
-                                    cells_xml.append(f'<c r="{coord}"><v>{val}</v></c>')
-                            elif t_val is bool:
-                                cells_xml.append(f'<c r="{coord}" t="b"><v>{1 if val else 0}</v></c>')
-                            elif isinstance(val, (dt.datetime, dt.date)):
-                                serial = to_excel(val)
-                                if serial is not None:
-                                    cells_xml.append(f'<c r="{coord}"__S_DATE__><v>{serial}</v></c>')
-                            else:
-                                text_val = str(val)
-                                cells_xml.append(f'<c r="{coord}"{_inline_str_fragment(text_val)}')
-                        cells_xml.append("</row>")
-                        lines_buf.append("".join(cells_xml))
-                        row_num += 1
-                    out_fp.write("".join(lines_buf).encode("utf-8"))
-                    if progress_cb is not None and total_rows >= 100000:
-                        done = min(start_offset + chunk_rows, total_rows)
-                        try:
-                            progress_cb(f"正在生成【{sheet_name}】明细 ({done:,}/{total_rows:,} 行)")
-                        except Exception:
-                            pass
+            header_cells = list(ws[1])
+            for col_idx, cell in enumerate(header_cells, 1):
+                if cell.value is not None:
+                    widths[col_idx] = max(8, _text_width(str(cell.value)))
+
+            for col_zero in range(ncols):
+                col_idx = col_zero + 1
+                if widths.get(col_idx, 0) >= 60:
+                    continue
+                series = frame.iloc[:, col_zero].dropna()
+                if series.empty:
+                    continue
+                best = widths.get(col_idx, 8)
+                if pd.api.types.is_integer_dtype(series.dtype):
+                    s_min, s_max = series.min(), series.max()
+                    best = max(best, min(60, max(len(str(int(s_min))), len(str(int(s_max)))) + 2))
+                else:
+                    uniques = series.unique()
+                    if len(uniques) > 8192 and pd.api.types.is_object_dtype(series.dtype):
+                        str_s = pd.Series(uniques, dtype="object").astype(str)
+                        if str_s.str.isascii().all():
+                            max_l = int(str_s.str.len().max())
+                            best = max(best, min(60, max_l + 2))
+                            widths[col_idx] = best
+                            continue
+                    for raw_val in uniques:
+                        py_val = raw_val.item() if hasattr(raw_val, "item") else raw_val
+                        if py_val is None or (isinstance(py_val, float) and math.isnan(py_val)):
+                            continue
+                        w = _text_width(str(py_val))
+                        if w > best:
+                            best = w
+                            if best >= 60:
+                                break
+                widths[col_idx] = best
 
             for col_idx, width in widths.items():
                 ws.column_dimensions[get_column_letter(col_idx)].width = width
 
         self._staged[sheet_name] = {
-            "xml_file": xml_file,
+            "frame": frame.copy(deep=False),
+            "col_letters": col_letters[:ncols],
+            "chunk_rows": max(1, int(chunk_rows) if total_rows < 80000 else max(int(chunk_rows), 120000)),
             "total_rows": total_rows + 1,  # Including header row
             "ncols": max(ncols, 1),
         }
 
     def save_workbook(self, wb, final_save_path: str | Path, *, progress_cb=None) -> None:
-        """Save `wb` at fast compression and splice any staged large sheet XML streams."""
+        """Save `wb` at fast compression and splice staged large sheets via parallel raw deflate."""
         target = Path(final_save_path)
         target.parent.mkdir(parents=True, exist_ok=True)
+        pool: ProcessPoolExecutor | None = None
         try:
             active_titles = set(wb.sheetnames)
             staged_active = {k: v for k, v in self._staged.items() if k in active_titles}
@@ -347,12 +497,20 @@ class DeferredDeliveryWriter:
                     wb.save(str(target))
                 return
 
+            total_staged_rows = sum(max(0, m["total_rows"] - 1) for m in staged_active.values())
+            if total_staged_rows >= 80000:
+                workers = max(2, min(6, (os.cpu_count() or 4) - 1))
+                pool = ProcessPoolExecutor(
+                    max_workers=workers,
+                    mp_context=multiprocessing.get_context("spawn"),
+                )
+
             base_tmp = self._temp_dir / "workbook_base.xlsx"
             out_tmp = target.with_name(f".{target.name}.{os.getpid()}.part")
             try:
                 if progress_cb is not None:
                     try:
-                        progress_cb(0.98, "正在保存公式与汇总工作表...")
+                        progress_cb(0.92, "正在保存公式与汇总工作表...")
                     except Exception:
                         pass
                 with compression(1):
@@ -377,23 +535,21 @@ class DeferredDeliveryWriter:
                     ) as dst_zf:
                         for info in src_zf.infolist():
                             if info.filename not in member_to_stage:
-                                with src_zf.open(info, "r") as r_fp, dst_zf.open(
-                                    info.filename, "w", force_zip64=True
-                                ) as w_fp:
-                                    shutil.copyfileobj(r_fp, w_fp, length=1024 * 1024)
+                                copy_raw_zip_member(src_zf, dst_zf, info)
                                 continue
 
                             title, meta = member_to_stage[info.filename]
+                            data_rows = meta["total_rows"] - 1
                             if progress_cb is not None:
                                 try:
-                                    frac = 0.985 + 0.012 * (completed_staged / total_staged)
-                                    progress_cb(frac, f"正在封装子表【{title}】({meta['total_rows'] - 1:,} 行)...")
+                                    frac = 0.93 + 0.06 * (completed_staged / total_staged)
+                                    progress_cb(frac, f"正在并行封装子表【{title}】({data_rows:,} 行)...")
                                 except Exception:
                                     pass
 
                             placeholder_bytes = src_zf.read(info.filename)
-                            s_big = _extract_cell_style_attr(placeholder_bytes, b"A2")
-                            s_date = _extract_cell_style_attr(placeholder_bytes, b"B2")
+                            s_big = _extract_cell_style_attr(placeholder_bytes, b"A2").decode("ascii")
+                            s_date = _extract_cell_style_attr(placeholder_bytes, b"B2").decode("ascii")
 
                             last_col = get_column_letter(meta["ncols"]).encode("ascii")
                             dim_tag = b'<dimension ref="A1:' + last_col + str(meta["total_rows"]).encode("ascii") + b'"/>'
@@ -409,29 +565,99 @@ class DeferredDeliveryWriter:
                             prefix = updated[: sd_match.start()] + b"<sheetData>" + row1_bytes
                             suffix = b"</sheetData>" + updated[sd_match.end() :]
 
-                            with dst_zf.open(info.filename, "w", force_zip64=True) as w_fp:
-                                w_fp.write(prefix)
-                                with meta["xml_file"].open("rb") as rows_fp:
-                                    carry = b""
-                                    while True:
-                                        block = rows_fp.read(4 * 1024 * 1024)
-                                        if not block:
-                                            if carry:
-                                                w_fp.write(
-                                                    carry.replace(b"__S_BIG__", s_big).replace(b"__S_DATE__", s_date)
-                                                )
-                                            break
-                                        buf = carry + block
-                                        # Guard against splitting a __S_BIG__ / __S_DATE__ token at chunk boundary
-                                        last_lt = buf.rfind(b"<c ")
-                                        if last_lt > 0 and len(buf) - last_lt < 128:
-                                            process_part, carry = buf[:last_lt], buf[last_lt:]
-                                        else:
-                                            process_part, carry = buf, b""
-                                        w_fp.write(
-                                            process_part.replace(b"__S_BIG__", s_big).replace(b"__S_DATE__", s_date)
+                            frame = meta["frame"]
+                            col_letters = meta["col_letters"]
+                            chunk_step = meta["chunk_rows"]
+                            chunk_results: list[tuple[str, int, int, int]] = []
+                            futures = []
+
+                            col_series_list = []
+                            for c in range(len(col_letters)):
+                                s_col = frame.iloc[:, c]
+                                if pd.api.types.is_object_dtype(s_col.dtype) and not s_col.isna().any():
+                                    col_series_list.append((s_col, True))
+                                else:
+                                    s_obj = s_col.astype(object)
+                                    s_obj[pd.isna(s_obj)] = None
+                                    col_series_list.append((s_obj, True))
+
+                            for idx, start_offset in enumerate(range(0, data_rows, chunk_step)):
+                                end_offset = start_offset + chunk_step
+                                cols_data = [
+                                    s_col.iloc[start_offset:end_offset].tolist()
+                                    for s_col, _ in col_series_list
+                                ]
+                                bin_path = str(self._temp_dir / f"s{completed_staged}_c{idx}.deflate")
+                                if pool is not None:
+                                    futures.append(
+                                        pool.submit(
+                                            _render_xml_deflate_chunk,
+                                            cols_data,
+                                            col_letters,
+                                            start_offset + 2,
+                                            s_big,
+                                            s_date,
+                                            bin_path,
                                         )
-                                w_fp.write(suffix)
+                                    )
+                                else:
+                                    chunk_results.append(
+                                        _render_xml_deflate_chunk(
+                                            cols_data,
+                                            col_letters,
+                                            start_offset + 2,
+                                            s_big,
+                                            s_date,
+                                            bin_path,
+                                        )
+                                    )
+
+                            for fut in futures:
+                                chunk_results.append(fut.result())
+
+                            c_pre = zlib.compressobj(1, zlib.DEFLATED, -15)
+                            pre_comp = c_pre.compress(prefix) + c_pre.flush(zlib.Z_SYNC_FLUSH)
+                            total_raw = len(prefix)
+                            total_comp = len(pre_comp)
+                            total_crc = zlib.crc32(prefix) & 0xFFFFFFFF
+
+                            for _, c_raw, c_comp, c_crc in chunk_results:
+                                total_crc = _crc32_combine(total_crc, c_crc, c_raw)
+                                total_raw += c_raw
+                                total_comp += c_comp
+
+                            c_suf = zlib.compressobj(1, zlib.DEFLATED, -15)
+                            suf_comp = c_suf.compress(suffix) + c_suf.flush(zlib.Z_FINISH)
+                            total_crc = _crc32_combine(total_crc, zlib.crc32(suffix) & 0xFFFFFFFF, len(suffix))
+                            total_raw += len(suffix)
+                            total_comp += len(suf_comp)
+
+                            zinfo = zipfile.ZipInfo(filename=info.filename, date_time=info.date_time)
+                            zinfo.compress_type = zipfile.ZIP_DEFLATED
+                            zinfo.flag_bits = info.flag_bits & ~0x08
+                            zinfo.internal_attr = info.internal_attr
+                            zinfo.external_attr = info.external_attr
+                            zinfo.create_system = info.create_system
+                            zinfo.CRC = total_crc
+                            zinfo.compress_size = total_comp
+                            zinfo.file_size = total_raw
+                            zip64 = total_raw > zipfile.ZIP64_LIMIT or total_comp > zipfile.ZIP64_LIMIT
+                            zinfo.create_version = max(zinfo.create_version, 45 if zip64 else 20)
+                            zinfo.extract_version = max(zinfo.extract_version, 45 if zip64 else 20)
+
+                            dst_fp = dst_zf.fp
+                            zinfo.header_offset = dst_fp.tell()
+                            dst_fp.write(zinfo.FileHeader(zip64))
+                            dst_fp.write(pre_comp)
+                            for bin_path, _, _, _ in chunk_results:
+                                with open(bin_path, "rb") as b_fp:
+                                    shutil.copyfileobj(b_fp, dst_fp, length=4 * 1024 * 1024)
+                                Path(bin_path).unlink(missing_ok=True)
+                            dst_fp.write(suf_comp)
+
+                            dst_zf.start_dir = dst_fp.tell()
+                            dst_zf.filelist.append(zinfo)
+                            dst_zf.NameToInfo[zinfo.filename] = zinfo
                             completed_staged += 1
 
                 os.replace(out_tmp, target)
@@ -439,4 +665,6 @@ class DeferredDeliveryWriter:
                 out_tmp.unlink(missing_ok=True)
                 base_tmp.unlink(missing_ok=True)
         finally:
+            if pool is not None:
+                pool.shutdown(wait=True, cancel_futures=True)
             self.cleanup()

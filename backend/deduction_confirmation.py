@@ -466,7 +466,65 @@ def tables(path, sheet_name=None):
         raise SourceError('核对清单不支持此资料格式，请补传可核对的账单')
 
 
-def affiliations(path, with_station_id=False, sheet_name=None):
+def _fast_csv_affiliations_unique(path, with_station_id):
+    import polars as pl
+    path = Path(path)
+    with path.open('rb') as stream:
+        sample = stream.read(65536)
+    try:
+        codecs.getincrementaldecoder('utf-8-sig')().decode(sample, final=False)
+    except UnicodeDecodeError:
+        return None
+    with path.open(encoding='utf-8-sig', newline='') as stream:
+        raw_header = next(csv.reader(stream), None)
+    if not raw_header or len(set(raw_header)) != len(raw_header):
+        return None
+    headers = [str(v or '').strip().lower() for v in raw_header]
+    rid = next((headers.index(name.lower()) for name in RID if name.lower() in headers), None)
+    team = next((headers.index(name.lower()) for name in TEAM if name.lower() in headers), None)
+    if rid is None or team is None:
+        return None
+    site = next((headers.index(name.lower()) for name in ('团队ID','站点ID','骑手所属站点ID','siteId') if name.lower() in headers), None)
+    rid_col, team_col = raw_header[rid], raw_header[team]
+    site_col = raw_header[site] if (with_station_id and site is not None) else None
+    select_cols = list(dict.fromkeys([c for c in (rid_col, team_col, site_col) if c is not None]))
+    frame = pl.read_csv(
+        path,
+        columns=select_cols,
+        infer_schema_length=0,
+        null_values=[],
+        truncate_ragged_lines=True,
+        rechunk=False,
+    ).unique(maintain_order=True)
+    results = []
+    rows = frame.select([c for c in (rid_col, team_col, site_col) if c is not None]).rows()
+    for row in rows:
+        r_val = identifier(row[0])
+        if not r_val:
+            continue
+        t_val = str(row[1] or '').strip()
+        base = (r_val, t_val, 2)
+        if with_station_id:
+            s_val = identifier(row[2]) if site_col is not None else ''
+            results.append((*base, s_val))
+        else:
+            results.append(base)
+    return results
+
+
+def affiliations(path, with_station_id=False, sheet_name=None, *, unique_only=False):
+    path = Path(path)
+    if unique_only and sheet_name is None and path.suffix.lower() == '.csv':
+        try:
+            if path.stat().st_size >= 512 * 1024:
+                fast = _fast_csv_affiliations_unique(path, with_station_id)
+                if fast is not None:
+                    yield from fast
+                    return
+        except SourceError:
+            raise
+        except Exception:
+            pass
     found = False
     for rows in tables(path, sheet_name):
         iterator = iter(rows)
@@ -529,7 +587,7 @@ def preflight(folder, state, root, directory, city_id=''):
     gaps = []
     for entry in ([] if intent else bill_files):
         try:
-            for rid, team, _, code in affiliations(inputs / entry['file'], True):
+            for rid, team, _, code in affiliations(inputs / entry['file'], True, unique_only=True):
                 if rid in ids and team:
                     actual.setdefault(rid, set()).add(team)
                     if code:

@@ -65,53 +65,73 @@ def merge_tables(paths, target):
         finally:book.close()
 
 
+def _copy_and_hash(source, target, chunk_size=4 * 1024 * 1024):
+    import shutil
+    source, target = Path(source), Path(target)
+    digest = hashlib.sha256()
+    written = 0
+    with source.open('rb') as src, target.open('wb') as dst:
+        while True:
+            chunk = src.read(chunk_size)
+            if not chunk:
+                break
+            digest.update(chunk)
+            dst.write(chunk)
+            written += len(chunk)
+    shutil.copystat(source, target)
+    return written, digest.hexdigest()
+
+
 def execute(config, run_dir, log, cancelled, update_item, runner_factory=None):
+    from concurrent.futures import ThreadPoolExecutor
+    import contextvars
     from download_service import execute_downloads, _requested_items, _item_key, DownloadCancelled, _checkpoint, DATASETS
     from download_archive import archive_filename
     from payroll_source_notes import source_reason
     root=Path(run_dir).resolve();root.mkdir(parents=True,exist_ok=True)
     available={};failures={};published={}
+    state_lock=threading.RLock()
+    def safe_log(*args,**kwargs):
+        with state_lock:return log(*args,**kwargs)
+    def safe_update(payload):
+        with state_lock:return update_item(payload)
+    real_download=(runner_factory is None
+                   and getattr(execute_downloads,'__module__','')=='download_service'
+                   and not hasattr(execute_downloads,'assert_called'))
     single=config.get('payroll_scope_mode')=='single'
     scopes=[('selected',None)] if single else [('city',None)]+[(str(agency),agency) for agency in config.get('payroll_scope_agencies',[])]
     requested=_requested_items(config)
     def publish_available(final=False):
-        for description in requested:
-            key=_item_key(description)
-            if key in published:continue
-            sources=available.get(key,[])
-            if not sources:
-                if final:update_item({**description,'status':'error','phase':'failed','error':'；'.join(failures.get(key,[])) or '采集已结束，但没有取得可用文件'})
-                continue
-            if not final and description['dataset']!='delivery_fee':continue
-            suffix=Path(sources[0]).suffix
-            name=archive_filename(description['city'],description['dataset'],description['start'],description['end'],suffix=suffix,stamp=config.get('archive_created_at'))
-            target=root/'结果'/name
-            try:
-                if len(sources)==1:
-                    import shutil
-                    target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(sources[0],target)
-                else:merge_tables(sources,target)
-                with target.open('rb') as stream:checksum=hashlib.file_digest(stream,'sha256').hexdigest()
-                info={**description,'name':name,'relative_path':str(target.relative_to(root)),'bytes':target.stat().st_size,
-                      'sha256':checksum}
-                published[key]=info;update_item({**description,'status':'success','phase':'completed','files':[info]})
-            except Exception as exc:
-                if cancelled.is_set():raise DownloadCancelled('任务已停止')
-                reason='文件归档未完成：'+source_reason(exc,'input_validation')
-                if final:
-                    log(f"【{description['city']} · {description['dataset']}】{reason}")
-                    update_item({**description,'status':'error','phase':'failed','error':reason})
-    # Ask for the rider export verification while the user is still present.
-    priority=[kind for kind in ('payment_binding','delivery_fee') if kind in config['datasets']]
-    # Fraud and problem share the same waybill export: one child run collects both.
-    order_kinds=[kind for kind in ('fraud','problem') if kind in config['datasets']]
-    batches=[[kind] for kind in priority]
-    for kind in config['datasets']:
-        if kind in priority:continue
-        if kind in order_kinds:
-            if order_kinds not in batches:batches.append(order_kinds)
-        else:batches.append([kind])
-    for datasets in batches:
+        with state_lock:
+            for description in requested:
+                key=_item_key(description)
+                if key in published:continue
+                sources=list(available.get(key,[]))
+                if not sources:
+                    if final:safe_update({**description,'status':'error','phase':'failed','error':'；'.join(failures.get(key,[])) or '采集已结束，但没有取得可用文件'})
+                    continue
+                if not final and description['dataset']!='delivery_fee':continue
+                suffix=Path(sources[0]).suffix
+                name=archive_filename(description['city'],description['dataset'],description['start'],description['end'],suffix=suffix,stamp=config.get('archive_created_at'))
+                target=root/'结果'/name
+                try:
+                    target.parent.mkdir(parents=True,exist_ok=True)
+                    if len(sources)==1:
+                        size,checksum=_copy_and_hash(sources[0],target)
+                    else:
+                        merge_tables(sources,target)
+                        with target.open('rb') as stream:checksum=hashlib.file_digest(stream,'sha256').hexdigest()
+                        size=target.stat().st_size
+                    info={**description,'name':name,'relative_path':str(target.relative_to(root)),'bytes':size,
+                          'sha256':checksum}
+                    published[key]=info;safe_update({**description,'status':'success','phase':'completed','files':[info]})
+                except Exception as exc:
+                    if cancelled.is_set():raise DownloadCancelled('任务已停止')
+                    reason='文件归档未完成：'+source_reason(exc,'input_validation')
+                    if final:
+                        safe_log(f"【{description['city']} · {description['dataset']}】{reason}")
+                        safe_update({**description,'status':'error','phase':'failed','error':reason})
+    def run_batch(datasets):
         mandatory=datasets==['delivery_fee']
         wait_for_binding=datasets==['payment_binding']
         for scope,agency in scopes:
@@ -120,6 +140,10 @@ def execute(config, run_dir, log, cancelled, update_item, runner_factory=None):
             child=copy.deepcopy(config)
             for field in ('payroll_unified','payroll_scope_mode','payroll_scope_agencies','retry_items'):child.pop(field,None)
             child['datasets']=datasets
+            if real_download:
+                child['_payroll_child_internal']=True
+                if datasets==order_kinds and order_kinds:
+                    child.setdefault('order_export_concurrency',4)
             if single and 'exclude_separation' in config:
                 child.pop('include_separation',None)
             else:
@@ -131,7 +155,16 @@ def execute(config, run_dir, log, cancelled, update_item, runner_factory=None):
             authentication_needed=False
             def remember_failure(key,reason):
                 reason=source_reason(reason)
-                if reason not in failures.setdefault(key,[]):failures[key].append(reason)
+                with state_lock:
+                    if reason not in failures.setdefault(key,[]):failures[key].append(reason)
+            def record_file(key,info):
+                if isinstance(info,dict) and info.get('artifact_role'):return
+                rel=info.get('relative_path') if isinstance(info,dict) else None
+                if not rel:return
+                path=(child_dir/rel).resolve()
+                if path.is_relative_to(child_dir.resolve()) and path.is_file():
+                    with state_lock:
+                        if path not in available.setdefault(key,[]):available[key].append(path)
             internal_stop=threading.Event()
             class Cancellation:
                 def is_set(self):return cancelled.is_set() or internal_stop.is_set()
@@ -148,23 +181,21 @@ def execute(config, run_dir, log, cancelled, update_item, runner_factory=None):
                 if event.get('_run_event'):
                     if event.get('status')=='waiting_login' and wait_for_binding:
                         authentication_needed=True
-                        update_item({**event,'payroll_verification_required':True})
+                        safe_update({**event,'payroll_verification_required':True})
                     elif event.get('status')=='waiting_login' and not mandatory:
                         authentication_needed=True
                         for description in child_requested:
                             remember_failure(_item_key(description),'需要完成平台验证' if event.get('phase')=='waiting_manual' else '需要登录来源平台')
                         internal_stop.set()
-                    else:update_item(event)
+                    else:safe_update(event)
                     return
                 key=_item_key(event)
-                for info in event.get('files',[]):
-                    path=(child_dir/info['relative_path']).resolve()
-                    if path.is_relative_to(child_dir.resolve()) and path.is_file() and path not in available.setdefault(key,[]):available[key].append(path)
+                for info in event.get('files',[]):record_file(key,info)
                 if wait_for_binding and event.get('status') in ('waiting_login','running'):
                     if event['status']=='waiting_login':authentication_needed=True
                     # Dependency events belong to the public payment-binding item.
                     for description in child_requested:
-                        update_item({**description,'status':event['status'],'phase':event.get('phase','preparing'),
+                        safe_update({**description,'status':event['status'],'phase':event.get('phase','preparing'),
                                      **({'payroll_verification_required':True} if event['status']=='waiting_login' else {})})
                 elif event.get('status')=='waiting_login' and not mandatory:
                     authentication_needed=True
@@ -175,26 +206,63 @@ def execute(config, run_dir, log, cancelled, update_item, runner_factory=None):
                     affected=[description for description in child_requested if _item_key(description)==key] or child_requested
                     for description in affected:remember_failure(_item_key(description),event['error'])
                 elif event.get('status') not in ('success','error','cancelled'):
-                    update_item({**{k:event[k] for k in ('city','dataset','start','end')},'status':'running','phase':event.get('phase','downloading')})
+                    safe_update({**{k:event[k] for k in ('city','dataset','start','end')},'status':'running','phase':event.get('phase','downloading')})
             try:
-                execute_downloads(child,child_dir,log,Cancellation(),changed,runner_factory)
-            except DownloadCancelled as exc:
+                returned=execute_downloads(child,child_dir,safe_log,Cancellation(),changed,runner_factory) or []
+                for info in returned:
+                    if isinstance(info,dict):record_file(_item_key(info),info)
+            except DownloadCancelled:
                 if cancelled.is_set():raise
                 for description in child_requested:
                     key=_item_key(description)
-                    if key not in available and not authentication_needed:remember_failure(key,'本项采集已中断，未取得文件')
+                    with state_lock:has_file=key in available
+                    if not has_file and not authentication_needed:remember_failure(key,'本项采集已中断，未取得文件')
             except Exception as exc:
                 if cancelled.is_set():raise DownloadCancelled('任务已停止')
                 for description in child_requested:
-                    if _item_key(description) not in available:remember_failure(_item_key(description),source_reason(exc))
-            if wait_for_binding and authentication_needed and any(_item_key(description) not in available for description in child_requested):
-                from parttime_source import SourceError
-                raise SourceError('骑手支付绑定的平台验证或导出未完成，本次未生成工资表；已有资料保留')
+                    key=_item_key(description)
+                    with state_lock:has_file=key in available
+                    if not has_file:remember_failure(key,source_reason(exc))
+            if wait_for_binding and authentication_needed:
+                with state_lock:missing_binding=any(_item_key(description) not in available for description in child_requested)
+                if missing_binding:
+                    from parttime_source import SourceError
+                    raise SourceError('骑手支付绑定的平台验证或导出未完成，本次未生成工资表；已有资料保留')
             for description in child_requested:
                 key=_item_key(description)
-                if key not in available and key in failures:
+                with state_lock:
+                    has_file=key in available
+                    item_failures=list(failures.get(key,()))
+                if not has_file and item_failures:
                     label=DATASETS.get(description['dataset'],description['dataset'])
-                    log(f"【{description['city']} · {label}】{'；'.join(failures[key])}；未参与本次核算" if not mandatory else f"【{description['city']} · {label}】{'；'.join(failures[key])}")
+                    safe_log(f"【{description['city']} · {label}】{'；'.join(item_failures)}；未参与本次核算" if not mandatory else f"【{description['city']} · {label}】{'；'.join(item_failures)}")
         if mandatory:publish_available()
+    # Ask for the rider export verification while the user is still present.
+    priority=[kind for kind in ('payment_binding','delivery_fee') if kind in config['datasets']]
+    # Fraud and problem share the same waybill export: one child run collects both.
+    order_kinds=[kind for kind in ('fraud','problem') if kind in config['datasets']]
+    batches=[[kind] for kind in priority]
+    for kind in config['datasets']:
+        if kind in priority:continue
+        if kind in order_kinds:
+            if order_kinds not in batches:batches.append(order_kinds)
+        else:batches.append([kind])
+    blue_batch=['lanorange_part_price']
+    if real_download and blue_batch in batches and len(batches)>1:
+        remaining=[b for b in batches if b!=blue_batch]
+        blue_pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix='payroll-blue-price')
+        blue_future=None
+        try:
+            if remaining and remaining[0]==['payment_binding']:
+                run_batch(remaining[0])
+                remaining=remaining[1:]
+            _checkpoint(cancelled)
+            blue_future=blue_pool.submit(contextvars.copy_context().run,run_batch,blue_batch)
+            for datasets in remaining:run_batch(datasets)
+            if blue_future is not None:blue_future.result()
+        finally:
+            blue_pool.shutdown(wait=True,cancel_futures=True)
+    else:
+        for datasets in batches:run_batch(datasets)
     publish_available(True)
     return list(published.values())

@@ -496,10 +496,74 @@ def csv_encoding(path):
     raise SourceError("代理商 CSV 编码或表头无法识别")
 
 
+def _validate_daily_polars(path, plan, encoding):
+    import polars as pl
+    path = Path(path)
+    required = ("加盟商ID", "账单时间", "骑手ID", "金额")
+    with path.open(encoding=encoding, newline="") as source:
+        headers = next(csv.reader(source), None)
+    if not headers or not set(required).issubset(headers) or len(set(headers)) != len(headers):
+        raise SourceError("代理商账单缺少关键表头或列重名")
+    frame = pl.read_csv(
+        path,
+        columns=list(required),
+        infer_schema_length=0,
+        null_values=[],
+        truncate_ragged_lines=False,
+        rechunk=False,
+    )
+    if frame.is_empty():
+        return {"rows": 0, "status": "empty", "encoding": encoding}
+    if any(frame[col].is_null().any() for col in required):
+        raise ValueError("missing required column value")
+    all_blank = (
+        (frame["加盟商ID"] == "")
+        & (frame["账单时间"] == "")
+        & (frame["骑手ID"] == "")
+        & (frame["金额"] == "")
+    )
+    if all_blank.any():
+        raise ValueError("blank candidate row requires full-row check")
+    for value in frame["加盟商ID"].unique().to_list():
+        if identifier(value) != plan.agency_id:
+            raise SourceError("代理商账单包含非目标城市数据")
+    iso_ts = r"^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?$"
+    time_col = frame["账单时间"].str.strip_chars()
+    bad_ts = ~time_col.str.contains(iso_ts)
+    if bad_ts.any():
+        for raw_val in frame.filter(bad_ts)["账单时间"].unique().to_list():
+            date = parse_date(raw_val).isoformat()
+            if not plan.start <= date <= plan.end:
+                raise SourceError("代理商账单日期超出申请名单范围")
+        valid_dates = frame.filter(~bad_ts)["账单时间"].str.strip_chars().str.slice(0, 10).unique().to_list()
+    else:
+        valid_dates = time_col.str.slice(0, 10).unique().to_list()
+    for day_str in valid_dates:
+        date = parse_date(day_str).isoformat()
+        if not plan.start <= date <= plan.end:
+            raise SourceError("代理商账单日期超出申请名单范围")
+    for rid in frame["骑手ID"].unique().to_list():
+        if not identifier(rid):
+            raise SourceError("代理商账单的骑手ID或金额缺失")
+    for amt in frame["金额"].unique().to_list():
+        if money(amt) is None:
+            raise SourceError("代理商账单的骑手ID或金额缺失")
+    count = frame.height
+    return {"rows": count, "status": "empty" if count == 0 else "validated", "encoding": encoding}
+
+
 def validate_daily(path, plan):
+    path = Path(path)
     encoding = csv_encoding(path)
+    if encoding == "utf-8-sig" and path.stat().st_size >= 512 * 1024:
+        try:
+            return _validate_daily_polars(path, plan, encoding)
+        except SourceError:
+            raise
+        except Exception:
+            pass
     count = 0
-    with Path(path).open(encoding=encoding, newline="") as source:
+    with path.open(encoding=encoding, newline="") as source:
         reader = csv.DictReader(source)
         required = {"加盟商ID", "账单时间", "骑手ID", "金额"}
         if not required.issubset(reader.fieldnames or []) or len(set(reader.fieldnames)) != len(reader.fieldnames):

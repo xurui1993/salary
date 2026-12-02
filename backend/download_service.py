@@ -733,6 +733,22 @@ def _hash(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def _copy_and_hash(source, target, chunk_size=4 * 1024 * 1024):
+    source, target = Path(source), Path(target)
+    digest = hashlib.sha256()
+    written = 0
+    with source.open("rb") as src, target.open("wb") as dst:
+        while True:
+            chunk = src.read(chunk_size)
+            if not chunk:
+                break
+            digest.update(chunk)
+            dst.write(chunk)
+            written += len(chunk)
+    shutil.copystat(source, target)
+    return written, digest.hexdigest()
+
+
 def _rider_source_file(info, raw, kind, plan):
     """Require the adapter's exact city/period and validated file receipt."""
     if (not isinstance(info, dict) or info.get("dataset") != kind
@@ -1038,7 +1054,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                 raise BillCollectionError("取分离过滤不能就地覆盖原文件")
             filtered_path, separation = separation_filter.filter_table(
                 path, description['dataset'], include, path.parent,
-                skip_unchanged=description['dataset'] == 'rider_monthly')
+                skip_unchanged=True)
             if filtered_path != path:
                 derived = filtered_path
                 path = filtered_path
@@ -1103,12 +1119,16 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                 step_created.append(target)
                 if config.get('result_layout') == 3 and description['dataset'] in ('payment_binding','abnormal_followup','abnormal_riders','lanorange_summary','invitation_summary'):
                     os.replace(path,target)
+                    target_hash = source_hash
                 else:
                     shutil.copy2(path, target)
-            target_hash = _hash(target)
+                    target_hash = _hash(target)
+            else:
+                target_hash = source_hash
             if target.stat().st_size != source_size or target_hash != source_hash:
                 raise BillCollectionError("归档成品与已校验原文件不一致，未发布文件")
-            if target.suffix.lower() == '.xlsx' and not description.get('skip_excel_format'):
+            if (target.suffix.lower() == '.xlsx' and not description.get('skip_excel_format')
+                    and not config.get('_payroll_child_internal')):
                 from excel_formatter import format_workbook
                 format_workbook(target, log=progress_log)
                 source_size = target.stat().st_size
@@ -1989,6 +2009,58 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                             source_paths[kind] = result['path']
                                     if errors:
                                         raise errors[0]
+                                elif (config.get('task_kind') == 'payroll_source'
+                                      and runner_factory is None
+                                      and getattr(runner, 'parallel_sources', False) is True):
+                                    from concurrent.futures import ThreadPoolExecutor
+                                    import contextvars
+                                    # 先单路完成骑手信息导出以确认登录与短信导出验证，随后并行采集其余两项风神资料与外部平台资料。
+                                    first_kind = kinds[0]
+                                    _checkpoint(cancelled)
+                                    first_raw = directory / first_kind
+                                    first_info = runner.rider_source(plans[first_kind], first_raw, first_kind)
+                                    source_paths[first_kind] = _rider_source_file(
+                                        first_info, first_raw, first_kind, plans[first_kind])
+                                    rest_kinds = kinds[1:]
+                                    extra_lanes = runner.lanes(1 + len(rest_kinds))[1:]
+                                    def _bg_material_log(message, *args, **kwargs):
+                                        progress_log('[资料] ' + str(message), *args, **kwargs)
+                                    bg_sources = BindingSources(
+                                        root / '原始资料' / '支付绑定公共来源', _bg_material_log, cancelled)
+                                    def _fetch_rider_lane(lane, kind):
+                                        with lane.capture() as messages:
+                                            try:
+                                                source_raw = directory / kind
+                                                info = lane.rider_source(plans[kind], source_raw, kind)
+                                                path = _rider_source_file(info, source_raw, kind, plans[kind])
+                                                return {'path': path, 'logs': list(messages)}
+                                            except Exception as exc:
+                                                return {'error': exc, 'logs': list(messages)}
+                                    with ThreadPoolExecutor(max_workers=len(rest_kinds) + 3,
+                                                            thread_name_prefix='payroll-binding') as p_pool:
+                                        rider_futs = {
+                                            kind: p_pool.submit(
+                                                contextvars.copy_context().run,
+                                                _fetch_rider_lane, extra_lanes[idx], kind)
+                                            for idx, kind in enumerate(rest_kinds)
+                                        }
+                                        emp_fut = p_pool.submit(contextvars.copy_context().run, bg_sources.employees)
+                                        prx_fut = p_pool.submit(contextvars.copy_context().run, bg_sources.proxies, month)
+                                        bnl_fut = p_pool.submit(contextvars.copy_context().run, bg_sources.benlai)
+                                        rider_errors = []
+                                        for kind in rest_kinds:
+                                            res = rider_futs[kind].result()
+                                            for message, args, kwargs in res.get('logs', ()):
+                                                progress_log(message, *args, **kwargs)
+                                            if 'error' in res:
+                                                rider_errors.append(res['error'])
+                                            else:
+                                                source_paths[kind] = res['path']
+                                        if rider_errors:
+                                            raise rider_errors[0]
+                                        employees = emp_fut.result()
+                                        proxies = prx_fut.result()
+                                        benlai = bnl_fut.result()
                                 else:
                                     for kind in kinds:
                                         _checkpoint(cancelled)
@@ -2024,7 +2096,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                     employees = binding_sources.employees()
                                     proxies = binding_sources.proxies(month)
                                     benlai = binding_sources.benlai()
-                            if not materials and config.get('task_kind') == 'payroll_source':
+                            if not materials and config.get('task_kind') == 'payroll_source' and employees is None:
                                 employees = binding_sources.employees()
                                 proxies = binding_sources.proxies(month)
                                 benlai = binding_sources.benlai()
@@ -2228,6 +2300,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                     selected_kinds={DATASETS[k] for k in order_selected},
                                     separation_include=separation_include,
                                     issue_rules=issue_rules_for_city,
+                                    problem_csv_only=bool(config.get('_payroll_child_internal')),
                                     **({"prepared_slices": prepared} if prepared is not None else {}))
                             if pipeline is not None:
                                 pipeline.complete()
@@ -2242,12 +2315,13 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                             for kind in order_selected:
                                 if kind == "problem":
                                     paths = problem_paths(generated, city)
-                                    for role, label, key in (("problem_summary", "问题单汇总", "summary"),
-                                                             ("problem_detail", "问题单明细", "detail")):
-                                        staged.append(publish(
-                                            paths[key], output,
-                                            {**item(city, kind), "artifact_role": role, "pre_formatted": True,
-                                             "filename": f"{city}_{label}_{plan.start}至{plan.end}.xlsx"}))
+                                    if not config.get('_payroll_child_internal'):
+                                        for role, label, key in (("problem_summary", "问题单汇总", "summary"),
+                                                                 ("problem_detail", "问题单明细", "detail")):
+                                            staged.append(publish(
+                                                paths[key], output,
+                                                {**item(city, kind), "artifact_role": role, "pre_formatted": True,
+                                                 "filename": f"{city}_{label}_{plan.start}至{plan.end}.xlsx"}))
                                     # Payroll reads the original eight-column CSV; it is not a user deliverable.
                                     staged.append(publish(
                                         paths["csv"], output,

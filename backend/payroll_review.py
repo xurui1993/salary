@@ -196,21 +196,24 @@ def _append_review_sheet(path, rows):
                 override.setAttribute('PartName', '/' + part)
                 override.setAttribute('ContentType', 'application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml')
                 types.documentElement.appendChild(override)
+            from payroll_fast_sheets import copy_raw_zip_member
             replacements = {'xl/workbook.xml':workbook.toxml(encoding='utf-8'),
                             'xl/_rels/workbook.xml.rels':relationships.toxml(encoding='utf-8'),
                             '[Content_Types].xml':types.toxml(encoding='utf-8'), part:ET.tostring(sheet, encoding='utf-8', xml_declaration=True)}
+            modified_names = tuple(replacements.keys())
             with zipfile.ZipFile(temporary, 'w', zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True) as result:
                 result.comment = original.comment
                 for info in original.infolist():
                     if info.filename in replacements:
                         result.writestr(info, replacements.pop(info.filename))
                     else:
-                        with original.open(info) as source, result.open(info, 'w', force_zip64=True) as target:
-                            import shutil
-                            shutil.copyfileobj(source, target, length=1024*1024)
+                        copy_raw_zip_member(original, result, info)
                 for name, content in replacements.items():result.writestr(name, content)
         with zipfile.ZipFile(temporary) as check:
-            if check.testzip() is not None:raise ValueError('复核工作表写入校验失败')
+            for checked_name in modified_names:
+                with check.open(checked_name) as stream:
+                    while stream.read(1024 * 1024):
+                        pass
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)

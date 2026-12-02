@@ -130,9 +130,10 @@ class DeliveryStore:
                 source = original.resolve()
                 if not source.is_file() or original.is_symlink() or source != original.absolute():
                     raise ValueError('交付来源文件不存在')
-                checksum = entry.get('sha256') or digest(source)
+                actual_checksum = digest(source)
+                checksum = entry.get('sha256') or actual_checksum
                 length = entry.get('bytes', source.stat().st_size)
-                if source.stat().st_size != length or digest(source) != checksum:
+                if source.stat().st_size != length or actual_checksum != checksum:
                     raise ValueError('交付来源校验失败，原文件保留')
                 name = leaf(entry.get('name') or source.name)
                 city = entry.get('city','')
@@ -197,7 +198,7 @@ class DeliveryStore:
                     if target.stat().st_size != length or digest(target) != checksum:
                         raise ValueError('交付文件已变化，未覆盖')
                 elif source != target:
-                    self._transfer(source,target,checksum,length,move)
+                    self._transfer(source,target,checksum,length,move,True)
                 with self.db() as db:
                     db.execute('INSERT OR REPLACE INTO artifacts VALUES (?,?,?,?,?,?)',
                                (entry['run_id'],entry['id'],key,str(target),checksum,length))
@@ -216,17 +217,19 @@ class DeliveryStore:
                 db.execute('UPDATE deliveries SET include_manifest=? WHERE key=?',(int(include_manifest),key))
             return folder
 
-    def _transfer(self, source, target, checksum, length, move):
-        if source.is_symlink() or source.stat().st_size!=length or digest(source)!=checksum:
+    def _transfer(self, source, target, checksum, length, move, verified=False):
+        if source.is_symlink() or source.stat().st_size!=length or (not verified and digest(source)!=checksum):
             raise ValueError('转移前文件校验失败')
         transaction = uuid.uuid4().hex
         with self.db() as db:
             db.execute('INSERT INTO moves VALUES (?,?,?,?,?,0)',(transaction,str(source),str(target),checksum,length))
+        renamed_in_place = False
         if move:
             # Workspaces and delivery folders normally share a disk. A cross-disk
             # copy is verified before the original is removed.
             try:
                 os.replace(source,target)
+                renamed_in_place = True
             except OSError:
                 if target.exists():
                     raise
@@ -236,7 +239,7 @@ class DeliveryStore:
                 source.unlink()
         else:
             shutil.copy2(source,target)
-        if target.stat().st_size != length or digest(target) != checksum:
+        if target.stat().st_size != length or (not renamed_in_place and digest(target) != checksum):
             raise ValueError('交付校验失败')
         with self.db() as db:
             db.execute('UPDATE moves SET committed=1 WHERE id=?',(transaction,))

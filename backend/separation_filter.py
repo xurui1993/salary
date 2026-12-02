@@ -60,7 +60,80 @@ def filter_table(path, dataset, include, output_dir, skip_unchanged=False):
     raise BillCollectionError('取分离过滤仅支持 CSV/XLSX 成品：' + path.name)
 
 
+_STDLIB_CSV_READER = csv.reader
+_MARK_UTF8 = MARK.encode('utf-8')
+
+
+def _fast_csv_scan_no_mark(path, column):
+    with path.open('rb') as stream:
+        first_line = stream.readline()
+        if not first_line:
+            raise BillCollectionError('成品为空，无法执行取分离过滤：' + path.name)
+        header = next(_STDLIB_CSV_READER([first_line.decode('utf-8-sig')]), None)
+        if not header:
+            raise BillCollectionError('成品为空，无法执行取分离过滤：' + path.name)
+        if column not in header:
+            raise _missing(path, column)
+        overlap = b''
+        newlines = 0
+        last_byte = b'\n'
+        has_body = False
+        chunk_size = 4 * 1024 * 1024
+        tail_len = len(_MARK_UTF8) - 1
+        while True:
+            chunk = stream.read(chunk_size)
+            if not chunk:
+                break
+            has_body = True
+            window = overlap + chunk
+            if (_MARK_UTF8 in window or b'"' in chunk
+                    or b'\n\n' in window or b'\n\r\n' in window):
+                return None
+            newlines += chunk.count(b'\n')
+            last_byte = chunk[-1:]
+            overlap = chunk[-tail_len:] if len(chunk) >= tail_len else window[-tail_len:]
+        if not has_body:
+            return 0, 0
+        if last_byte not in (b'\n', b'\r'):
+            newlines += 1
+        return newlines, 0
+
+
 def _csv_scan(path, column, include):
+    if csv.reader is _STDLIB_CSV_READER and path.stat().st_size >= 512 * 1024:
+        if include is False:
+            try:
+                fast = _fast_csv_scan_no_mark(path, column)
+                if fast is not None:
+                    return fast
+            except BillCollectionError:
+                raise
+            except Exception:
+                pass
+        try:
+            import polars as pl
+            with path.open(encoding='utf-8-sig', newline='') as stream:
+                header = next(_STDLIB_CSV_READER(stream), None)
+            if header is None:
+                raise BillCollectionError('成品为空，无法执行取分离过滤：' + path.name)
+            if column not in header:
+                raise _missing(path, column)
+            if len(set(header)) == len(header):
+                df = pl.read_csv(
+                    path,
+                    columns=[column],
+                    infer_schema_length=0,
+                    null_values=[],
+                    truncate_ragged_lines=False,
+                    rechunk=False,
+                )
+                has_mark = df[column].str.contains(MARK, literal=True)
+                dropped = int((~has_mark).sum()) if include else int(has_mark.sum())
+                return df.height, dropped
+        except BillCollectionError:
+            raise
+        except Exception:
+            pass
     with path.open(encoding='utf-8-sig', newline='') as stream:
         rows = csv.reader(stream)
         header = next(rows, None)

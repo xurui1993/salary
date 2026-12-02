@@ -57,10 +57,70 @@ def safe_read_excel(io, **kwargs):
     except:
         return read_excel(io, **kwargs)
 
-def safe_parse_date(s):
-    # 处理逻辑：处理时间戳、日期字符串格式转换与周期计算
-    if not isinstance(s, pd.Series):
-        s = pd.Series(s)
+def _detect_csv_encodings(file_path):
+    import codecs
+    try:
+        with open(file_path, 'rb') as fp:
+            sample = fp.read(65536)
+        if sample.startswith(b'\xef\xbb\xbf'):
+            return ('utf-8-sig', 'gbk')
+        codecs.getincrementaldecoder('utf-8-sig')().decode(sample, final=False)
+        return ('utf-8-sig', 'gbk')
+    except UnicodeDecodeError:
+        return ('gbk', 'utf-8-sig')
+    except Exception:
+        return ('gbk', 'utf-8')
+
+
+def _fast_read_ordinary_delivery_csv(file_path):
+    import codecs
+    import csv as _csv
+    import polars as pl
+    from payroll_performance import current_session
+    path = Path(file_path) if 'Path' in globals() else __import__('pathlib').Path(file_path)
+    if path.stat().st_size < 4 * 1024 * 1024:
+        return None
+    with path.open('rb') as stream:
+        sample = stream.read(65536)
+    try:
+        codecs.getincrementaldecoder('utf-8-sig')().decode(sample, final=False)
+    except UnicodeDecodeError:
+        return None
+    with path.open(encoding='utf-8-sig', newline='') as stream:
+        raw_header = next(_csv.reader(stream), None)
+    if not raw_header or len(raw_header) <= 15 or len(set(raw_header)) != len(raw_header):
+        return None
+    stripped_set = {str(h).strip() for h in raw_header}
+    if not {'账单时间', '团队名称', '骑手ID', '骑手名称', '运单号'}.issubset(stripped_set):
+        return None
+    keep_names = {
+        '账单时间', '团队ID', '团队名称', '骑手ID', '骑手名称', '详情', '订单号', '运单号',
+        '业务交易时间', '订单来源', '标品', '门店ID', '门店名称', '订单标签', '基础配送费',
+    }
+    selected_cols = [h for h in raw_header if str(h).strip() in keep_names]
+    session = current_session()
+    checksum = session.fingerprint(path) if session is not None else ""
+    with timed("read_csv_seconds", "读取核算资料：" + path.name):
+        pl_df = pl.read_csv(
+            path,
+            columns=selected_cols,
+            infer_schema_length=0,
+            null_values=[],
+            truncate_ragged_lines=True,
+            rechunk=True,
+        )
+        pl_df = pl_df.with_columns(pl.all().str.strip_chars(' ="\t\r\n'))
+        pdf = pl_df.to_pandas()
+    if session is not None:
+        if session.fingerprint(path) != checksum:
+            raise ValueError("核算资料在读取期间发生变化，已停止")
+        session.misses += 1
+    for col in pdf.columns:
+        pdf[col] = pdf[col].astype(object)
+    return pdf
+
+
+def _parse_date_core(s):
     s_numeric = pd.to_numeric(s, errors='coerce')
     is_excel_date = s_numeric.notna() & (s_numeric > 30000) & (s_numeric < 60000)
     res = pd.Series(index=s.index, dtype='datetime64[ns]')
@@ -70,6 +130,20 @@ def safe_parse_date(s):
     if normal_dates.any():
         res.loc[normal_dates] = pd.to_datetime(s[normal_dates], errors='coerce')
     return res
+
+
+def safe_parse_date(s):
+    # 处理逻辑：处理时间戳、日期字符串格式转换与周期计算
+    if not isinstance(s, pd.Series):
+        s = pd.Series(s)
+    if len(s) > 1024:
+        uniques = s.dropna().unique()
+        if 0 < len(uniques) and len(uniques) * 4 < len(s):
+            u_series = pd.Series(uniques)
+            parsed = _parse_date_core(u_series)
+            mapping = dict(zip(uniques, parsed))
+            return s.map(mapping)
+    return _parse_date_core(s)
 
 def _norm_daily_key(date_v, rid_v, site_v):
     # 日维度单量防重拦截主键归一：日期→YYYY/MM/DD；骑手ID 去浮点 .0；站点去空格
@@ -247,40 +321,57 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
         except ValueError:
             return val_str
 
+    import re
+    _norm_re1 = re.compile(r'^(\d{4})[-/年\.](\d{1,2})[-/月\.](\d{1,2})日?$')
+    _norm_re2 = re.compile(r'^(\d{1,2})[-/月\.](\d{1,2})日?$')
+    _norm_date_cache = {}
+
     def _norm_date(val):
         # 处理逻辑：数据规范化清洗，去除空值及格式错误的数据记录
-        if pd.isna(val) or val is None: return ""
-        
+        if val is None:
+            return ""
+        t_val = type(val)
+        if t_val in (str, int, float):
+            if t_val is float and val != val:
+                return ""
+            cached = _norm_date_cache.get(val)
+            if cached is not None:
+                return cached
+        elif pd.isna(val):
+            return ""
+
+        res = None
         # Add parsing for 4xxxx numeric dates commonly found in Excel via parse_date logic
         try:
             num_val = float(val)
             if 30000 < num_val < 60000:
                 dt = pd.to_datetime(num_val, origin='1899-12-30', unit='D')
-                return dt.strftime('%Y-%m-%d')
-        except:
+                res = dt.strftime('%Y-%m-%d')
+        except Exception:
             pass
-            
-        if isinstance(val, pd.Timestamp) or type(val).__name__ == 'datetime':
-            return val.strftime('%Y-%m-%d')
-            
-        s = str(val).strip().split(' ')[0].replace('/', '-')
-        # pad single digits
-        parts = s.split('-')
-        if len(parts) == 3:
-            s = f"{parts[0]}-{parts[1].zfill(2)}-{parts[2].zfill(2)}"
-        
-        import re
-        
-        match1 = re.match(r'^(\d{4})[-/年\.](\d{1,2})[-/月\.](\d{1,2})日?$', s)
-        if match1:
-            return f"{match1.group(1)}-{int(match1.group(2)):02d}-{int(match1.group(3)):02d}"
-            
-        match2 = re.match(r'^(\d{1,2})[-/月\.](\d{1,2})日?$', s)
-        if match2:
-            year = datetime.now().year
-            return f"{year}-{int(match2.group(1)):02d}-{int(match2.group(2)):02d}"
-            
-        return s
+
+        if res is None:
+            if isinstance(val, pd.Timestamp) or t_val.__name__ == 'datetime':
+                res = val.strftime('%Y-%m-%d')
+            else:
+                s = str(val).strip().split(' ')[0].replace('/', '-')
+                parts = s.split('-')
+                if len(parts) == 3:
+                    s = f"{parts[0]}-{parts[1].zfill(2)}-{parts[2].zfill(2)}"
+                match1 = _norm_re1.match(s)
+                if match1:
+                    res = f"{match1.group(1)}-{int(match1.group(2)):02d}-{int(match1.group(3)):02d}"
+                else:
+                    match2 = _norm_re2.match(s)
+                    if match2:
+                        year = datetime.now().year
+                        res = f"{year}-{int(match2.group(1)):02d}-{int(match2.group(2)):02d}"
+                    else:
+                        res = s
+
+        if t_val in (str, int, float) and len(_norm_date_cache) < 32768:
+            _norm_date_cache[val] = res
+        return res
 
     def get_id_name(row_series):
         # 处理逻辑：获取并返回所需的系统状态或计算数据
@@ -1388,6 +1479,13 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
         files_to_process.sort(key=lambda x: sort_priority.get(x[1], 99))
         
         rider_wtd_deductions = {} # { rider_id: { matched_item: amount } }
+        _valid_dates_by_rider = {}
+        for _vrd in valid_riders_dates:
+            if "|" in _vrd:
+                _vr, _vd = _vrd.split("|", 1)
+                _valid_dates_by_rider.setdefault(_vr, set()).add(_vd)
+        _rid_str_cache = {}
+        _empty_date_set = frozenset()
 
         for file_path, kw in files_to_process:
             phase("source_loading", "加载核算业务资料")
@@ -1402,37 +1500,70 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                     and "配送费" not in wb_name
                 )
 
+                _pre_stripped_csv = False
                 if is_price_archive or is_payment_binding or is_rider_bill_only:
                     df_source = pd.DataFrame()
                 elif file_path.lower().endswith('.csv'):
                     is_csv_source = True
-                    try:
-                        df_source = read_csv(file_path, encoding='gbk', dtype=str, low_memory=False)
-                        if len(df_source.columns) <= 2: df_source = read_csv(file_path, encoding='gbk', sep='\t',
-                                                                                dtype=str)
-                    except UnicodeDecodeError:
-                        df_source = read_csv(file_path, encoding='utf-8', dtype=str, low_memory=False)
-                        if len(df_source.columns) <= 2: df_source = read_csv(file_path, encoding='utf-8', sep='\t',
-                                                                                dtype=str)
+                    df_source = None
+                    if (not is_xiaoxiang) and ("配送费" in wb_name) and ("欺诈单" not in wb_name):
+                        try:
+                            df_source = _fast_read_ordinary_delivery_csv(file_path)
+                            if df_source is not None:
+                                _pre_stripped_csv = True
+                        except ValueError:
+                            raise
+                        except Exception:
+                            df_source = None
+                    if df_source is None:
+                        enc_first, enc_second = _detect_csv_encodings(file_path)
+                        try:
+                            df_source = read_csv(file_path, encoding=enc_first, dtype=str, low_memory=False)
+                            if len(df_source.columns) <= 2:
+                                df_source = read_csv(file_path, encoding=enc_first, sep='\t', dtype=str)
+                        except UnicodeDecodeError:
+                            df_source = read_csv(file_path, encoding=enc_second, dtype=str, low_memory=False)
+                            if len(df_source.columns) <= 2:
+                                df_source = read_csv(file_path, encoding=enc_second, sep='\t', dtype=str)
                 else:
                     is_csv_source = False
-                    df_source = read_excel(file_path, dtype=object)
+                    df_source = None
+                    if file_path.lower().endswith('.xlsx') and os.path.getsize(file_path) >= 512 * 1024:
+                        try:
+                            df_source, _ = fast_read_excel_str_df(file_path, sheet_name=0)
+                            _pre_stripped_csv = True
+                        except (FastSheetFallback, ValueError) as e_fast:
+                            if isinstance(e_fast, ValueError) and "发生变化" in str(e_fast):
+                                raise
+                            df_source = None
+                        except Exception:
+                            df_source = None
+                    if df_source is None:
+                        df_source = read_excel(file_path, dtype=object)
 
                 if not (is_price_archive or is_payment_binding or is_rider_bill_only):
                     is_csv_file = file_path.lower().endswith('.csv')
                     for col in df_source.columns:
-                        col_type = df_source[col].dtype
-                        if is_csv_file and pd.api.types.is_object_dtype(col_type):
-                            df_source[col] = df_source[col].fillna("").str.strip(' ="\t\r\n')
-                        elif pd.api.types.is_object_dtype(col_type):
-                            df_source[col] = df_source[col].apply(_safe_str_apply)
+                        if not _pre_stripped_csv:
+                            col_type = df_source[col].dtype
+                            if is_csv_file and pd.api.types.is_object_dtype(col_type):
+                                df_source[col] = df_source[col].fillna("").str.strip(' ="\t\r\n')
+                            elif pd.api.types.is_object_dtype(col_type):
+                                df_source[col] = df_source[col].apply(_safe_str_apply)
 
                         if pd.api.types.is_object_dtype(df_source[col]):
-                            sample = df_source[col].dropna()
-                            sample = sample[sample != ""]
-                            if not sample.empty:
-                                max_len = sample.head(1000).str.len().max()
-                                if max_len >= 15:
+                            head_slice = df_source[col].iloc[:4096]
+                            head_non_empty = [
+                                x for x in head_slice
+                                if x is not None and x != "" and not (isinstance(x, float) and x != x)
+                            ][:1000]
+                            if head_non_empty:
+                                if max(len(str(x)) for x in head_non_empty) >= 15:
+                                    continue
+                                try:
+                                    for hx in head_non_empty[:64]:
+                                        float(hx)
+                                except (ValueError, TypeError):
                                     continue
 
                         try:
@@ -1550,8 +1681,16 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                         r_vals = df_source.iloc[:, rider_col].values
                         d_vals = df_source.iloc[:, date_col].values
                     
-                        # 极速版：列表推导式
-                        rider_list = [str(x).replace('.0', '').strip() for x in r_vals]
+                        # 极速版：缓存去重归一化
+                        rider_list = []
+                        _get_rid = _rid_str_cache.get
+                        for x in r_vals:
+                            rc = _get_rid(x)
+                            if rc is None:
+                                rc = str(x).replace('.0', '').strip()
+                                if len(_rid_str_cache) < 32768:
+                                    _rid_str_cache[x] = rc
+                            rider_list.append(rc)
                         date_list = [_norm_date(x)[:10] for x in d_vals]
                     
                         col_names_str = [str(c).lower() for c in df_source.columns]
@@ -1560,10 +1699,15 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
 
                         # Check name uniqueness before filtering out non-applicants.
                         if match_key == "配送费" and team_col_idx >= 0 and name_col_idx >= 0:
+                            _seen_dn = set()
                             for rid, date, team, name in zip(rider_list, date_list,
                                                              df_source.iloc[:, team_col_idx], df_source.iloc[:, name_col_idx]):
-                                record_daily_name(source_name_riders, date, team, name, rid)
-                        mask_valid = [f"{r}|{d}" in valid_riders_dates for r, d in zip(rider_list, date_list)]
+                                _dn_key = (date, team, name, rid)
+                                if _dn_key not in _seen_dn:
+                                    _seen_dn.add(_dn_key)
+                                    record_daily_name(source_name_riders, date, team, name, rid)
+                        _get_vset = _valid_dates_by_rider.get
+                        mask_valid = [d in _get_vset(r, _empty_date_set) for r, d in zip(rider_list, date_list)]
                         df_source = df_source.loc[mask_valid].copy()
                     except Exception as e:
                         log(f"拦截点: 数据流水线捕获错误 {str(e)}", "WARN")
@@ -1633,7 +1777,9 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                         df_source = df_source.loc[:, cols_to_keep].copy()
                 
                     if '运单号' in df_source.columns:
-                        df_source['运单号'] = df_source['运单号'].apply(clean_wb_str)
+                        _wb_s = df_source['运单号'].fillna('').astype(str).str.strip().str.lstrip("'")
+                        _wb_s = _wb_s.mask(_wb_s.str.lower() == 'nan', '')
+                        df_source['运单号'] = _wb_s.str.removesuffix('.0')
 
                     # 小象是配送统计数据而非运单明细，无需生成 是否欺诈单/运单状态/状态 三列
                     if not is_xiaoxiang:

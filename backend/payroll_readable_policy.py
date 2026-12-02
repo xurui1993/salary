@@ -1,6 +1,7 @@
 """User-selected policy: readable template + delivery; other inputs are optional."""
 import copy
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 import shutil
 from types import SimpleNamespace
@@ -51,7 +52,13 @@ def collect(folder,state,manager):
         if parts:
             try:
                 target=destination/((('UB骑手账单_cleaned_'+state['plan']['month']) if kind=='rider_monthly' else LABELS[kind])+parts[0].suffix)
-                merge_tables(parts,target)
+                if len(parts)==1:
+                    target.parent.mkdir(parents=True,exist_ok=True)
+                    if target.exists():target.unlink()
+                    try:os.link(parts[0],target)
+                    except OSError:shutil.copy2(parts[0],target)
+                else:
+                    merge_tables(parts,target)
                 state['items'][kind]={'label':old['label'],'status':'ready','file':str(target.relative_to(folder/'input'))}
                 continue
             except Exception as exc:reasons.append('资料整理失败：'+source_reason(exc,'input_validation'))
@@ -106,7 +113,8 @@ def capture_rules(folder,state,root):
     names={}
     for path in [folder/'input'/state['plan']['template'],folder/'input'/state['items']['delivery_fee']['file']]:
         try:
-            for _,name,_,code in affiliations(path,True,'申请名单' if path.name==Path(state['plan']['template']).name else None):
+            is_tpl = path.name==Path(state['plan']['template']).name
+            for _,name,_,code in affiliations(path,True,'申请名单' if is_tpl else None,unique_only=not is_tpl):
                 if name:names.setdefault(name,code)
         except SourceError:continue
     rows=[];sources=[];zero=[]
