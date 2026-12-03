@@ -163,6 +163,29 @@ class PayrollPerformanceTests(unittest.TestCase):
   self.assertEqual(workbook_contract(a),workbook_contract(b))
   df_fast,chosen=fast_read_excel_str_df(b,prefer_sheet_keywords=('配送单',))
   self.assertEqual(chosen,'配送单');self.assertEqual(df_fast.iloc[0,0],'0001');self.assertEqual(df_fast.iloc[2,2],'20000000000')
+ def test_process_pool_allowed_rejects_daemonic_calculation_worker(self):
+  import multiprocessing
+  from types import SimpleNamespace
+  from payroll_fast_sheets import process_pool_allowed
+  with patch.object(multiprocessing,'current_process',return_value=SimpleNamespace(daemon=True)):
+   self.assertFalse(process_pool_allowed())
+  with patch.object(multiprocessing,'current_process',return_value=SimpleNamespace(daemon=False)):
+   self.assertTrue(process_pool_allowed())
+ def test_deferred_delivery_writer_falls_back_inside_daemonic_process(self):
+  from payroll_fast_sheets import DeferredDeliveryWriter
+  frame=pd.DataFrame({'编号':['1001','1002','1003'],'金额':[1,2,3]})
+  book=Workbook();ws=book.active;ws.title='配送单';ws.append(list(frame.columns))
+  writer=DeferredDeliveryWriter(self.root/'scratch')
+  with patch('payroll_fast_sheets.process_pool_allowed',return_value=False), \
+       patch('payroll_fast_sheets.PARALLEL_STAGE_MIN_ROWS',0), \
+       patch('payroll_fast_sheets.ProcessPoolExecutor',side_effect=AssertionError('必须禁止创建子进程')):
+   writer.stage_dataframe(ws,'配送单',frame)
+   target=self.root/'daemonic.xlsx';writer.save_workbook(book,target)
+  loaded=load_workbook(target)
+  try:
+   self.assertEqual(loaded['配送单']['A2'].value,'1001')
+   self.assertEqual(loaded['配送单']['B4'].value,3)
+  finally:loaded.close()
  def test_deferred_delivery_writer_probes_wide_ascii_unique_columns(self):
   from payroll_fast_sheets import DeferredDeliveryWriter
   frame=pd.DataFrame({'订单号':[f'ORDER{i:08d}' for i in range(9000)]})

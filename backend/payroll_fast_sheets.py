@@ -28,6 +28,15 @@ _DIMENSION_RE = re.compile(rb'<dimension\s+ref="[^"]*"\s*/>')
 _SHEET_DATA_RE = re.compile(rb"<sheetData\s*/>|<sheetData>(.*?)</sheetData>", re.DOTALL)
 _ROW1_RE = re.compile(rb"(<row\b[^>]*\br=\"1\"[^>]*>.*?</row>)", re.DOTALL)
 _CELL_STYLE_RE_CACHE: dict[bytes, re.Pattern[bytes]] = {}
+PARALLEL_STAGE_MIN_ROWS = 80000
+
+
+def process_pool_allowed() -> bool:
+    """核算引擎运行在守护子进程内，守护进程禁止再创建子进程。"""
+    try:
+        return not multiprocessing.current_process().daemon
+    except Exception:
+        return False
 
 
 class FastSheetFallback(Exception):
@@ -498,7 +507,7 @@ class DeferredDeliveryWriter:
                 return
 
             total_staged_rows = sum(max(0, m["total_rows"] - 1) for m in staged_active.values())
-            if total_staged_rows >= 80000:
+            if total_staged_rows >= PARALLEL_STAGE_MIN_ROWS and process_pool_allowed():
                 workers = max(2, min(6, (os.cpu_count() or 4) - 1))
                 pool = ProcessPoolExecutor(
                     max_workers=workers,
