@@ -65,6 +65,9 @@ FILE_METHODS = {DAILY_DOWNLOAD_URL: "GET", RECEIVE_EXPORT: "GET", INFO_EXPORT: "
                 DETAIL_DIRECT_EXPORT: "POST"}
 MAX_JSON = 4 * 1024 * 1024
 MAX_FILE = 200 * 1024 * 1024
+# 平台对导出提交有短窗口频率限制，返回 REQUEST_TOO_FREQUENT/429 时请求已被拒绝，
+# 可安全地按冷却窗口有限重试；仍不可用时才保留“结果未知”回执。
+SUBMIT_RATE_LIMIT_RETRY_SECONDS = (8, 16, 24)
 
 
 class HttpTransportError(BillCollectionError):
@@ -277,16 +280,31 @@ class FengshenHttpClient:
         if API_METHODS.get(url) != "POST" or url in READ_ONLY_URLS or url == INFO_SEND:
             raise HttpTransportError("导出提交接口尚未核实")
         receipt_path, receipt = self._begin_submission(receipt_path, scope)
+        retries = len(SUBMIT_RATE_LIMIT_RETRY_SECONDS)
         try:
-            result = self.request_json("POST", url, body=body)
+            for attempt in range(retries + 1):
+                try:
+                    result = self.request_json("POST", url, body=body)
+                    break
+                except PlatformRateLimited:
+                    if attempt == retries:
+                        raise
+                    # 显式限流说明本次提交未被接受，冷却后重试不会重复建单。
+                    receipt.update(error_kind="PlatformRateLimited", rate_limit_retries=attempt + 1)
+                    atomic_json(receipt_path, receipt)
+                    self.cancelled.wait(SUBMIT_RATE_LIMIT_RETRY_SECONDS[attempt])
+                    self.checkpoint()
         except PlatformRateLimited:
-            receipt.update(error_kind="PlatformRateLimited")
+            receipt.update(error_kind="PlatformRateLimited", rate_limit_retries=retries)
             atomic_json(receipt_path, receipt)
-            raise HttpTransportError("平台导出提交过于频繁被限流；已保留记录，不会自动重试", "submitting", "unknown") from None
+            raise HttpTransportError("平台导出提交过于频繁被限流，重试后仍未恢复；已保留记录，不会自动重试",
+                                     "submitting", "unknown") from None
         except Exception as exc:
             receipt.update(error_kind=type(exc).__name__)
             atomic_json(receipt_path, receipt)
             raise HttpTransportError("导出提交结果尚未确认；已保留记录，不会自动重试", "submitting", "unknown") from None
+        receipt.pop("error_kind", None)
+        receipt.pop("rate_limit_retries", None)
         receipt.update(submission_state="submitted", finished_at=time.time())
         atomic_json(receipt_path, receipt)
         return result, receipt

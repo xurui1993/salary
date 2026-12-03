@@ -263,12 +263,29 @@ class HttpTests(unittest.TestCase):
         self.client.cancelled.wait.assert_any_call(2)
         self.client.auth_handler.assert_not_called()
 
-    def test_rate_limited_export_is_never_replayed(self):
+    def test_rate_limited_export_retries_after_cooldown(self):
+        self.client.cancelled = Mock(is_set=Mock(return_value=False))
+        self.client.session.request.side_effect = [Response({"result": {"code": "REQUEST_TOO_FREQUENT"}}),
+                                                   Response({"code": 200})]
+        with patch("fengshen_http.SUBMIT_RATE_LIMIT_RETRY_SECONDS", (0.01,)):
+            _, receipt = self.client.submit_once(DAILY_CREATE_URL, {}, self.root / "limited.json", {})
+        self.assertEqual(self.client.session.request.call_count, 2)
+        self.client.cancelled.wait.assert_called_once_with(0.01)
+        self.assertEqual(receipt["submission_state"], "submitted")
+        self.assertNotIn("error_kind", receipt)
+
+    def test_exhausted_export_rate_limit_keeps_unknown_receipt(self):
+        self.client.cancelled = Mock(is_set=Mock(return_value=False))
         self.client.session.request.return_value = Response({"result": {"code": "REQUEST_TOO_FREQUENT"}})
-        with self.assertRaises(HttpTransportError) as error:
-            self.client.submit_once(DAILY_CREATE_URL, {}, self.root / "limited.json", {})
+        with patch("fengshen_http.SUBMIT_RATE_LIMIT_RETRY_SECONDS", (0.01, 0.02)):
+            with self.assertRaises(HttpTransportError) as error:
+                self.client.submit_once(DAILY_CREATE_URL, {}, self.root / "limited.json", {})
         self.assertEqual(error.exception.download_submission_state, "unknown")
-        self.assertEqual(self.client.session.request.call_count, 1)
+        self.assertEqual(self.client.session.request.call_count, 3)
+        self.assertEqual([call.args[0] for call in self.client.cancelled.wait.call_args_list], [0.01, 0.02])
+        receipt = json.loads((self.root / "limited.json").read_text())
+        self.assertEqual(receipt["submission_state"], "unknown")
+        self.assertEqual(receipt["rate_limit_retries"], 2)
 
     def test_rate_limit_read_retries_stop_after_four_attempts(self):
         self.client.cancelled = Mock(is_set=Mock(return_value=False))

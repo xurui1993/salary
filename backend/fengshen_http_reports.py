@@ -30,7 +30,8 @@ from fengshen_orders import (
 
 MONTHLY_SCOPE_ATTEMPTS = 3
 DEFAULT_ORDER_EXPORT_CONCURRENCY = 3
-ORDER_EXPORT_MIN_INTERVAL = 2.0
+# 平台在约 3 秒内连续两次提交导出即返回 REQUEST_TOO_FREQUENT，默认间隔需留足余量。
+ORDER_EXPORT_MIN_INTERVAL = 5.0
 ADAPTIVE_SPLIT_ROW_THRESHOLD = 260_000
 ADAPTIVE_TARGET_BATCH_ROWS = 195_000
 OSS_DOWNLOAD_WORKERS = 4
@@ -300,6 +301,14 @@ class ReportHttpCollector:
         self.client.checkpoint()
         self.client.cancelled.wait(max(0.0, float(seconds)))
         self.client.checkpoint()
+
+    def _wait_export_slot(self):
+        """所有导出提交共用同一节奏，避免连续提交触发平台频率限制。"""
+        if self._last_export_at is not None and self.export_interval > 0:
+            remaining = self.export_interval - (time.monotonic() - self._last_export_at)
+            if remaining > 0:
+                self.client.cancelled.wait(remaining)
+                self.client.checkpoint()
 
     @staticmethod
     def _record_source_download_seconds(seconds):
@@ -588,11 +597,15 @@ class ReportHttpCollector:
         first, last = request.timestamps
         body = {"params": {"request": {"violationStartTime": first,
                                       "violationEndTime": last, "appealStatus": []}}}
+        self._wait_export_slot()
         self.client.assert_city(request.agency_id)
         state.update(failure_phase="submitting", submission_state="unknown")
-        payload, _ = self.client.submit_once(VIOLATIONS_URL, body, raw / "violation_submission.json",
-                                            {"agency_id": request.agency_id, "start": request.start,
-                                             "end": request.end, "dataset": "violations"})
+        try:
+            payload, _ = self.client.submit_once(VIOLATIONS_URL, body, raw / "violation_submission.json",
+                                                {"agency_id": request.agency_id, "start": request.start,
+                                                 "end": request.end, "dataset": "violations"})
+        finally:
+            self._last_export_at = time.monotonic()
         state["submission_state"] = "submitted"
         url = nested_value(payload, ["result", "data", "fileUrl"])
         if url == "":
@@ -722,11 +735,7 @@ class ReportHttpCollector:
             baseline = self._tasks()
             self._mark(item, "baseline", time.perf_counter() - started)
             atomic_json(directory / "http_baseline.json", {"task_ids": [str(row["id"]) for row in baseline]})
-            if self._last_export_at is not None and self.export_interval > 0:
-                remaining = self.export_interval - (time.monotonic() - self._last_export_at)
-                if remaining > 0:
-                    self.client.cancelled.wait(remaining)
-                    self.client.checkpoint()
+            self._wait_export_slot()
             self.client.assert_city(request.agency_id)
             state.update(failure_phase="submitting", submission_state="unknown")
             self.log("[账单] 运单完成日期和全城市范围已核对，正在提交导出")
@@ -811,11 +820,15 @@ class ReportHttpCollector:
             first, last = request.timestamps
             body = {"params": {"request": {"violationStartTime": first,
                                           "violationEndTime": last, "appealStatus": []}}}
+            self._wait_export_slot()
             self.client.assert_city(request.agency_id)
             v_state.update(failure_phase="submitting", submission_state="unknown")
-            payload, _ = self.client.submit_once(VIOLATIONS_URL, body, directory / "violation_submission.json",
-                                                {"agency_id": request.agency_id, "start": request.start,
-                                                 "end": request.end, "dataset": "violations"})
+            try:
+                payload, _ = self.client.submit_once(VIOLATIONS_URL, body, directory / "violation_submission.json",
+                                                    {"agency_id": request.agency_id, "start": request.start,
+                                                     "end": request.end, "dataset": "violations"})
+            finally:
+                self._last_export_at = time.monotonic()
             v_state["submission_state"] = "submitted"
             url = nested_value(payload, ["result", "data", "fileUrl"])
             self._mark(item, "violations", time.perf_counter() - started)

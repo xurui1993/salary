@@ -108,6 +108,15 @@ class ReportTests(unittest.TestCase):
         self.client.close()
         self.temp.cleanup()
 
+    def test_export_slot_spacing_covers_every_submission_type(self):
+        collector = ReportHttpCollector(self.client, poll_interval=4)
+        self.client.cancelled = Mock(is_set=Mock(return_value=False))
+        collector._last_export_at = time.monotonic()
+        collector._wait_export_slot()
+        delay = self.client.cancelled.wait.call_args.args[0]
+        self.assertGreater(delay, 4.0)
+        self.assertLessEqual(delay, 5.0)
+
     def test_monthly_uses_full_calendar_month_and_all_teams_statuses(self):
         request = MonthlyBillRequest("2024-02")
         body = monthly_body(request)["params"]["request"]
