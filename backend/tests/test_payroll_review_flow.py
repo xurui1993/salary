@@ -31,13 +31,10 @@ class PayrollReviewFlowTests(unittest.TestCase):
                 with self.assertRaisesRegex(inputs.SourceError,'未生成工资表'):asyncio.run(execute())
                 engine.assert_not_called()
 
-    def test_success_persists_summary_and_export_without_changing_engine_options(self):
-        self.run_flow(False)
+    def test_success_persists_summary_without_changing_engine_options(self):
+        self.run_flow()
 
-    def test_review_export_failure_keeps_calculated_result_and_reports_gap(self):
-        self.run_flow(True)
-
-    def run_flow(self, export_failure):
+    def run_flow(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             source = root/'input'
@@ -63,11 +60,9 @@ class PayrollReviewFlowTests(unittest.TestCase):
             async def run():
                 config = SimpleNamespace(payrollSourceMode='manual',payrollPreparationId='synthetic',basePath='',theme='',enableInterceptor=True,enableCrossStationMerge=False,deductionConfigVersion='rules-v1')
                 return [event async for event in inputs.run_payroll(config, SimpleNamespace())]
-            from payroll_review import write_review
             with patch.object(inputs,'workspace',return_value='shared'), patch.object(inputs,'load',return_value=(root,state)), \
                  patch.object(inputs,'claim_calculation',return_value=(root,state,source)), patch.object(inputs,'verified_hashes',return_value={}), \
-                 patch.object(inputs,'publish_result',return_value=output), patch('tasks.run_main_calculation_gen',engine), \
-                 patch('payroll_review.write_review',side_effect=OSError('synthetic-full-disk') if export_failure else write_review):
+                 patch.object(inputs,'publish_result',return_value=output), patch('tasks.run_main_calculation_gen',engine):
                 events = asyncio.run(run())
             decoded = [json.loads(event[6:]) for event in events if event.startswith('data: ')]
             finish = next(event for event in decoded if event['type']=='finish')
@@ -78,12 +73,9 @@ class PayrollReviewFlowTests(unittest.TestCase):
             self.assertTrue(calls[0]['strict_inputs'])
             self.assertEqual(calls[0]['deductionRules'],[{'保险':3}])
             self.assertTrue(calls[0]['force_no_price'])
-            if export_failure:
-                self.assertIn('export_error',finish['review_summary'])
-            else:
-                self.assertEqual({p.name for p in output.iterdir()},{'工资表.xlsx','蓝橙无单价&未绑名单.xlsx'})
-                result=load_workbook(output/'工资表.xlsx');self.assertIn('核算复核清单',result.sheetnames);result.close()
-                self.assertEqual(stored['result']['delivery_layout'],'payroll_workbooks_v1')
+            self.assertEqual({p.name for p in output.iterdir()},{'工资表.xlsx','蓝橙无单价&未绑名单.xlsx'})
+            result=load_workbook(output/'工资表.xlsx');self.assertNotIn('核算复核清单',result.sheetnames);result.close()
+            self.assertEqual(stored['result']['delivery_layout'],'payroll_workbooks_v1')
 
 
 if __name__ == '__main__':

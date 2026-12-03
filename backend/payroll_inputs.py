@@ -1112,7 +1112,7 @@ async def _run_payroll(config, request, folder, state, cancelled, *, context=Non
     if omitted:
         yield log_event('本次未提供：' + '、'.join(omitted), 'WARN')
     yield log_event(f"核算范围：{plan['city']} / {plan['start']} 至 {plan['end']} / {plan['applicants']} 条申请；各骑手仍按申请周期核算")
-    from payroll_review import application_summary, build_review, write_review
+    from payroll_review import application_summary, build_review
     try:
         application = await asyncio.to_thread(application_summary, inputs / plan['template'])
     except Exception:
@@ -1160,14 +1160,6 @@ async def _run_payroll(config, request, folder, state, cancelled, *, context=Non
                 state['result'] = {'output': result.get('out_file'), 'input_hashes_verified': not relaxed, 'review_summary': review,
                                    'delivery_layout':'payroll_workbooks_v1'}
                 save(folder, state)
-                output = Path(result.get('out_file') or '')
-                if result.get('out_file') and output.is_dir():
-                    try:
-                        await asyncio.to_thread(write_review, output, review)
-                    except Exception:
-                        review['export_error'] = '复核清单导出未完成，请在批次页面查看摘要并复核原工作簿'
-                        save(folder, state)
-                        yield log_event(review['export_error'], 'WARN')
                 try:
                     destination=publish_result(wid,folder,state)
                     result['out_file']=str(destination)
