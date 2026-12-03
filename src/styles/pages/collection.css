@@ -1276,6 +1276,14 @@
   line-height: 1.45;
 }
 
+.wbx-hint--guide {
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  color: #4e5969;
+}
+
 .wbx-hint--warn {
   padding: 8px 11px;
   border-radius: 8px;
@@ -1289,18 +1297,19 @@
   align-items: center;
   gap: 6px;
   width: 100%;
-  min-height: 26px;
-  padding: 3px 0;
+  min-height: 24px;
+  padding: 2px 0;
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
-  font-weight: 600;
+  font-weight: 500;
   text-align: left;
   cursor: pointer;
 }
 
 .wbx-hint__link:hover {
+  color: #0086C4;
   text-decoration: underline;
 }
 
@@ -3274,27 +3283,27 @@
 }
 
 .rb-bind-tag.is-platform-benlai {
-  border-color: rgba(24, 25, 28, 0.1);
-  background: rgba(248, 250, 252, 0.92);
-  color: #334155;
-  box-shadow: inset 3px 0 0 #00aeec;
+  border-color: #e2e8f0;
+  background: #ffffff;
+  color: #18191c;
+  box-shadow: none;
 }
 
 .rb-bind-tag.is-platform-benlai:hover {
-  border-color: rgba(0, 174, 236, 0.35);
+  border-color: rgba(0, 174, 236, 0.45);
   background: #f5fbff;
   color: #18191c;
 }
 
 .rb-bind-tag.is-platform-shangyi {
-  border-color: rgba(24, 25, 28, 0.1);
-  background: rgba(248, 250, 252, 0.92);
-  color: #334155;
-  box-shadow: inset 3px 0 0 #10b981;
+  border-color: #e2e8f0;
+  background: #ffffff;
+  color: #18191c;
+  box-shadow: none;
 }
 
 .rb-bind-tag.is-platform-shangyi:hover {
-  border-color: rgba(16, 185, 129, 0.35);
+  border-color: rgba(16, 185, 129, 0.45);
   background: #f4fdf9;
   color: #18191c;
 }
@@ -3609,7 +3618,7 @@
   border-radius: 6px;
   background: transparent;
   border: 0;
-  color: #b45309;
+  color: #61666D;
   font-size: 12px;
   font-weight: 500;
   line-height: 1.4;

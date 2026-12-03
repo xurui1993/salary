@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
+  AlertTriangle,
   Archive,
-  CalendarClock,
-  CheckCircle2,
   Clock,
   ExternalLink,
   History,
@@ -170,6 +170,7 @@ export function ScheduledTasksPage({
 
   const [runModalJob, setRunModalJob] = useState<ScheduledJob | null>(null);
   const [overrideMonth, setOverrideMonth] = useState('');
+  const [deleteConfirmJob, setDeleteConfirmJob] = useState<ScheduledJob | null>(null);
 
   const datasetLabelMap = React.useMemo(() => {
     const map: Record<string, string> = {};
@@ -300,11 +301,14 @@ export function ScheduledTasksPage({
     }
   };
 
-  const handleDelete = async (job: ScheduledJob) => {
+  const handleDelete = (job: ScheduledJob) => {
     if (!canManage) return;
-    if (!window.confirm(`确定删除定时任务「${job.name}」吗？（不会删除已归档的历史备份文件）`)) {
-      return;
-    }
+    setDeleteConfirmJob(job);
+  };
+
+  const confirmDelete = async () => {
+    const job = deleteConfirmJob;
+    if (!canManage || !job) return;
     setBusyJobId(job.id);
     try {
       const res = await apiFetch(`/api/workbench/schedules/${job.id}`, { method: 'DELETE' });
@@ -312,6 +316,7 @@ export function ScheduledTasksPage({
       if (!res.ok) {
         throw new Error(typeof data?.detail === 'string' ? data.detail : '删除失败');
       }
+      setDeleteConfirmJob(null);
       onToast?.(`已删除「${job.name}」`, 'success');
       await loadData();
     } catch (err) {
@@ -349,88 +354,80 @@ export function ScheduledTasksPage({
   const totalBackupFiles = backups.reduce((sum, b) => sum + (b.file_count || 0), 0);
 
   return (
-    <div className="w-full space-y-4 pb-8" data-testid="scheduled-tasks-page">
-      {/* 顶部栏 */}
-      <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <CalendarClock size={18} className="text-sky-600" />
-              <h2 className="text-base font-semibold text-slate-900">定时任务与月度历史备份</h2>
-              {!canManage && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600">
-                  <ShieldAlert size={11} />
+    <div className="w-full space-y-3.5 pb-6" data-testid="scheduled-tasks-page">
+      {/* 紧凑单行顶栏：标题 + 内联指标 + 刷新 / 新建定时任务（与用户权限分配 / 全局配置一致） */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 px-0.5">
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 min-w-0">
+          <h1 className="text-[17px] font-semibold tracking-tight text-[#18191C] leading-none">
+            定时任务
+          </h1>
+          <span className="hidden sm:inline-block h-3.5 w-px bg-slate-200 self-center" aria-hidden="true" />
+          <p className="text-[12px] text-[#61666D] tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span>
+              已启用 <strong className="font-semibold text-[#18191C]">{enabledCount}/{jobs.length}</strong> 条
+            </span>
+            <span className="text-slate-300" aria-hidden="true">·</span>
+            <span>
+              月度备份 <strong className="font-semibold text-emerald-700">{backups.length}</strong> 个月（{totalBackupFiles} 份）
+            </span>
+            <span className="text-slate-300 hidden md:inline" aria-hidden="true">·</span>
+            <span className="hidden md:inline text-slate-500">
+              关机/重启漏跑自动补跑（北京时间）
+            </span>
+            {!canManage && (
+              <>
+                <span className="text-slate-300" aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1 text-slate-500">
+                  <ShieldAlert size={12} />
                   仅管理员可配置
                 </span>
-              )}
-            </div>
-            <p className="text-xs text-slate-500">
-              月初自动备份全城市整月业务报表与风神核算底座，避免风神 2 个月窗口过期；兼职核算遇超期或抓取失败时自动复用本地历史备份。
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              className="wbx-btn wbx-btn--sm"
-              disabled={loading}
-              onClick={() => void loadData()}
-            >
-              <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
-              <span>刷新</span>
-            </button>
-            {canManage && (
-              <button
-                type="button"
-                className="wbx-btn wbx-btn--sm wbx-btn--primary"
-                onClick={openCreateModal}
-              >
-                <Plus size={13.5} />
-                <span>新建定时任务</span>
-              </button>
+              </>
             )}
-          </div>
+          </p>
         </div>
 
-        {/* 3 项关键状态指标 */}
-        <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-          <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5">
-            <div className="text-[11px] text-slate-500">已启用定时计划</div>
-            <div className="mt-1 flex items-baseline gap-1.5 tabular-nums">
-              <span className="text-lg font-semibold text-slate-900">{enabledCount}</span>
-              <span className="text-xs text-slate-500">/ {jobs.length} 条</span>
-            </div>
-          </div>
-          <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5">
-            <div className="text-[11px] text-slate-500">历史月度备份库</div>
-            <div className="mt-1 flex items-baseline gap-1.5 tabular-nums">
-              <span className="text-lg font-semibold text-emerald-700">{backups.length}</span>
-              <span className="text-xs text-slate-500">个月 · {totalBackupFiles} 份归档文件</span>
-            </div>
-          </div>
-          <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5">
-            <div className="text-[11px] text-slate-500">调度保障策略</div>
-            <div className="mt-1 flex items-center gap-1.5 text-xs font-medium text-sky-700">
-              <CheckCircle2 size={13.5} />
-              <span>关机/重启漏跑自动补跑 · 北京时间</span>
-            </div>
-          </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void loadData()}
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200/90 bg-white hover:bg-slate-50 text-[12px] font-medium text-[#4E5969] transition cursor-pointer disabled:opacity-55 whitespace-nowrap shrink-0"
+          >
+            <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
+            <span>刷新</span>
+          </button>
+          {canManage && (
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#00AEEC] hover:bg-[#009CD6] text-white text-[12px] font-semibold transition cursor-pointer shadow-xs whitespace-nowrap shrink-0"
+            >
+              <Plus size={13.5} />
+              <span>新建定时任务</span>
+            </button>
+          )}
         </div>
       </div>
 
       {error && (
-        <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700" role="alert">
+        <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-[12px] text-rose-700" role="alert">
           {error}
         </div>
       )}
 
-      {/* 定时采集计划列表 */}
-      <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-slate-800">定时采集计划</h3>
+      {/* 定时采集计划单层容器 */}
+      <div className="rounded-xl border border-slate-200/85 bg-white overflow-hidden">
+        <div className="px-4 py-2.5 border-b border-slate-100 bg-slate-50/45 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-baseline gap-2 min-w-0">
+            <h2 className="text-[13px] font-semibold text-[#18191C]">定时采集计划</h2>
+            <span className="text-[11.5px] text-slate-400">
+              月初自动备份全城市整月业务报表与风神核算底座，供兼职核算超期自动复用
+            </span>
+          </div>
           {onNavigateHistory && (
             <button
               type="button"
-              className="inline-flex items-center gap-1 text-xs text-sky-700 hover:text-sky-800"
+              className="inline-flex items-center gap-1 text-[12px] font-medium text-[#0086C4] hover:text-[#006FA3] hover:underline cursor-pointer whitespace-nowrap shrink-0"
               onClick={onNavigateHistory}
             >
               <span>前往任务下载查看归档成品</span>
@@ -440,138 +437,155 @@ export function ScheduledTasksPage({
         </div>
 
         {loading && jobs.length === 0 ? (
-          <div className="flex items-center justify-center rounded-xl border border-slate-200 bg-white py-12 text-xs text-slate-500 gap-2">
+          <div className="flex items-center justify-center py-12 text-[12.5px] text-slate-400 gap-2">
             <Loader2 size={15} className="animate-spin" />
             <span>正在加载定时任务配置…</span>
           </div>
+        ) : jobs.length === 0 ? (
+          <div className="py-12 px-6 text-center space-y-2">
+            <p className="text-[13px] font-medium text-[#18191C]">暂无定时采集计划</p>
+            <p className="text-[12px] text-slate-400">
+              点击右上角「新建定时任务」配置自动周期备份计划。
+            </p>
+          </div>
         ) : (
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            {jobs.map(job => {
+          <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-100">
+            {jobs.map((job, idx) => {
               const busy = busyJobId === job.id;
               return (
                 <div
                   key={job.id}
-                  className={`rounded-xl border bg-white p-4 shadow-xs transition-colors ${
-                    job.enabled ? 'border-slate-200' : 'border-slate-200/70 bg-slate-50/50 opacity-85'
-                  }`}
+                  className={`p-4 flex flex-col justify-between gap-3 transition-colors ${
+                    idx >= 2 ? 'lg:border-t lg:border-slate-100' : ''
+                  } ${job.enabled ? 'bg-white' : 'bg-slate-50/45 opacity-85'}`}
                 >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h4 className="text-sm font-semibold text-slate-900">{job.name}</h4>
-                        {job.preset_key && (
-                          <span className="rounded bg-sky-50 px-1.5 py-0.5 text-[10.5px] font-medium text-sky-700 border border-sky-200/80">
-                            系统预置
+                  <div className="space-y-2.5">
+                    {/* 标题行：无胶囊纯文本状态 + 右侧开关 */}
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                          <h3 className="text-[14px] font-semibold text-[#18191C] leading-snug">
+                            {job.name}
+                          </h3>
+                          <span
+                            className={`text-[11.5px] font-medium ${
+                              job.enabled ? 'text-emerald-700' : 'text-slate-400'
+                            }`}
+                          >
+                            {job.enabled ? '运行中' : '已停用'}
                           </span>
+                          {job.preset_key && (
+                            <>
+                              <span className="text-slate-300 text-[11px]" aria-hidden="true">·</span>
+                              <span className="text-[11.5px] text-slate-400">系统预置</span>
+                            </>
+                          )}
+                        </div>
+                        {job.description && (
+                          <p className="mt-1 text-[12px] text-[#61666D] leading-relaxed">
+                            {job.description}
+                          </p>
                         )}
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-[10.5px] font-medium ${
-                            job.enabled
-                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80'
-                              : 'bg-slate-100 text-slate-500 border border-slate-200'
-                          }`}
-                        >
-                          {job.enabled ? '运行中' : '已停用'}
-                        </span>
                       </div>
-                      {job.description && (
-                        <p className="mt-1 text-xs text-slate-500 leading-relaxed">{job.description}</p>
+                      {canManage && (
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={job.enabled}
+                          aria-label={job.enabled ? `停用定时任务 ${job.name}` : `启用定时任务 ${job.name}`}
+                          disabled={busy}
+                          onClick={() => void handleToggle(job)}
+                          title={job.enabled ? '点击停用' : '点击启用'}
+                          className={`relative inline-flex h-[18px] w-[32px] shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                            job.enabled ? 'bg-[#00AEEC]' : 'bg-slate-200'
+                          } ${busy ? 'opacity-50 cursor-not-allowed' : ''}`}
+                        >
+                          <span
+                            className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                              job.enabled ? 'translate-x-[16px]' : 'translate-x-[2px]'
+                            }`}
+                          />
+                        </button>
                       )}
                     </div>
-                    {canManage && (
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={job.enabled}
-                        disabled={busy}
-                        onClick={() => void handleToggle(job)}
-                        title={job.enabled ? '点击停用' : '点击启用'}
-                        className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
-                          job.enabled ? 'bg-sky-600' : 'bg-slate-300'
-                        }`}
-                      >
-                        <span
-                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
-                            job.enabled ? 'translate-x-4.5' : 'translate-x-1'
-                          }`}
-                        />
-                      </button>
-                    )}
-                  </div>
 
-                  {/* 规则标签 */}
-                  <div className="mt-3 flex flex-wrap gap-1.5 text-[11.5px]">
-                    <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-slate-700 font-medium">
-                      <Clock size={11.5} className="text-sky-600" />
-                      {formatRuleSummary(job)}
-                    </span>
-                    <span className="rounded-md bg-amber-50 px-2 py-0.5 text-amber-800 border border-amber-200/70">
-                      账期：{PERIOD_MODE_LABELS[job.period_mode] || job.period_mode}
-                    </span>
-                    <span className="rounded-md bg-slate-100 px-2 py-0.5 text-slate-700">
-                      城市：{job.city_mode === 'all' ? '全部城市' : `${job.cities.length} 个指定城市`}
-                    </span>
-                    {job.catch_up_missed && (
-                      <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-emerald-700 border border-emerald-200/70">
-                        漏跑自动补跑
-                      </span>
-                    )}
-                  </div>
+                    {/* 去胶囊化清爽元信息行 */}
+                    <div className="space-y-1.5 text-[12px]">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[#4E5969] tabular-nums">
+                        <span className="inline-flex items-center gap-1 font-medium text-[#18191C]">
+                          <Clock size={12} className="text-[#0086C4]" />
+                          {formatRuleSummary(job)}
+                        </span>
+                        <span className="text-slate-300" aria-hidden="true">·</span>
+                        <span>
+                          账期：<strong className="font-medium text-[#18191C]">{PERIOD_MODE_LABELS[job.period_mode] || job.period_mode}</strong>
+                        </span>
+                        <span className="text-slate-300" aria-hidden="true">·</span>
+                        <span>
+                          {job.city_mode === 'all' ? '全部城市' : `${job.cities.length} 个指定城市`}
+                        </span>
+                        {job.catch_up_missed && (
+                          <>
+                            <span className="text-slate-300" aria-hidden="true">·</span>
+                            <span className="text-emerald-700">漏跑自动补跑</span>
+                          </>
+                        )}
+                      </div>
 
-                  {/* 资料项列表 */}
-                  <div className="mt-2.5 flex flex-wrap gap-1">
-                    {job.datasets.map(ds => (
-                      <span
-                        key={ds}
-                        className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] text-slate-700"
-                      >
-                        {datasetLabelMap[ds] || ds}
-                      </span>
-                    ))}
+                      <div className="text-[11.5px] text-slate-500 leading-relaxed">
+                        <span className="text-slate-400">采集内容：</span>
+                        <span>{job.datasets.map(ds => datasetLabelMap[ds] || ds).join(' · ')}</span>
+                      </div>
+                    </div>
                   </div>
 
                   {/* 底部状态与操作 */}
-                  <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-xs">
-                    <div className="space-y-0.5 text-[11.5px] text-slate-500">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-[11.5px]">
+                    <div className="space-y-0.5 text-slate-500 min-w-0">
                       <div>
-                        下次执行：<span className="font-medium text-slate-700 tabular-nums">{job.enabled ? formatBeijing(job.next_run_at) : '已停用'}</span>
+                        下次执行：
+                        <span className="font-medium text-[#18191C] tabular-nums">
+                          {job.enabled ? formatBeijing(job.next_run_at) : '已停用'}
+                        </span>
                       </div>
                       {job.last_run_at && (
-                        <div className="truncate max-w-xs" title={job.last_message}>
+                        <div className="truncate max-w-xs text-slate-400" title={job.last_message}>
                           最近：{formatBeijing(job.last_run_at)} · {job.last_message || job.last_status}
                         </div>
                       )}
                     </div>
                     {canManage && (
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
-                          className="wbx-btn wbx-btn--sm"
                           disabled={busy}
                           onClick={() => {
                             setRunModalJob(job);
                             setOverrideMonth('');
                           }}
+                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-slate-200/90 bg-white hover:bg-slate-50 text-[12px] font-medium text-[#18191C] transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
                         >
                           {busy ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
                           <span>立即执行</span>
                         </button>
                         <button
                           type="button"
-                          className="wbx-btn wbx-btn--sm"
                           disabled={busy}
                           onClick={() => openEditModal(job)}
+                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-slate-200/90 bg-white hover:bg-slate-50 text-[12px] font-medium text-[#4E5969] transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
                         >
                           <Pencil size={12} />
                           <span>编辑</span>
                         </button>
                         <button
                           type="button"
-                          className="wbx-btn wbx-btn--sm text-rose-600 hover:bg-rose-50"
+                          aria-label={`删除定时任务 ${job.name}`}
+                          title="删除定时任务"
                           disabled={busy}
-                          onClick={() => void handleDelete(job)}
+                          onClick={() => handleDelete(job)}
+                          className="inline-flex items-center justify-center h-7 w-7 rounded-md border border-slate-200/90 bg-white text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 transition cursor-pointer disabled:opacity-50"
                         >
-                          <Trash2 size={12} />
+                          <Trash2 size={12.5} />
                         </button>
                       </div>
                     )}
@@ -584,374 +598,480 @@ export function ScheduledTasksPage({
       </div>
 
       {/* 底部两列：历史备份库 + 近期触发记录 */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-          <div className="flex items-center gap-2 mb-3">
-            <Archive size={15} className="text-emerald-600" />
-            <h3 className="text-sm font-semibold text-slate-800">历史月度备份索引（兼职核算自动复用库）</h3>
+      <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
+        <div className="rounded-xl border border-slate-200/85 bg-white overflow-hidden">
+          <div className="px-4 py-2.5 border-b border-slate-100 bg-slate-50/45 flex items-center gap-2">
+            <Archive size={14} className="text-emerald-600" />
+            <h3 className="text-[13px] font-semibold text-[#18191C]">历史月度备份索引（兼职核算自动复用库）</h3>
           </div>
-          {backups.length > 0 ? (
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 text-left text-slate-500">
-                    <th className="py-1.5 pr-2 font-medium">业务月份</th>
-                    <th className="py-1.5 px-2 font-medium">覆盖城市</th>
-                    <th className="py-1.5 px-2 font-medium">资料种类</th>
-                    <th className="py-1.5 px-2 font-medium">归档文件</th>
-                    <th className="py-1.5 pl-2 font-medium">最近更新</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 tabular-nums">
-                  {backups.map(b => (
-                    <tr key={b.month} className="text-slate-700">
-                      <td className="py-2 pr-2 font-mono font-medium text-slate-900">{b.month}</td>
-                      <td className="py-2 px-2">{b.city_count} 城</td>
-                      <td className="py-2 px-2">{b.dataset_count} 类</td>
-                      <td className="py-2 px-2">{b.file_count} 份</td>
-                      <td className="py-2 pl-2 text-slate-500">{formatBeijing(b.latest_at)}</td>
+          <div className="p-4">
+            {backups.length > 0 ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-[12px]">
+                  <thead>
+                    <tr className="border-b border-slate-100 text-left text-slate-500">
+                      <th className="py-1.5 pr-2 font-medium">业务月份</th>
+                      <th className="py-1.5 px-2 font-medium">覆盖城市</th>
+                      <th className="py-1.5 px-2 font-medium">资料种类</th>
+                      <th className="py-1.5 px-2 font-medium">归档文件</th>
+                      <th className="py-1.5 pl-2 font-medium">最近更新</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <p className="py-6 text-center text-xs text-slate-400">
-              尚无历史备份索引；首次定时备份或下载完成后会自动登记在此，供兼职核算超期时自动复用。
-            </p>
-          )}
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 tabular-nums">
+                    {backups.map(b => (
+                      <tr key={b.month} className="text-slate-700">
+                        <td className="py-2 pr-2 font-mono font-medium text-[#18191C]">{b.month}</td>
+                        <td className="py-2 px-2">{b.city_count} 城</td>
+                        <td className="py-2 px-2">{b.dataset_count} 类</td>
+                        <td className="py-2 px-2">{b.file_count} 份</td>
+                        <td className="py-2 pl-2 text-slate-500">{formatBeijing(b.latest_at)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="py-6 text-center text-[12px] text-slate-400">
+                尚无历史备份索引；首次定时备份或下载完成后会自动登记在此，供兼职核算超期时自动复用。
+              </p>
+            )}
+          </div>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-          <div className="flex items-center gap-2 mb-3">
-            <History size={15} className="text-sky-600" />
-            <h3 className="text-sm font-semibold text-slate-800">近期定时触发记录</h3>
+        <div className="rounded-xl border border-slate-200/85 bg-white overflow-hidden">
+          <div className="px-4 py-2.5 border-b border-slate-100 bg-slate-50/45 flex items-center gap-2">
+            <History size={14} className="text-[#0086C4]" />
+            <h3 className="text-[13px] font-semibold text-[#18191C]">近期定时触发记录</h3>
           </div>
-          {runs.length > 0 ? (
-            <div className="space-y-2 max-h-64 overflow-y-auto">
-              {runs.map(run => (
-                <div
-                  key={run.id}
-                  className="rounded-lg border border-slate-200/80 bg-slate-50/60 px-3 py-2 text-xs"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="font-medium text-slate-800 truncate">{run.job_name}</span>
-                      <span className="rounded bg-white px-1.5 py-0.5 text-[10.5px] text-slate-600 border border-slate-200">
-                        {TRIGGER_MODE_LABELS[run.trigger_mode] || run.trigger_mode}
+          <div className="p-4">
+            {runs.length > 0 ? (
+              <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
+                {runs.map(run => (
+                  <div key={run.id} className="py-2.5 first:pt-0 last:pb-0 text-[12px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-medium text-[#18191C] truncate">{run.job_name}</span>
+                        <span className="text-slate-300" aria-hidden="true">·</span>
+                        <span className="text-[11.5px] text-slate-500 shrink-0">
+                          {TRIGGER_MODE_LABELS[run.trigger_mode] || run.trigger_mode}
+                        </span>
+                      </div>
+                      <span className="shrink-0 text-[11.5px] text-slate-400 tabular-nums">
+                        {formatBeijing(run.triggered_at)}
                       </span>
                     </div>
-                    <span className="shrink-0 text-[11px] text-slate-400 tabular-nums">
-                      {formatBeijing(run.triggered_at)}
-                    </span>
+                    <div className="mt-1 flex items-center justify-between gap-2 text-[11.5px] text-slate-500">
+                      <span className="truncate">{run.message}</span>
+                      <span
+                        className={`shrink-0 font-medium ${
+                          run.status === 'error'
+                            ? 'text-rose-600'
+                            : run.status === 'partial'
+                              ? 'text-amber-600'
+                              : 'text-emerald-700'
+                        }`}
+                      >
+                        {run.status === 'queued'
+                          ? '已入队'
+                          : run.status === 'error'
+                            ? '失败'
+                            : run.status === 'partial'
+                              ? '部分异常'
+                              : run.status}
+                      </span>
+                    </div>
                   </div>
-                  <div className="mt-1 flex items-center justify-between gap-2 text-[11.5px] text-slate-600">
-                    <span className="truncate">{run.message}</span>
-                    <span
-                      className={`shrink-0 rounded px-1.5 py-0.5 text-[10.5px] ${
-                        run.status === 'error'
-                          ? 'bg-rose-50 text-rose-700'
-                          : run.status === 'partial'
-                            ? 'bg-amber-50 text-amber-700'
-                            : 'bg-emerald-50 text-emerald-700'
-                      }`}
-                    >
-                      {run.status === 'queued' ? '已入队' : run.status === 'error' ? '失败' : run.status === 'partial' ? '部分异常' : run.status}
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="py-6 text-center text-xs text-slate-400">
-              暂无定时触发记录；到达预定时间或点击「立即执行」后将在此记录。
-            </p>
-          )}
+                ))}
+              </div>
+            ) : (
+              <p className="py-6 text-center text-[12px] text-slate-400">
+                暂无定时触发记录；到达预定时间或点击「立即执行」后将在此记录。
+              </p>
+            )}
+          </div>
         </div>
       </div>
 
       {/* 手动立即执行 / 补跑指定月份弹窗 */}
-      {runModalJob && (
-        <div
-          className="wb-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setRunModalJob(null)}
-        >
+      {runModalJob &&
+        createPortal(
           <div
-            className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl space-y-4"
-            onClick={e => e.stopPropagation()}
+            className="fixed inset-0 z-[1000] flex items-center justify-center bg-slate-900/40 backdrop-blur-[2px] p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`立即执行 ${runModalJob.name}`}
+            onClick={() => setRunModalJob(null)}
           >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-900">立即执行：{runModalJob.name}</h3>
-              <button type="button" onClick={() => setRunModalJob(null)} className="text-slate-400 hover:text-slate-600">
-                <X size={16} />
-              </button>
+            <div
+              className="w-full max-w-md rounded-2xl border border-slate-200/90 bg-white shadow-xl overflow-hidden"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+                <h3 className="text-[14.5px] font-semibold text-[#18191C]">
+                  立即执行：{runModalJob.name}
+                </h3>
+                <button
+                  type="button"
+                  aria-label="关闭弹窗"
+                  onClick={() => setRunModalJob(null)}
+                  className="p-1 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600 cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <div className="px-5 py-4 space-y-3 text-[12px] text-slate-600">
+                <p className="leading-relaxed">
+                  留空则按计划默认口径（
+                  <strong className="text-[#18191C]">
+                    {PERIOD_MODE_LABELS[runModalJob.period_mode]}
+                  </strong>
+                  ）立即执行；也可指定任意历史月份手动补跑备份：
+                </p>
+                <label className="block space-y-1.5">
+                  <span className="font-medium text-slate-700">指定补跑月份（可选，如 2026-11）</span>
+                  <input
+                    type="month"
+                    value={overrideMonth}
+                    onChange={e => setOverrideMonth(e.target.value)}
+                    className="w-full h-9 rounded-lg border border-slate-200/90 bg-white px-3 text-[12.5px] text-[#18191C] focus:border-[#00AEEC] focus:outline-none focus:ring-2 focus:ring-[#00AEEC]/15"
+                  />
+                </label>
+              </div>
+              <div className="px-5 py-3 border-t border-slate-100 bg-slate-50/50 flex justify-end gap-2">
+                <button
+                  type="button"
+                  className="h-8 px-3.5 rounded-lg border border-slate-200 bg-white text-[12px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+                  onClick={() => setRunModalJob(null)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-[#00AEEC] hover:bg-[#009CD6] text-white text-[12px] font-semibold transition cursor-pointer disabled:opacity-55"
+                  disabled={busyJobId === runModalJob.id}
+                  onClick={() => void handleRunNow(runModalJob, overrideMonth || undefined)}
+                >
+                  {busyJobId === runModalJob.id ? (
+                    <Loader2 size={12} className="animate-spin" />
+                  ) : (
+                    <Play size={12} />
+                  )}
+                  <span>{overrideMonth ? `补跑 ${overrideMonth} 整月` : '按默认口径立即执行'}</span>
+                </button>
+              </div>
             </div>
-            <div className="space-y-2 text-xs text-slate-600">
-              <p>留空则按计划默认口径（<strong>{PERIOD_MODE_LABELS[runModalJob.period_mode]}</strong>）立即执行；也可指定任意历史月份手动补跑备份：</p>
-              <label className="block space-y-1">
-                <span className="font-medium text-slate-700">指定补跑月份（可选，如 2026-11）</span>
-                <input
-                  type="month"
-                  value={overrideMonth}
-                  onChange={e => setOverrideMonth(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-sky-500 focus:outline-none"
-                />
-              </label>
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button type="button" className="wbx-btn wbx-btn--sm" onClick={() => setRunModalJob(null)}>
-                取消
-              </button>
-              <button
-                type="button"
-                className="wbx-btn wbx-btn--sm wbx-btn--primary"
-                disabled={busyJobId === runModalJob.id}
-                onClick={() => void handleRunNow(runModalJob, overrideMonth || undefined)}
-              >
-                {busyJobId === runModalJob.id ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
-                <span>{overrideMonth ? `补跑 ${overrideMonth} 整月` : '按默认口径立即执行'}</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
 
       {/* 新建 / 编辑定时计划弹窗 */}
-      {modalOpen && (
-        <div
-          className="wb-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setModalOpen(false)}
-        >
+      {modalOpen &&
+        createPortal(
           <div
-            className="w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-xl bg-white p-5 shadow-xl space-y-4"
-            onClick={e => e.stopPropagation()}
+            className="fixed inset-0 z-[1000] flex items-center justify-center bg-slate-900/40 backdrop-blur-[2px] p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label={draft.id ? '编辑定时采集计划' : '新建定时采集计划'}
+            onClick={() => setModalOpen(false)}
           >
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="text-sm font-semibold text-slate-900">
-                {draft.id ? '编辑定时采集计划' : '新建定时采集计划'}
-              </h3>
-              <button type="button" onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-slate-600">
-                <X size={16} />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
-              <label className="space-y-1 sm:col-span-2">
-                <span className="font-medium text-slate-700">计划名称 *</span>
-                <input
-                  type="text"
-                  maxLength={60}
-                  value={draft.name}
-                  onChange={e => setDraft(prev => ({ ...prev, name: e.target.value }))}
-                  placeholder="例如：月初上月整月问题单与支付绑定备份"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-sky-500 focus:outline-none"
-                />
-              </label>
-
-              <label className="space-y-1 sm:col-span-2">
-                <span className="font-medium text-slate-700">说明备注</span>
-                <input
-                  type="text"
-                  maxLength={200}
-                  value={draft.description}
-                  onChange={e => setDraft(prev => ({ ...prev, description: e.target.value }))}
-                  placeholder="说明该计划的用途与覆盖范围"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-sky-500 focus:outline-none"
-                />
-              </label>
-
-              <label className="space-y-1">
-                <span className="font-medium text-slate-700">执行频率</span>
-                <select
-                  value={draft.schedule_type}
-                  onChange={e => setDraft(prev => ({ ...prev, schedule_type: e.target.value as any }))}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-sky-500 focus:outline-none"
+            <div
+              className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-2xl border border-slate-200/90 bg-white shadow-xl overflow-hidden"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between shrink-0">
+                <h3 className="text-[14.5px] font-semibold text-[#18191C]">
+                  {draft.id ? '编辑定时采集计划' : '新建定时采集计划'}
+                </h3>
+                <button
+                  type="button"
+                  aria-label="关闭弹窗"
+                  onClick={() => setModalOpen(false)}
+                  className="p-1 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600 cursor-pointer"
                 >
-                  <option value="monthly">每月一次（推荐月初备份）</option>
-                  <option value="weekly">每周一次</option>
-                  <option value="daily">每天一次</option>
-                </select>
-              </label>
+                  <X size={16} />
+                </button>
+              </div>
 
-              {draft.schedule_type === 'monthly' && (
+              <div className="px-5 py-4 overflow-y-auto grid grid-cols-1 gap-3 sm:grid-cols-2 text-[12px]">
+                <label className="space-y-1 sm:col-span-2">
+                  <span className="font-medium text-slate-700">
+                    计划名称 <span className="text-rose-500">*</span>
+                  </span>
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={draft.name}
+                    onChange={e => setDraft(prev => ({ ...prev, name: e.target.value }))}
+                    placeholder="例如：月初上月整月问题单与支付绑定备份"
+                    className="w-full h-9 rounded-lg border border-slate-200/90 px-3 text-[12.5px] text-[#18191C] focus:border-[#00AEEC] focus:outline-none focus:ring-2 focus:ring-[#00AEEC]/15"
+                  />
+                </label>
+
+                <label className="space-y-1 sm:col-span-2">
+                  <span className="font-medium text-slate-700">说明备注</span>
+                  <input
+                    type="text"
+                    maxLength={200}
+                    value={draft.description}
+                    onChange={e => setDraft(prev => ({ ...prev, description: e.target.value }))}
+                    placeholder="说明该计划的用途与覆盖范围"
+                    className="w-full h-9 rounded-lg border border-slate-200/90 px-3 text-[12.5px] text-[#18191C] focus:border-[#00AEEC] focus:outline-none focus:ring-2 focus:ring-[#00AEEC]/15"
+                  />
+                </label>
+
                 <label className="space-y-1">
-                  <span className="font-medium text-slate-700">每月执行日期（1~28 号）</span>
+                  <span className="font-medium text-slate-700">执行频率</span>
                   <select
-                    value={draft.day_of_month}
-                    onChange={e => setDraft(prev => ({ ...prev, day_of_month: Number(e.target.value) }))}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-sky-500 focus:outline-none"
+                    value={draft.schedule_type}
+                    onChange={e => setDraft(prev => ({ ...prev, schedule_type: e.target.value as any }))}
+                    className="w-full h-9 rounded-lg border border-slate-200/90 bg-white px-3 text-[12.5px] text-[#18191C] focus:border-[#00AEEC] focus:outline-none focus:ring-2 focus:ring-[#00AEEC]/15"
                   >
-                    {Array.from({ length: 28 }, (_, i) => i + 1).map(day => (
-                      <option key={day} value={day}>每月 {day} 号</option>
-                    ))}
+                    <option value="monthly">每月一次（推荐月初备份）</option>
+                    <option value="weekly">每周一次</option>
+                    <option value="daily">每天一次</option>
                   </select>
                 </label>
-              )}
 
-              {draft.schedule_type === 'weekly' && (
-                <label className="space-y-1">
-                  <span className="font-medium text-slate-700">每周执行日</span>
-                  <select
-                    value={draft.day_of_week}
-                    onChange={e => setDraft(prev => ({ ...prev, day_of_week: Number(e.target.value) }))}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-sky-500 focus:outline-none"
-                  >
-                    {[1, 2, 3, 4, 5, 6, 7].map(d => (
-                      <option key={d} value={d}>每{WEEKDAY_LABELS[d]}</option>
-                    ))}
-                  </select>
-                </label>
-              )}
-
-              <label className="space-y-1">
-                <span className="font-medium text-slate-700">具体执行时间（北京时间）</span>
-                <input
-                  type="time"
-                  value={draft.run_time}
-                  onChange={e => setDraft(prev => ({ ...prev, run_time: e.target.value || '02:00' }))}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-sky-500 focus:outline-none"
-                />
-              </label>
-
-              <label className="space-y-1">
-                <span className="font-medium text-slate-700">业务账期口径</span>
-                <select
-                  value={draft.period_mode}
-                  onChange={e => setDraft(prev => ({ ...prev, period_mode: e.target.value as any }))}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-sky-500 focus:outline-none"
-                >
-                  <option value="previous_month">上月整月（如 12 月 1 号抓 11 月整月）</option>
-                  <option value="current_month">当月 1 号至今</option>
-                  <option value="yesterday">昨日单日</option>
-                </select>
-              </label>
-
-              <div className="space-y-1.5 sm:col-span-2">
-                <span className="font-medium text-slate-700">城市范围</span>
-                <div className="flex items-center gap-4">
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="radio"
-                      checked={draft.city_mode === 'all'}
-                      onChange={() => setDraft(prev => ({ ...prev, city_mode: 'all' }))}
-                    />
-                    <span>全部有效城市（自动跟随最新城市目录）</span>
+                {draft.schedule_type === 'monthly' && (
+                  <label className="space-y-1">
+                    <span className="font-medium text-slate-700">每月执行日期（1~28 号）</span>
+                    <select
+                      value={draft.day_of_month}
+                      onChange={e => setDraft(prev => ({ ...prev, day_of_month: Number(e.target.value) }))}
+                      className="w-full h-9 rounded-lg border border-slate-200/90 bg-white px-3 text-[12.5px] text-[#18191C] focus:border-[#00AEEC] focus:outline-none focus:ring-2 focus:ring-[#00AEEC]/15"
+                    >
+                      {Array.from({ length: 28 }, (_, i) => i + 1).map(day => (
+                        <option key={day} value={day}>
+                          每月 {day} 号
+                        </option>
+                      ))}
+                    </select>
                   </label>
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="radio"
-                      checked={draft.city_mode === 'custom'}
-                      onChange={() => setDraft(prev => ({ ...prev, city_mode: 'custom' }))}
-                    />
-                    <span>自定义指定城市</span>
-                  </label>
-                </div>
-                {draft.city_mode === 'custom' && availableCities.length > 0 && (
-                  <div className="mt-2 flex flex-wrap gap-1.5 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-                    {availableCities.map(city => {
-                      const checked = draft.cities.includes(city);
-                      return (
-                        <button
-                          key={city}
-                          type="button"
-                          onClick={() =>
-                            setDraft(prev => ({
-                              ...prev,
-                              cities: checked ? prev.cities.filter(c => c !== city) : [...prev.cities, city],
-                            }))
-                          }
-                          className={`rounded-md px-2 py-1 text-[11px] border transition-colors ${
-                            checked
-                              ? 'border-sky-500 bg-sky-50 text-sky-800 font-medium'
-                              : 'border-slate-200 bg-white text-slate-600'
-                          }`}
-                        >
-                          {city}
-                        </button>
-                      );
-                    })}
-                  </div>
                 )}
-              </div>
 
-              <div className="space-y-2 sm:col-span-2">
-                <span className="font-medium text-slate-700">需要定时采集的资料项 *（已选 {draft.datasets.length} 项）</span>
-                <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
-                  {datasetGroups.map(group => (
-                    <div key={group.group} className="space-y-1.5">
-                      <div className="text-[11px] font-medium text-slate-500">{group.label}</div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {group.items.map(item => {
-                          const checked = draft.datasets.includes(item.id);
-                          return (
-                            <button
-                              key={item.id}
-                              type="button"
-                              onClick={() =>
-                                setDraft(prev => ({
-                                  ...prev,
-                                  datasets: checked
-                                    ? prev.datasets.filter(d => d !== item.id)
-                                    : [...prev.datasets, item.id],
-                                }))
-                              }
-                              className={`rounded-md px-2 py-1 text-[11px] border transition-colors ${
-                                checked
-                                  ? 'border-sky-500 bg-sky-50 text-sky-800 font-medium'
-                                  : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
-                              }`}
-                            >
-                              {item.label}
-                            </button>
-                          );
-                        })}
-                      </div>
+                {draft.schedule_type === 'weekly' && (
+                  <label className="space-y-1">
+                    <span className="font-medium text-slate-700">每周执行日</span>
+                    <select
+                      value={draft.day_of_week}
+                      onChange={e => setDraft(prev => ({ ...prev, day_of_week: Number(e.target.value) }))}
+                      className="w-full h-9 rounded-lg border border-slate-200/90 bg-white px-3 text-[12.5px] text-[#18191C] focus:border-[#00AEEC] focus:outline-none focus:ring-2 focus:ring-[#00AEEC]/15"
+                    >
+                      {[1, 2, 3, 4, 5, 6, 7].map(d => (
+                        <option key={d} value={d}>
+                          每{WEEKDAY_LABELS[d]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+
+                <label className="space-y-1">
+                  <span className="font-medium text-slate-700">具体执行时间（北京时间）</span>
+                  <input
+                    type="time"
+                    value={draft.run_time}
+                    onChange={e => setDraft(prev => ({ ...prev, run_time: e.target.value || '02:00' }))}
+                    className="w-full h-9 rounded-lg border border-slate-200/90 px-3 text-[12.5px] text-[#18191C] focus:border-[#00AEEC] focus:outline-none focus:ring-2 focus:ring-[#00AEEC]/15"
+                  />
+                </label>
+
+                <label className="space-y-1">
+                  <span className="font-medium text-slate-700">业务账期口径</span>
+                  <select
+                    value={draft.period_mode}
+                    onChange={e => setDraft(prev => ({ ...prev, period_mode: e.target.value as any }))}
+                    className="w-full h-9 rounded-lg border border-slate-200/90 bg-white px-3 text-[12.5px] text-[#18191C] focus:border-[#00AEEC] focus:outline-none focus:ring-2 focus:ring-[#00AEEC]/15"
+                  >
+                    <option value="previous_month">上月整月（如 12 月 1 号抓 11 月整月）</option>
+                    <option value="current_month">当月 1 号至今</option>
+                    <option value="yesterday">昨日单日</option>
+                  </select>
+                </label>
+
+                <div className="space-y-1.5 sm:col-span-2">
+                  <span className="font-medium text-slate-700">城市范围</span>
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="radio"
+                        checked={draft.city_mode === 'all'}
+                        onChange={() => setDraft(prev => ({ ...prev, city_mode: 'all' }))}
+                      />
+                      <span>全部有效城市（自动跟随最新城市目录）</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="radio"
+                        checked={draft.city_mode === 'custom'}
+                        onChange={() => setDraft(prev => ({ ...prev, city_mode: 'custom' }))}
+                      />
+                      <span>自定义指定城市</span>
+                    </label>
+                  </div>
+                  {draft.city_mode === 'custom' && availableCities.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-1.5 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+                      {availableCities.map(city => {
+                        const checked = draft.cities.includes(city);
+                        return (
+                          <button
+                            key={city}
+                            type="button"
+                            onClick={() =>
+                              setDraft(prev => ({
+                                ...prev,
+                                cities: checked
+                                  ? prev.cities.filter(c => c !== city)
+                                  : [...prev.cities, city],
+                              }))
+                            }
+                            className={`rounded-md px-2.5 py-1 text-[11.5px] border transition-colors cursor-pointer ${
+                              checked
+                                ? 'border-[#00AEEC] bg-sky-50 text-[#0086C4] font-medium'
+                                : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                            }`}
+                          >
+                            {city}
+                          </button>
+                        );
+                      })}
                     </div>
-                  ))}
+                  )}
+                </div>
+
+                <div className="space-y-2 sm:col-span-2">
+                  <span className="font-medium text-slate-700">
+                    需要定时采集的资料项 <span className="text-rose-500">*</span>（已选 {draft.datasets.length} 项）
+                  </span>
+                  <div className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+                    {datasetGroups.map(group => (
+                      <div key={group.group} className="space-y-1.5">
+                        <div className="text-[11.5px] font-medium text-slate-500">{group.label}</div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {group.items.map(item => {
+                            const checked = draft.datasets.includes(item.id);
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                onClick={() =>
+                                  setDraft(prev => ({
+                                    ...prev,
+                                    datasets: checked
+                                      ? prev.datasets.filter(d => d !== item.id)
+                                      : [...prev.datasets, item.id],
+                                  }))
+                                }
+                                className={`rounded-md px-2.5 py-1 text-[11.5px] border transition-colors cursor-pointer ${
+                                  checked
+                                    ? 'border-[#00AEEC] bg-sky-50 text-[#0086C4] font-medium'
+                                    : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                                }`}
+                              >
+                                {item.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-5 sm:col-span-2 pt-1">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={draft.enabled}
+                      onChange={e => setDraft(prev => ({ ...prev, enabled: e.target.checked }))}
+                    />
+                    <span>立即启用此定时计划</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={draft.catch_up_missed}
+                      onChange={e => setDraft(prev => ({ ...prev, catch_up_missed: e.target.checked }))}
+                    />
+                    <span>关机/重启错过时间后自动补跑当期任务</span>
+                  </label>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-5 sm:col-span-2 pt-1">
-                <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={draft.enabled}
-                    onChange={e => setDraft(prev => ({ ...prev, enabled: e.target.checked }))}
-                  />
-                  <span>立即启用此定时计划</span>
-                </label>
-                <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={draft.catch_up_missed}
-                    onChange={e => setDraft(prev => ({ ...prev, catch_up_missed: e.target.checked }))}
-                  />
-                  <span>关机/重启错过时间后自动补跑当期任务</span>
-                </label>
+              <div className="px-5 py-3 border-t border-slate-100 bg-slate-50/50 flex justify-end gap-2 shrink-0">
+                <button
+                  type="button"
+                  className="h-8 px-3.5 rounded-lg border border-slate-200 bg-white text-[12px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+                  onClick={() => setModalOpen(false)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1.5 h-8 px-4 rounded-lg bg-[#00AEEC] hover:bg-[#009CD6] text-white text-[12px] font-semibold transition cursor-pointer disabled:opacity-55"
+                  disabled={saving}
+                  onClick={() => void handleSave()}
+                >
+                  {saving && <Loader2 size={12} className="animate-spin" />}
+                  <span>{draft.id ? '保存修改' : '创建计划'}</span>
+                </button>
               </div>
             </div>
+          </div>,
+          document.body,
+        )}
 
-            <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
-              <button type="button" className="wbx-btn wbx-btn--sm" onClick={() => setModalOpen(false)}>
-                取消
-              </button>
-              <button
-                type="button"
-                className="wbx-btn wbx-btn--sm wbx-btn--primary"
-                disabled={saving}
-                onClick={() => void handleSave()}
-              >
-                {saving && <Loader2 size={12} className="animate-spin" />}
-                <span>{draft.id ? '保存修改' : '创建计划'}</span>
-              </button>
+      {/* 删除定时任务确认弹窗（替换原生 window.confirm） */}
+      {deleteConfirmJob &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[1000] flex items-center justify-center bg-slate-900/40 backdrop-blur-[2px] p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="确认删除定时任务"
+            onClick={() => {
+              if (busyJobId !== deleteConfirmJob.id) setDeleteConfirmJob(null);
+            }}
+          >
+            <div
+              className="w-full max-w-[400px] rounded-2xl bg-white border border-slate-200/90 shadow-xl overflow-hidden"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="px-5 pt-5 pb-4 flex items-start gap-3">
+                <div className="w-9 h-9 rounded-xl bg-rose-50 border border-rose-200/80 text-rose-600 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-4.5 h-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-[14.5px] font-semibold text-[#18191C]">
+                    删除定时任务「{deleteConfirmJob.name}」？
+                  </h3>
+                  <p className="text-[12px] text-slate-500 leading-relaxed mt-1">
+                    删除后该定时计划将停止自动调度，但不会删除已归档的历史备份文件。
+                  </p>
+                </div>
+              </div>
+              <div className="px-5 py-3 border-t border-slate-100 bg-slate-50/50 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={busyJobId === deleteConfirmJob.id}
+                  onClick={() => setDeleteConfirmJob(null)}
+                  className="h-8 px-3.5 rounded-lg border border-slate-200 bg-white text-[12px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={busyJobId === deleteConfirmJob.id}
+                  onClick={() => void confirmDelete()}
+                  className="h-8 px-4 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[12px] font-semibold transition cursor-pointer disabled:opacity-55"
+                >
+                  {busyJobId === deleteConfirmJob.id ? '删除中…' : '确认删除'}
+                </button>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

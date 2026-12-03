@@ -1651,25 +1651,35 @@ export function PlatformAuthCenterPage({
                                   {entry.usedByModules.join(' / ')}
                                 </span>
                               </div>
-                              <div className="flex items-center gap-2.5 shrink-0 text-[#86909C]">
-                                {card.probes.map(probe => (
-                                  <span
-                                    key={probe.id}
-                                    className="inline-flex items-center gap-1 whitespace-nowrap"
-                                    title={`${probe.label}：${probe.statusText}`}
-                                  >
+                              <div className="flex items-center gap-1.5 shrink-0 text-[#86909C]">
+                                {card.probes.map((probe, idx) => (
+                                  <React.Fragment key={probe.id}>
+                                    {idx > 0 && (
+                                      <span className="text-slate-300 select-none" aria-hidden="true">
+                                        ·
+                                      </span>
+                                    )}
                                     <span
-                                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                      className={`inline-flex items-center gap-1 whitespace-nowrap ${
                                         probe.tone === 'ready'
-                                          ? 'bg-emerald-500'
+                                          ? 'text-emerald-700 font-medium'
                                           : probe.tone === 'warn'
-                                            ? 'bg-amber-500'
-                                            : 'bg-slate-300'
+                                            ? 'text-amber-700 font-medium'
+                                            : 'text-[#86909C]'
                                       }`}
-                                      aria-hidden="true"
-                                    />
-                                    <span>{probe.label}</span>
-                                  </span>
+                                      title={`${probe.label}：${probe.statusText}`}
+                                    >
+                                      {(probe.tone === 'ready' || probe.tone === 'warn') && (
+                                        <span
+                                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                            probe.tone === 'ready' ? 'bg-emerald-500' : 'bg-amber-500'
+                                          }`}
+                                          aria-hidden="true"
+                                        />
+                                      )}
+                                      <span>{probe.label}</span>
+                                    </span>
+                                  </React.Fragment>
                                 ))}
                               </div>
                             </div>

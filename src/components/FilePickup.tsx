@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
+  AlertTriangle,
   Check,
+  ChevronDown,
   ChevronRight,
   Copy,
   Download,
@@ -98,6 +101,9 @@ async function copyText(value: string): Promise<boolean> {
 
 export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
   const [sources, setSources] = useState<PickupSource[]>([]);
+  const [confirmRemoveSource, setConfirmRemoveSource] = useState<PickupSource | null>(null);
+  const [removingSource, setRemovingSource] = useState(false);
+  const [shareGuideOpen, setShareGuideOpen] = useState(false);
   const [maxSources, setMaxSources] = useState(20);
   const [active, setActive] = useState('local');
   const [error, setError] = useState('');
@@ -256,8 +262,14 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
     }
   };
 
-  const removeSource = async (source: PickupSource) => {
-    if (!window.confirm(`移除共享电脑「${source.name}」？仅移除本系统记录，不影响对方电脑上的文件。`)) return;
+  const removeSource = (source: PickupSource) => {
+    setConfirmRemoveSource(source);
+  };
+
+  const executeRemoveSource = async () => {
+    const source = confirmRemoveSource;
+    if (!source || removingSource) return;
+    setRemovingSource(true);
     setError('');
     try {
       await readJson(`/api/workbench/file-pickup/sources/${encodeURIComponent(source.id)}`, {
@@ -266,8 +278,12 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
       });
       setSources(prev => prev.filter(item => item.id !== source.id));
       if (active === source.id) switchSource('local');
+      setConfirmRemoveSource(null);
+      setNotice(`已移除共享电脑「${source.name}」`);
     } catch (err) {
       setError(err instanceof Error ? err.message : '移除未完成');
+    } finally {
+      setRemovingSource(false);
     }
   };
 
@@ -672,30 +688,59 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
       )}
 
       {shareInfo && (
-        <section className="mt-6 rounded-xl border border-slate-200 bg-white p-3" aria-label="共享给同事">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
-              <HardDrive size={15} className="text-slate-500" />
-              共享给同事（本机）
-            </h3>
-            {shareInfo.local && (
-              <span className={`rounded-full px-2 py-0.5 text-[11px] ${shareInfo.shared ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>
-                {shareInfo.shared ? `已共享为「${shareInfo.share_name}」` : '尚未检测到共享'}
-              </span>
+        <section
+          className="mt-5 rounded-xl border border-slate-200/85 bg-white px-4 py-3"
+          aria-label="共享给同事"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <HardDrive size={15} className="text-slate-500 shrink-0" />
+              <h3 className="text-[13px] font-semibold text-[#18191C]">共享给同事（本机）</h3>
+              {shareInfo.local && (
+                <>
+                  <span className="text-slate-300" aria-hidden="true">·</span>
+                  <span
+                    className={`text-[12px] font-medium ${
+                      shareInfo.shared ? 'text-emerald-700' : 'text-slate-500'
+                    }`}
+                  >
+                    {shareInfo.shared ? `已共享为「${shareInfo.share_name}」` : '尚未开启局域网共享'}
+                  </span>
+                </>
+              )}
+            </div>
+            {shareInfo.local && !shareInfo.shared && (
+              <button
+                type="button"
+                aria-expanded={shareGuideOpen}
+                onClick={() => setShareGuideOpen(prev => !prev)}
+                className="inline-flex items-center gap-1 text-[12px] font-medium text-[#0086C4] hover:underline cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <span>{shareGuideOpen ? '收起配置指引' : '查看共享指引'}</span>
+                <ChevronDown
+                  size={13}
+                  className={`transition-transform ${shareGuideOpen ? 'rotate-180' : ''}`}
+                />
+              </button>
             )}
           </div>
 
           {!shareInfo.local ? (
-            <p className="mt-2 text-xs text-slate-500">当前为远程访问；共享路径只在运行本系统的电脑上显示。</p>
-          ) : (
-            <>
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                <code className="max-w-full truncate rounded bg-slate-50 px-2 py-1 text-xs text-slate-700" title={shareInfo.path}>
+            <p className="mt-2 text-[12px] text-slate-500">
+              当前为远程访问；共享路径仅在运行本系统的主机电脑上展示。
+            </p>
+          ) : shareInfo.shared || shareGuideOpen ? (
+            <div className="mt-2.5 pt-2.5 border-t border-slate-100 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <code
+                  className="max-w-full truncate rounded-md bg-slate-50 border border-slate-200/70 px-2 py-1 text-[12px] text-slate-700"
+                  title={shareInfo.path}
+                >
                   {shareInfo.path || '成品目录不可用'}
                 </code>
                 <button
                   type="button"
-                  className="inline-flex items-center gap-1 text-xs text-sky-700 hover:underline"
+                  className="inline-flex items-center gap-1 text-[12px] font-medium text-[#0086C4] hover:underline cursor-pointer"
                   onClick={() => void copy(shareInfo.path, 'path')}
                 >
                   {copied === 'path' ? <Check size={12} /> : <Copy size={12} />}
@@ -703,18 +748,19 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
                 </button>
               </div>
               {!shareInfo.shared && (
-                <p className="mt-2 text-xs leading-relaxed text-slate-500">
-                  在 Windows 中右键该目录 → 属性 → 共享，设置共享名与读取权限；同事即可在资源管理器输入 <code className="rounded bg-slate-50 px-1">{`\\\\本机IP\\共享名`}</code> 访问。
+                <p className="text-[12px] leading-relaxed text-slate-500">
+                  在 Windows 中右键该目录 → 属性 → 共享，设置共享名与读取权限；同事即可在资源管理器输入{' '}
+                  <code className="rounded bg-slate-50 px-1.5 py-0.5 text-slate-700">{`\\\\本机IP\\共享名`}</code> 访问。
                 </p>
               )}
               {shareInfo.lan_urls.length > 0 && (
-                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                <div className="flex flex-wrap items-center gap-2 text-[12px] text-slate-600">
                   <span>同事也可通过网页领取：</span>
                   {shareInfo.lan_urls.map(url => (
                     <button
                       key={url}
                       type="button"
-                      className="inline-flex items-center gap-1 rounded bg-slate-50 px-2 py-0.5 text-sky-700 hover:underline"
+                      className="inline-flex items-center gap-1 rounded bg-slate-50 px-2 py-0.5 text-[#0086C4] hover:underline cursor-pointer"
                       onClick={() => void copy(url, url)}
                     >
                       {copied === url ? <Check size={11} /> : <Copy size={11} />}
@@ -723,11 +769,82 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
                   ))}
                 </div>
               )}
-              {shareInfo.error && <p className="mt-2 text-xs text-amber-700">{shareInfo.error}</p>}
-            </>
+              {shareInfo.error && (
+                <p className="text-[11.5px] text-slate-500">提示：{shareInfo.error}</p>
+              )}
+            </div>
+          ) : (
+            shareInfo.lan_urls.length > 0 && (
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px] text-slate-600">
+                <span>局域网同事可直接网页领取：</span>
+                {shareInfo.lan_urls.map(url => (
+                  <button
+                    key={url}
+                    type="button"
+                    className="inline-flex items-center gap-1 rounded bg-slate-50 px-2 py-0.5 text-[#0086C4] hover:underline cursor-pointer"
+                    onClick={() => void copy(url, url)}
+                  >
+                    {copied === url ? <Check size={11} /> : <Copy size={11} />}
+                    {url}
+                  </button>
+                ))}
+              </div>
+            )
           )}
         </section>
       )}
+
+      {/* 移除共享电脑确认弹窗（替换原生 window.confirm） */}
+      {confirmRemoveSource &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[1000] flex items-center justify-center bg-slate-900/40 backdrop-blur-[2px] p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="确认移除共享电脑"
+            onClick={() => {
+              if (!removingSource) setConfirmRemoveSource(null);
+            }}
+          >
+            <div
+              className="w-full max-w-[400px] rounded-2xl bg-white border border-slate-200/90 shadow-xl overflow-hidden"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="px-5 pt-5 pb-4 flex items-start gap-3">
+                <div className="w-9 h-9 rounded-xl bg-amber-50 border border-amber-200/80 text-amber-600 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-4.5 h-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-[14.5px] font-semibold text-[#18191C]">
+                    移除共享电脑「{confirmRemoveSource.name}」？
+                  </h3>
+                  <p className="text-[12px] text-slate-500 leading-relaxed mt-1">
+                    仅移除本系统的访问记录，不会影响对方电脑上的共享文件夹与历史文件。
+                  </p>
+                </div>
+              </div>
+              <div className="px-5 py-3 border-t border-slate-100 bg-slate-50/50 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={removingSource}
+                  onClick={() => setConfirmRemoveSource(null)}
+                  className="h-8 px-3.5 rounded-lg border border-slate-200 bg-white text-[12px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={removingSource}
+                  onClick={() => void executeRemoveSource()}
+                  className="h-8 px-4 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[12px] font-semibold transition cursor-pointer disabled:opacity-55"
+                >
+                  {removingSource ? '移除中…' : '确认移除'}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

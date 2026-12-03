@@ -1105,12 +1105,12 @@ export function ReportBuilder(props: ReportBuilderProps) {
                           key={item.id}
                           type="button"
                           onClick={item.onConnect}
-                          className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11.5px] font-medium text-amber-800 hover:bg-amber-100 transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-1.5 rounded-md border border-slate-200/90 bg-white px-2 py-0.5 text-[11.5px] font-medium text-[#18191C] hover:border-[#00AEEC]/45 hover:bg-sky-50/40 transition-colors cursor-pointer"
                           title={`点击登录${item.name}`}
                         >
-                          <span className="h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+                          <span className="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true" />
                           <span>{item.name}</span>
-                          <span className="text-[11px] text-amber-600 underline decoration-amber-400/70">去登录</span>
+                          <span className="text-[11px] font-medium text-[#0086C4]">去登录</span>
                         </button>
                       ),
                     )}

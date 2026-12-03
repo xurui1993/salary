@@ -2022,11 +2022,11 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
    * 右栏缺项提示（架构 §4.3 改造点 10）：四个分支合并为**单一** `wbx-hint` 渲染，
    * 文案/样式只此一套，`run` 存在时整行可点击定位。
    */
-  const railHint: {text: string; tone: 'warn'; title?: string; run?: () => void} | null = (() => {
+  const railHint: {text: string; tone: 'guide' | 'warn'; title?: string; run?: () => void} | null = (() => {
     if (!canSubmit && !uncertainCreate && !creating && !platform && groupedByPlatform.lanorange_mdr.length > 0 && cities.length === 0) {
       return {
         text: '请为新蓝橙资料选择至少 1 个城市',
-        tone: 'warn',
+        tone: 'guide',
         title: '点击定位至城市选择',
         run: goToCitiesStep,
       };
@@ -2034,7 +2034,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     if (!canSubmit && !uncertainCreate && !creating && mdrOnly && cities.length === 0) {
       return {
         text: '请为新蓝橙资料选择至少 1 个城市',
-        tone: 'warn',
+        tone: 'guide',
         title: '点击定位至城市选择',
         run: goToCitiesStep,
       };
@@ -2050,7 +2050,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     if (!submitReady && datasets.length === 0) {
       return {
         text: '请先在左侧勾选至少 1 项待采集资料',
-        tone: 'warn',
+        tone: 'guide',
         title: '点击定位至「01 选择资料」',
         run: () => scrollToStep('datasets'),
       };
@@ -2058,7 +2058,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     if (!canSubmit && !uncertainCreate && !creating && fengshenMissingCities) {
       return {
         text: '请为风神数据选择至少 1 个城市 · 定位',
-        tone: 'warn',
+        tone: 'guide',
         title: '点击定位至风神数据「02 作用范围与账期」城市选择',
         run: goToCitiesStep,
       };
@@ -2067,7 +2067,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       const needsPeriod = !validDates;
       return {
         text: railSummary.blockerHint,
-        tone: 'warn',
+        tone: 'guide',
         title: needsPeriod ? '点击定位至「02 作用范围与账期」账期配置' : '点击定位至「02 作用范围与账期」城市选择',
         run: needsPeriod ? () => scrollToStep('period') : goToCitiesStep,
       };
@@ -3658,7 +3658,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                       </label>
                     )}
                     {railHint && (
-                      <p className={`wbx-hint ${railHint.tone === 'warn' ? 'wbx-hint--warn' : ''}`}>
+                      <p className={`wbx-hint ${railHint.tone === 'warn' ? 'wbx-hint--warn' : 'wbx-hint--guide'}`}>
                         {railHint.run ? (
                           <button
                             type="button"
@@ -3666,7 +3666,11 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                             title={railHint.title}
                             onClick={railHint.run}
                           >
-                            <AlertTriangle size={13} className="shrink-0" />
+                            {railHint.tone === 'warn' ? (
+                              <AlertTriangle size={13} className="shrink-0" />
+                            ) : (
+                              <span className="inline-block w-1.5 h-1.5 rounded-full bg-[#00AEEC] shrink-0" aria-hidden="true" />
+                            )}
                             <span>{railHint.text}</span>
                           </button>
                         ) : (

@@ -371,7 +371,7 @@
   background: rgba(0, 174, 236, 0.12);
   color: var(--wbx-primary);
   font-family: var(--wbx-font-mono);
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 1;
@@ -575,10 +575,10 @@
   height: 26px;
   padding: 0 10px;
   border-radius: 999px;
-  border: 1px solid rgba(24, 25, 28, 0.07);
-  background: rgba(255, 255, 255, 0.84);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  color: var(--wbx-text-secondary);
+  border: 1px solid rgba(24, 25, 28, 0.12);
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  color: #4E5969;
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
@@ -616,7 +616,7 @@
 .wbx-topbar-status-tag__action {
   margin-left: 2px;
   padding-left: 7px;
-  border-left: 1px solid rgba(24, 25, 28, 0.08);
+  border-left: 1px solid rgba(24, 25, 28, 0.12);
   color: var(--wbx-primary);
   font-weight: 600;
 }

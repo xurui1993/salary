@@ -439,16 +439,16 @@
 }
 
 .wbx-payroll__upload-btn-group .wb-primary {
-  font-weight: 500;
-  background: var(--wb-accent);
-  border: 1px solid var(--wb-accent);
+  font-weight: 600;
+  background: #00AEEC;
+  border: 1px solid #00AEEC;
   color: #ffffff;
   box-shadow: none;
 }
 
 .wbx-payroll__upload-btn-group .wb-primary:hover:not(:disabled) {
-  background: #0369a1;
-  border-color: #0369a1;
+  background: #009CD6;
+  border-color: #009CD6;
 }
 
 /* ─── 底部：批次队列卡片（扁平卡片 + 单行顶栏汇总） ──────────────────── */

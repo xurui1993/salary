@@ -269,7 +269,7 @@ export function HeaderAccountBar({
                         {user.display_name}
                       </span>
                       {hostAutoLogin && (
-                        <span className="shrink-0 px-1.5 py-0.5 rounded-md bg-sky-50 border border-[#00AEEC]/20 text-[10px] font-semibold text-[#008EC4]">
+                        <span className="shrink-0 px-1.5 py-0.5 rounded-md bg-sky-50 border border-[#00AEEC]/20 text-[11px] font-semibold text-[#008EC4]">
                           本机免登
                         </span>
                       )}
@@ -285,7 +285,7 @@ export function HeaderAccountBar({
                       <span className="text-[13px] font-semibold text-[#18191C] truncate">
                         {user.display_name}
                       </span>
-                      <span className="shrink-0 px-1.5 py-0.5 rounded-md bg-sky-50 border border-[#00AEEC]/20 text-[10px] font-semibold text-[#008EC4]">
+                      <span className="shrink-0 px-1.5 py-0.5 rounded-md bg-sky-50 border border-[#00AEEC]/20 text-[11px] font-semibold text-[#008EC4]">
                         本机免登
                       </span>
                     </div>
@@ -363,7 +363,7 @@ export function HeaderAccountBar({
                             {ws.is_primary ? `${ws.display_name}（主空间）` : ws.display_name}
                           </span>
                           {isLoading ? (
-                            <span className="text-[10px] text-[#00AEEC] shrink-0">切换中…</span>
+                            <span className="text-[11px] text-[#00AEEC] shrink-0">切换中…</span>
                           ) : isCurrent ? (
                             <Check className="w-3.5 h-3.5 text-[#00AEEC] shrink-0" />
                           ) : null}
