@@ -457,7 +457,7 @@ class DeferredDeliveryWriter:
                     uniques = series.unique()
                     if len(uniques) > 8192 and pd.api.types.is_object_dtype(series.dtype):
                         str_s = pd.Series(uniques, dtype="object").astype(str)
-                        if str_s.str.isascii().all():
+                        if str_s.str.fullmatch(r"[\x00-\x7f]*").all():
                             max_l = int(str_s.str.len().max())
                             best = max(best, min(60, max_l + 2))
                             widths[col_idx] = best

@@ -163,6 +163,14 @@ class PayrollPerformanceTests(unittest.TestCase):
   self.assertEqual(workbook_contract(a),workbook_contract(b))
   df_fast,chosen=fast_read_excel_str_df(b,prefer_sheet_keywords=('配送单',))
   self.assertEqual(chosen,'配送单');self.assertEqual(df_fast.iloc[0,0],'0001');self.assertEqual(df_fast.iloc[2,2],'20000000000')
+ def test_deferred_delivery_writer_probes_wide_ascii_unique_columns(self):
+  from payroll_fast_sheets import DeferredDeliveryWriter
+  frame=pd.DataFrame({'订单号':[f'ORDER{i:08d}' for i in range(9000)]})
+  book=Workbook();ws=book.active;ws.title='配送单';ws.append(list(frame.columns))
+  writer=DeferredDeliveryWriter(self.root/'scratch')
+  writer.stage_dataframe(ws,'配送单',frame)
+  self.assertEqual(ws.column_dimensions['A'].width,15)
+  writer.cleanup()
  def test_identical_snapshot_paths_are_hashed_once_but_conflicts_stop(self):
   folder,state=self.claim_state('5'*32);state['all_files']=[{'file':'template.xlsx','sha256':state['template_hash']}];state['items']={'same':{'status':'ready','file':'template.xlsx','sha256':state['template_hash']}}
   with patch.object(inputs,'digest',wraps=inputs.digest) as reader:inputs.checked_inputs(folder,state);self.assertEqual(reader.call_count,1)
