@@ -132,11 +132,30 @@ class BindingRuleTests(unittest.TestCase):
             paths = {kind: results[0][0] / info['path'] for kind, info in results[0][1]['datasets'].items()}
             plan = SimpleNamespace(city='泉州', agency_id='31029436', **fixture.scope)
             logs = []
-            _, stats = generate_binding(paths, employees[0] / 'merchantFreelancer.xlsx', proxies,
-                                        plan, raw, lambda message, *args, **kwargs: logs.append(str(message)),
-                                        threading.Event(), binding_platforms={'泉州': '本来人力'})
+            binding_file, stats = generate_binding(paths, employees[0] / 'merchantFreelancer.xlsx', proxies,
+                                                   plan, raw, lambda message, *args, **kwargs: logs.append(str(message)),
+                                                   threading.Event(), binding_platforms={'泉州': '本来人力'})
             self.assertEqual(stats['cities']['泉州']['bind_platform'], '本来人力')
             self.assertTrue(any('泉州' in message and '本来人力' in message for message in logs))
+            book = load_workbook(binding_file)
+            try:
+                sheet = next(book[name] for name in book.sheetnames if name.endswith('骑手绑定情况'))
+                headers = [cell.value for cell in sheet[1]]
+                statuses = [row[headers.index('绑定情况')].value for row in sheet.iter_rows(min_row=2)]
+                self.assertTrue(statuses)
+                self.assertTrue(all('本来人力' in str(value) for value in statuses))
+                self.assertNotIn('商翼绑定表', book.sheetnames)
+                self.assertIn('本来人力绑定表', book.sheetnames)
+            finally:
+                book.close()
+
+    def test_city_binding_platform_prefers_user_override_over_auto(self):
+        from salary_bind_processor import _platform_override_map, _city_binding_platform
+        overrides = _platform_override_map({'泉州市': '天津商翼'})
+        self.assertEqual(overrides, {'泉州': '商翼'})
+        self.assertEqual(_city_binding_platform('泉州', overrides, {'泉州'}), '商翼')
+        self.assertEqual(_city_binding_platform('泉州', {}, {'泉州'}), '本来人力')
+        self.assertEqual(_city_binding_platform('上海', overrides, {'泉州'}), '商翼')
 
     def test_proxy_filters_city_month_approval_enabled_and_duplicate(self):
         rows = [proxy(), proxy(), proxy(流程状态='审批中'), proxy(流程状态='待审核'),

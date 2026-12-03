@@ -53,6 +53,24 @@ def _platform_city_key(value):
     return text[:-1] if text.endswith('市') else text
 
 
+def _platform_override_map(platforms):
+    """用户配置优先：城市键 -> 本来人力/商翼；未配置城市仍走自动判定。"""
+    result = {}
+    for city, platform in (platforms or {}).items():
+        text = str(platform or '').strip()
+        key = _platform_city_key(city)
+        if text == '天津商翼':
+            text = '商翼'
+        if key and text in ('本来人力', '商翼'):
+            result[key] = text
+    return result
+
+
+def _city_binding_platform(value, overrides, benlai_cities):
+    key = _platform_city_key(value)
+    return overrides.get(key) or ('本来人力' if key in benlai_cities else '商翼')
+
+
 def _signed_identity_set(frame, strict=False):
     """身份证 → 已签约集合；strict 时缺状态列视为无法确认而不是全部签约。"""
     status_col = None
@@ -1060,6 +1078,7 @@ async def run_salary_bind_gen(source_path, target_path=None, base_path=None, ded
             benlai_cities = {_platform_city_key(value)
                              for value in (verified_scope or {}).get('benlai_cities', [])
                              if _platform_city_key(value)}
+            binding_overrides = _platform_override_map((verified_scope or {}).get('binding_platforms'))
             bl_bound_set = set()
             if not df_benlai.empty:
                 bl_bound_set = _signed_identity_set(df_benlai, strict=True)
@@ -1270,7 +1289,7 @@ async def run_salary_bind_gen(source_path, target_path=None, base_path=None, ded
             
             upper_idcard = df_sht1["骑手身份证"].str.strip().str.upper()
             df_sht1["发薪绑定平台"] = df_sht1["城市"].map(
-                lambda value: "本来人力" if _platform_city_key(value) in benlai_cities else "商翼")
+                lambda value: _city_binding_platform(value, binding_overrides, benlai_cities))
             bl_bind = (df_sht1["发薪绑定平台"] == "本来人力") & upper_idcard.isin(bl_bound_set)
             sy_bind_rows = (df_sht1["发薪绑定平台"] == "商翼") & upper_idcard.isin(sy_bound_set)
             df_sht1["发薪平台绑定"] = (bl_bind | sy_bind_rows).map({True: "已绑定", False: "未绑定"})
@@ -1679,8 +1698,7 @@ async def run_salary_bind_gen(source_path, target_path=None, base_path=None, ded
                     "shangyi_bind_count": c_sy,
                     "benlai_bind_count": int(((city_df["发薪绑定平台"] == "本来人力")
                                               & (city_df["发薪平台绑定"] == "已绑定")).sum()),
-                    "bind_platform": ((verified_scope or {}).get('binding_platforms') or {}).get(temp_city)
-                                      or ("本来人力" if _platform_city_key(temp_city) in benlai_cities else "商翼"),
+                    "bind_platform": _city_binding_platform(temp_city, binding_overrides, benlai_cities),
                     "fengshen_bind_rate": f"{(c_fs / c_total * 100):.2f}%" if c_total > 0 else "0.00%",
                     "shangyi_bind_rate": f"{(c_sy / c_total * 100):.2f}%" if c_total > 0 else "0.00%",
                     "fully_bound_count": c_fully,
