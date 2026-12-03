@@ -36,7 +36,6 @@ export interface HeaderApprovalNotifierProps {
   onOpenLanorangeAuth: () => void;
   onPendingCountChange?: (count: number) => void;
   onShowToast?: (msg: string, type?: 'info' | 'error' | 'warn') => void;
-  onDesktopNotify?: (title: string, body: string) => void;
 }
 
 const SEEN_STORAGE_PREFIX = 'lanorange-approval-seen-ids:';
@@ -74,7 +73,6 @@ export function HeaderApprovalNotifier({
   onOpenLanorangeAuth,
   onPendingCountChange,
   onShowToast,
-  onDesktopNotify,
 }: HeaderApprovalNotifierProps) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -94,8 +92,6 @@ export function HeaderApprovalNotifier({
   onPendingCountChangeRef.current = onPendingCountChange;
   const onShowToastRef = useRef(onShowToast);
   onShowToastRef.current = onShowToast;
-  const onDesktopNotifyRef = useRef(onDesktopNotify);
-  onDesktopNotifyRef.current = onDesktopNotify;
 
   const inflightRef = useRef(false);
   const seenIdsRef = useRef<Set<string> | null>(null);
@@ -153,7 +149,6 @@ export function HeaderApprovalNotifier({
             newlyAdded[0]?.cityName || newlyAdded[0]?.siteName || '蓝橙站点';
           const msg = `新增 ${newlyAdded.length} 条价格待审批单（${sampleCity}等，当前共 ${nextRows.length} 条待审）`;
           onShowToastRef.current?.(msg, 'info');
-          onDesktopNotifyRef.current?.('价格审批新待办提醒', msg);
         }
       } else {
         // Prune any unreadIds that are no longer pending

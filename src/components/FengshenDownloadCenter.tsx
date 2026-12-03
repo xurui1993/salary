@@ -804,28 +804,8 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     return () => controller.abort();
   }, [getJson, workspaceId, optionVersion]);
 
-  // 仅在任务完成或失败时发送一次系统桌面通知（取消/停止不打扰）
   const notifyFinishedRuns = (nextRuns: DownloadRun[]) => {
-    const previous = prevRunStatuses.current;
-    for (const run of nextRuns) {
-      if ((run as { task_kind?: string }).task_kind === 'payroll_source') continue;
-      const before = previous.get(run.id);
-      if (!before || TERMINAL_STATUSES.has(before.toLowerCase()) || !TERMINAL_STATUSES.has(run.status.toLowerCase())) continue;
-      const normalized = run.status.toLowerCase();
-      const isSuccess = ['success', 'succeeded', 'completed', 'complete'].includes(normalized);
-      const isFailure = ['error', 'failed', 'partial', 'interrupted'].some(k => normalized.includes(k));
-      if (!isSuccess && !isFailure) continue;
-      const title = isSuccess
-        ? '下载任务已完成'
-        : normalized.includes('partial')
-          ? '下载任务部分失败'
-          : '下载任务执行失败';
-      const scope = run.cities.length > 2 ? `${run.cities.length} 个城市` : (run.cities.join('、') || '蓝橙全量');
-      const body = `${scope} · ${run.datasets.length} 类资料${run.files?.length ? ` · ${run.files.length} 个文件` : ''}`;
-      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-        try { new Notification(title, { body }); } catch { /* 通知失败不影响轮询 */ }
-      }
-    }
+    // 完成通知统一由站内美化卡片承担，这里仅维护状态快照用于去重。
     prevRunStatuses.current = new Map(nextRuns.map(run => [run.id, run.status]));
   };
 
@@ -1592,7 +1572,6 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       creatingRef.current = true;
       setCreating(true);
       setRequestError('');
-      if (typeof Notification !== 'undefined' && Notification.permission === 'default') void Notification.requestPermission();
       try {
         const today = shanghaiToday();
         const createdRuns: DownloadRun[] = [];
@@ -1634,7 +1613,6 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       creatingRef.current = true;
       setCreating(true);
       setRequestError('');
-      if (typeof Notification !== 'undefined' && Notification.permission === 'default') void Notification.requestPermission();
       try {
         const createdRuns: DownloadRun[] = [];
         for (const payload of crossPlatformPayloads) {
@@ -1669,7 +1647,6 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     creatingRef.current = true;
     setCreating(true);
     setRequestError('');
-    if (typeof Notification !== 'undefined' && Notification.permission === 'default') void Notification.requestPermission();
     try {
       const data = await getJson(`${API_ROOT}/runs`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1750,7 +1727,6 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       creatingRef.current = true;
       setCreating(true);
       setRequestError('');
-      if (typeof Notification !== 'undefined' && Notification.permission === 'default') void Notification.requestPermission();
       try {
         const createdRuns: DownloadRun[] = [];
         for (const payload of reportPayloads) {
@@ -1787,7 +1763,6 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     creatingRef.current = true;
     setCreating(true);
     setRequestError('');
-    if (typeof Notification !== 'undefined' && Notification.permission === 'default') void Notification.requestPermission();
     try {
       const data = await getJson(`${API_ROOT}/runs`, {
         method: 'POST',

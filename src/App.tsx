@@ -118,22 +118,6 @@ const KeepAliveStage = React.memo(
   (prev, next) => !prev.active && !next.active && prev.watchKey === next.watchKey,
 );
 
-const showDesktopNotification = (title: string, body: string) => {
-  if (!("Notification" in window)) {
-    return;
-  }
-  
-  if (Notification.permission === "granted") {
-    new Notification(title, { body });
-  } else if (Notification.permission !== "denied") {
-    Notification.requestPermission().then((permission) => {
-      if (permission === "granted") {
-        new Notification(title, { body });
-      }
-    });
-  }
-};
-
 export default function App() {
   const [session, setSession] = useState<WorkspaceSessionState | null>(null);
   const [loadingSession, setLoadingSession] = useState(true);
@@ -1155,13 +1139,6 @@ function AuthenticatedWorkbench({
         const fresh = alerts.filter(item => !existingKeys.has(item.key));
         return [...fresh, ...prev].slice(0, 4);
       });
-      const latest = alerts[0];
-      if (!latest.needsAuth) {
-        showDesktopNotification(
-          latest.kind === 'completed' ? '任务已完成' : '任务执行失败',
-          `${latest.title} — ${latest.subtitle}`,
-        );
-      }
     }
   };
 
@@ -1236,11 +1213,6 @@ function AuthenticatedWorkbench({
               const fresh = alerts.filter(item => !existingKeys.has(item.key));
               return [...fresh, ...prev].slice(0, 4);
             });
-            const latest = alerts[0];
-            showDesktopNotification(
-              latest.kind === 'completed' ? '兼职核算已完成' : '兼职核算失败',
-              `${latest.title} — ${latest.subtitle}`,
-            );
           }
         }
         schedule(tasks.some(task => activeStatuses.has(String(task?.status || ''))));
@@ -1521,10 +1493,6 @@ function AuthenticatedWorkbench({
     seenLogs.current.add(initText);
     setLogs([{ text: initText, level: "SYSTEM" }], targetAction);
 
-    if ("Notification" in window && Notification.permission !== "denied" && Notification.permission !== "granted") {
-      Notification.requestPermission();
-    }
-
     const wid = getWorkspaceId();
     if (!sourceDownload) {
       try {
@@ -1732,7 +1700,6 @@ function AuthenticatedWorkbench({
                 if (data.status === "success") {
                   setProgress(100, targetAction);
                   appendLog(`>>> 🎉 任务完成！`, "SUCCESS", targetAction);
-                  showDesktopNotification("任务执行完毕", sourceDownload ? '原始资料已下载并校验，未执行核算' : "该次核算已圆满完成！");
                   if (data.out_file) {
                     if (targetAction === "core") {
                       setLastOutputFolder(data.out_file);
@@ -1751,12 +1718,6 @@ function AuthenticatedWorkbench({
                   );
                   showToast("任务圆满完成!", "success");
                 } else {
-                  if (data.status === "error") {
-                    showDesktopNotification(
-                      "任务执行失败",
-                      data.result_msg || "核算任务执行异常，请查看执行日志",
-                    );
-                  }
                   appendLog(
                     `[引擎断开] ${data.result_msg || "发生未知错误"}`,
                     "ERROR",
@@ -1905,7 +1866,6 @@ function AuthenticatedWorkbench({
                       }
                       onPendingCountChange={setApprovalPendingCount}
                       onShowToast={showToast}
-                      onDesktopNotify={showDesktopNotification}
                     />
                   )}
 
