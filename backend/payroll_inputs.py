@@ -1016,8 +1016,23 @@ async def _run_payroll(config, request, folder, state, cancelled, *, context=Non
             materials = material_progress(state, runs)
             progress = [(run['id'], run['status'], run.get('phase'), run.get('progress')) for run in runs], materials
             if progress != last:
-                state['execution'] = {'waiting_login': any(run['status'] == 'waiting_login' for run in runs),
-                                      'waiting_verification': any(run['status'] == 'waiting_login' and run.get('phase') == 'waiting_manual' for run in runs),
+                waiting_runs = [run for run in runs if run['status'] == 'waiting_login']
+                previous_execution = state.get('execution') or {}
+                waiting_source = ''
+                if waiting_runs:
+                    for line in reversed(waiting_runs[0].get('logs') or []):
+                        text = str((line or {}).get('message') or (line or {}).get('text') or '')
+                        matched = re.search(r'完成(.{1,12}?)登录', text)
+                        if matched:
+                            waiting_source = matched.group(1).strip()
+                            break
+                waiting_since = previous_execution.get('waiting_since') if previous_execution.get('waiting_login') else None
+                if waiting_runs and not waiting_since:
+                    waiting_since = time.time()
+                state['execution'] = {'waiting_login': bool(waiting_runs),
+                                      'waiting_verification': any(run.get('phase') == 'waiting_manual' for run in waiting_runs),
+                                      'waiting_source': waiting_source if waiting_runs else '',
+                                      'waiting_since': waiting_since if waiting_runs else None,
                                       'phase': '；'.join(str(run.get('phase') or run['status']) for run in runs)}
                 state['downloads'] = materials
                 save(folder, state)

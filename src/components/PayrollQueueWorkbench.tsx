@@ -272,7 +272,12 @@ export function PayrollQueueTable({
                     .business.filter(entry => /ERROR|WARN/.test(entry.level || ''))
                     .pop()?.text || ''
                 : '';
-            const progressDesc = task.current_action || errorHint;
+            const authWait = task.auth_wait as { source?: string; since?: number; verification?: boolean } | null | undefined;
+            const waitMinutes = authWait?.since ? Math.max(0, Math.floor((Date.now() / 1000 - Number(authWait.since)) / 60)) : 0;
+            const waitText = authWait
+              ? `等待${String(authWait.source || '平台').trim()}登录${waitMinutes ? ` · 已等待 ${waitMinutes} 分钟` : ''}`
+              : '';
+            const progressDesc = waitText || task.current_action || errorHint;
             const cycleLabel = payrollCycleLabel(task.plan);
             const periodRange = payrollPeriodRange(task.plan);
             const typeTone = payrollTypeTone(task.mode);
@@ -366,6 +371,9 @@ export function PayrollQueueTable({
                         </span>
                       </span>
                     </StatusHoverPopover>
+                    {waitText && (
+                      <small className="pq-auth-wait" role="status">{waitText}</small>
+                    )}
                   </div>
                 </td>
                 {/* 4 轨定宽操作网格：[26px 辅助图标] [74px 主操作] [9px 分割线] [26px 移出] */}

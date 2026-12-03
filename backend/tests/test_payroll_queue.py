@@ -297,6 +297,13 @@ class QueueTests(TestCase):
             self.assertIn(state['status'],('ready','error','calculated'))
             q.shutdown()
 
+    def test_public_exposes_auth_wait_only_while_waiting_login(self):
+        q=self.queue()
+        task={'id':'x','preparation':{'execution':{'waiting_login':True,'waiting_source':'白泽','waiting_since':123.5,'waiting_verification':False}}}
+        self.assertEqual(q._public(task)['auth_wait'],{'source':'白泽','since':123.5,'verification':False})
+        task['preparation']['execution']['waiting_login']=False
+        self.assertNotIn('auth_wait',q._public(task))
+
     def test_permanent_delete_removes_record_and_optionally_cleans_local_files(self):
         self.template('one-template.xlsx');self.template('two-template.xlsx')
         q=self.queue();tasks=self.enqueue(q)

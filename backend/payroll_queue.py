@@ -104,6 +104,11 @@ class PayrollQueue:
         value={k:v for k,v in task.items() if not k.startswith('_') and k not in ('wid','owner','config','source_path','template_path','stop_requested')}
         start=task.get('_started_clock');finish=task.get('_finished_clock')
         value['elapsed_seconds']=max(0,int((finish or time.time())-start)) if start else 0
+        execution=(task.get('preparation') or {}).get('execution') or {}
+        if execution.get('waiting_login'):
+            value['auth_wait']={'source':execution.get('waiting_source') or '',
+                                'since':execution.get('waiting_since'),
+                                'verification':bool(execution.get('waiting_verification'))}
         return value
 
     def view(self,wid,owner,hidden=False,detail_id=''):
@@ -265,6 +270,9 @@ class PayrollQueue:
                 action='正在核算工资' if status=='calculating' else '正在准备资料'
                 material=next((row for row in prep.get('downloads',[]) if row.get('status') in ('running','waiting_login')),None)
                 if material:action=material['label']+'：'+material.get('detail','正在获取')
+                execution=prep.get('execution') or {}
+                if execution.get('waiting_login'):
+                    action='等待'+(execution.get('waiting_source') or '平台')+'登录'
                 self._update(task['id'],{'batch_id':prep['id'],'preparation':prep,'plan':prep['plan'],'status':status,'current_action':action})
             elif kind=='log':
                 message=data.get('msg') or data.get('message') or ''

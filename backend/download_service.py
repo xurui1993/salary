@@ -779,6 +779,23 @@ def _item_key(value):
     return tuple(value.get(key) for key in ("city", "dataset", "start", "end"))
 
 
+_STAGE_TAGS = ('[等待登录]', '[等待验证]', '[验证未通过]', '[等待页面]', '[等待权限]',
+               '[异步导出]', '[导出]', '[恢复列表]', '[恢复]', '[下载]', '[完成]', '[校验]', '[账单]')
+
+
+def _progress_marker(message):
+    """资料准备日志常带 [资料] 等外层标签，剥离后便于识别 [等待登录]/[下载] 等阶段标记。"""
+    marker = str(message or '').lstrip()
+    while marker.startswith('['):
+        if marker.startswith(_STAGE_TAGS):
+            break
+        close = marker.find(']')
+        if close < 0 or close > 24:
+            break
+        marker = marker[close + 1:].lstrip()
+    return marker
+
+
 def _requested_items(config):
     items = [{"city": ALL_CITIES, "dataset": kind, "start": config['start'], "end": config['end']}
              for kind in config['datasets']
@@ -934,21 +951,20 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
 
     def progress_log(message, *args, **kwargs):
         if isinstance(message, str):
-            if message.startswith('[等待登录]'):
+            marker = _progress_marker(message)
+            if marker.startswith('[等待登录]'):
                 set_phase('waiting_login', 'waiting_login')
-            elif message.startswith('[下载]'):
-                set_phase('downloading')
-            elif message.startswith(("[等待验证]", "[验证未通过]", "[等待页面]")):
+            elif marker.startswith(("[等待验证]", "[验证未通过]", "[等待页面]")):
                 set_phase("waiting_manual", "waiting_login")
-            elif message.startswith("[等待权限]"):
+            elif marker.startswith("[等待权限]"):
                 set_phase("waiting_login", "waiting_login")
-            elif message.startswith(("[异步导出]", "[导出]", "[恢复列表]", "[恢复]")):
+            elif marker.startswith(("[异步导出]", "[导出]", "[恢复列表]", "[恢复]")):
                 set_phase("waiting_export")
-            elif message.startswith("[下载]"):
+            elif marker.startswith("[下载]"):
                 set_phase("downloading")
-            elif message.startswith(("[完成]", "[校验]")):
+            elif marker.startswith(("[完成]", "[校验]")):
                 set_phase("validating")
-            elif message.startswith("[账单]") and "提交导出" in message:
+            elif marker.startswith("[账单]") and "提交导出" in message:
                 set_phase("submitting")
         log(message, *args, **kwargs)
 

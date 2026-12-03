@@ -1175,6 +1175,46 @@ function AuthenticatedWorkbench({
         }
         const previous = payrollQueueSnapshotRef.current;
         payrollQueueSnapshotRef.current = next;
+        const waitSystems: Record<string, string> = {
+          白泽: 'baize', 风神: 'fengshen', 蓝橙: 'lanorange', 本来人力: 'benlai',
+        };
+        const waitCards: TaskStatusAlert[] = [];
+        for (const task of tasks) {
+          const id = String(task?.id || '');
+          const wait = task?.auth_wait as Record<string, any> | undefined;
+          if (!id || !wait || !activeStatuses.has(String(task.status || ''))) continue;
+          const source = String(wait.source || '').trim();
+          const fallbackName = String(task.template_name || '').replace(/\.xlsx?$/i, '');
+          const label = String((task.plan as Record<string, any> | undefined)?.city || fallbackName || '兼职核算');
+          const since = Number(wait.since) || 0;
+          const minutes = since ? Math.max(0, Math.floor((Date.now() / 1000 - since) / 60)) : 0;
+          waitCards.push({
+            key: `payroll:waitlogin:${id}:${source || 'platform'}`,
+            taskId: '',
+            kind: 'blocked',
+            status: 'waiting_login',
+            title: `${label} · 等待${source || '平台'}登录`,
+            subtitle: wait.verification
+              ? '需要完成短信或页面验证，完成后自动继续'
+              : `资料准备已暂停，完成认证后自动继续${minutes ? `（已等待 ${minutes} 分钟）` : ''}`,
+            primarySystem: waitSystems[source] || 'fengshen',
+            canOpenDir: false,
+            needsAuth: true,
+            createdAt: Date.now(),
+            payrollBatchId: id,
+          });
+        }
+        setTaskAlerts(prev => {
+          const hadWait = prev.some(item => item.key.startsWith('payroll:waitlogin:'));
+          if (!hadWait && waitCards.length === 0) return prev;
+          const activeKeys = new Set(waitCards.map(card => card.key));
+          const kept = prev.filter(item => !item.key.startsWith('payroll:waitlogin:') || activeKeys.has(item.key));
+          const refreshed = waitCards.map(card => {
+            const existing = kept.find(item => item.key === card.key);
+            return existing ? { ...existing, subtitle: card.subtitle } : card;
+          });
+          return [...refreshed, ...kept.filter(item => !activeKeys.has(item.key))].slice(0, 4);
+        });
         if (previous) {
           const alerts: TaskStatusAlert[] = [];
           for (const task of tasks) {

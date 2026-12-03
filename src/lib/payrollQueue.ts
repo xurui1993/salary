@@ -494,5 +494,6 @@ export function buildPayrollProgressPopoverData(
 
 export interface PayrollQueueTask {
   preparation?: PayrollPreparationState | null;
+  auth_wait?: { source?: string; since?: number; verification?: boolean } | null;
   [key: string]: any;
 }

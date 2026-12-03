@@ -1319,6 +1319,16 @@ class DownloadServiceTests(unittest.TestCase):
         self.assertTrue(any(v["status"] == "cancelled" for v in updates))
 
 
+class ProgressMarkerTests(unittest.TestCase):
+    def test_outer_material_prefix_does_not_hide_login_wait(self):
+        self.assertEqual(service._progress_marker('[资料] [等待登录] 请完成白泽登录'), '[等待登录] 请完成白泽登录')
+        self.assertEqual(service._progress_marker('[等待登录] 请完成白泽登录'), '[等待登录] 请完成白泽登录')
+        self.assertEqual(service._progress_marker('[资料] [等待验证] 请完成页面验证'), '[等待验证] 请完成页面验证')
+        self.assertEqual(service._progress_marker('[资料] [完成] 骑手信息'), '[完成] 骑手信息')
+        self.assertEqual(service._progress_marker('无标签消息'), '无标签消息')
+        self.assertEqual(service._progress_marker(None), '')
+
+
 from fengshen_bill import BillCollectionError
 
 if __name__ == "__main__":
