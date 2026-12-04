@@ -3810,11 +3810,17 @@
   white-space: nowrap;
 }
 
-/* 业务报表按日期区间筛选条 */
+/* 业务报表按日期区间筛选条（与数据采集自定义区间保持一致的分隔节奏） */
 .rb-period-rangebar {
-  margin-bottom: 0;
-  padding-bottom: 0;
-  border-bottom: 0;
+  margin-bottom: 12px;
+  padding-bottom: 11px;
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.rb-window-meta {
+  font-size: 12px;
+  color: #61666d;
+  white-space: nowrap;
 }
 
 .rb-date-range-picker-group {
@@ -3827,6 +3833,246 @@
 .rb-date-range-meta {
   font-size: 12px;
   color: #64748b;
+}
+
+/* 问题单 · 最近生成记录与快捷下载面板 */
+.rb-recent-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rb-recent-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid #f1f5f9;
+}
+
+.rb-recent-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding: 11px 2px;
+  border-bottom: 1px solid #f1f5f9;
+  transition: background-color 140ms ease;
+}
+
+.rb-recent-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 2px;
+}
+
+.rb-recent-row:hover {
+  background-color: #fafcfe;
+}
+
+.rb-recent-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 0%;
+}
+
+.rb-recent-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.rb-recent-cities {
+  font-weight: 600;
+  color: #18191c;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rb-recent-sep {
+  color: #cbd5e1;
+  flex-shrink: 0;
+}
+
+.rb-recent-range {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #475569;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.rb-recent-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #9499a0;
+  line-height: 1.35;
+}
+
+.rb-recent-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.rb-recent-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  padding-right: 4px;
+  white-space: nowrap;
+}
+
+.rb-recent-status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.rb-recent-status.is-done {
+  color: #059669;
+}
+
+.rb-recent-status.is-running {
+  color: #0086c4;
+}
+
+.rb-recent-status.is-error {
+  color: #dc2626;
+}
+
+.rb-recent-status.is-neutral {
+  color: #64748b;
+}
+
+.rb-recent-ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+}
+
+.rb-recent-ghost-btn:hover {
+  border-color: #94d8f8;
+  color: #0086c4;
+  background: #f5fbff;
+}
+
+.rb-recent-dl-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(0, 174, 236, 0.35);
+  background: #effaff;
+  color: #0086c4;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.rb-recent-dl-btn:hover {
+  border-color: #00aeec;
+  background: #00aeec;
+  color: #ffffff;
+}
+
+.rb-recent-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: 10px;
+  border: 1px dashed #dde4ec;
+  background: #fafcfd;
+}
+
+.rb-recent-empty__body {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.rb-recent-empty__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: #effaff;
+  color: #0086c4;
+  flex-shrink: 0;
+}
+
+.rb-recent-empty__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.rb-recent-empty__title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #18191c;
+  line-height: 1.4;
+}
+
+.rb-recent-empty__desc {
+  margin: 0;
+  font-size: 12.5px;
+  color: #61666d;
+  line-height: 1.55;
+}
+
+.rb-recent-empty__meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding-top: 10px;
+  border-top: 1px solid #eef2f6;
+  font-size: 12px;
+  color: #9499a0;
+}
+
+@media (max-width: 820px) {
+  .rb-recent-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .rb-recent-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
 }
 
 

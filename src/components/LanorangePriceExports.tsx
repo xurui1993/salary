@@ -4,6 +4,18 @@ import {WorkbenchDatePicker} from './WorkbenchDatePicker';
 import {platformAuthRequest,PlatformAuthError} from '../lib/platformAuthApi';
 import {RefreshCw, ArrowRightLeft, CalendarRange, Download, FileSpreadsheet, KeyRound, ChevronRight} from 'lucide-react';
 import {usePlatformAuthSnapshot} from '../lib/demoMode';
+import {resolveDefaultSingleMonthRange,resolveYesterdayDate} from '../lib/workbench';
+
+function shanghaiTodayStr(): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const pick = (t: string) => parts.find(p => p.type === t)?.value || '';
+  return `${pick('year')}-${pick('month')}-${pick('day')}`;
+}
 
 type Query={month:string;city:string;station:string;date_from:string;date_to:string};
 type Export={id:string;request_id:string;status:string;created:number;message:string;completed:number;total:number;rows:number;query:Query;receipts:{city:string;station:string;period:string;version:string;status:string;row_count:number;result:string;message:string}[]};
@@ -30,7 +42,9 @@ function exportStatusTone(status: string): string {
 }
 
 export function LanorangePriceExports({apiFetch,workspaceId,lanorangeConnected,onActiveCount,onSwitchView,focusId,active:viewActive=true}:{apiFetch:(url:string,init?:RequestInit)=>Promise<Response>;workspaceId:string;lanorangeConnected?:boolean;onActiveCount:(count:number)=>void;onSwitchView?:(view:'approval'|'price-export')=>void;focusId?:string;active?:boolean}){
-  const [query,setQuery]=useState<Query>(()=>({month:'2026-10',city:'',station:'',date_from:'',date_to:''}));
+  const todayStr = shanghaiTodayStr();
+  const maxSelectableDate = resolveYesterdayDate(todayStr);
+  const [query,setQuery]=useState<Query>(()=>({month:resolveDefaultSingleMonthRange(todayStr).month,city:'',station:'',date_from:'',date_to:''}));
   const [history,setHistory]=useState<Export[]>([]),[job,setJob]=useState<Export|null>(null),[busy,setBusy]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState(''),[attempt,setAttempt]=useState<Attempt|null>(null);
   const auth=usePlatformAuthSnapshot();
   const isLoggedIn=Boolean(lanorangeConnected || auth.isLoggedIn('lanorange'));
@@ -189,11 +203,11 @@ export function LanorangePriceExports({apiFetch,workspaceId,lanorangeConnected,o
               <div className="wbx-ap-date-grid">
                 <div className="wbx-ap-field">
                   <span className="wbx-ap-field__label">开始日期</span>
-                  <WorkbenchDatePicker ariaLabel="限定导出开始日期" value={query.date_from} rangeRole="start" rangeStart={query.date_from} rangeEnd={query.date_to} allowClear disabled={!!attempt} onChange={v=>setQuery({...query,date_from:v})}/>
+                  <WorkbenchDatePicker ariaLabel="限定导出开始日期" value={query.date_from} rangeRole="start" rangeStart={query.date_from} rangeEnd={query.date_to} max={maxSelectableDate} today={todayStr} allowClear disabled={!!attempt} onChange={v=>setQuery({...query,date_from:v})}/>
                 </div>
                 <div className="wbx-ap-field">
                   <span className="wbx-ap-field__label">结束日期</span>
-                  <WorkbenchDatePicker ariaLabel="限定导出结束日期" value={query.date_to} rangeRole="end" rangeStart={query.date_from} rangeEnd={query.date_to} allowClear disabled={!!attempt} onChange={v=>setQuery({...query,date_to:v})}/>
+                  <WorkbenchDatePicker ariaLabel="限定导出结束日期" value={query.date_to} rangeRole="end" rangeStart={query.date_from} rangeEnd={query.date_to} max={maxSelectableDate} today={todayStr} allowClear disabled={!!attempt} onChange={v=>setQuery({...query,date_to:v})}/>
                 </div>
               </div>
             </details>

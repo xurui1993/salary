@@ -94,10 +94,10 @@ test('report periods preserve whole months, leap years and cross-year bounds', (
   });
 });
 
-test('current month requests never send future dates and invalid ranges cannot submit', () => {
+test('current month requests cap at yesterday (T-1) and invalid/today ranges cannot submit', () => {
   assert.deepEqual(reportRange(monthly, '2026-10-01', '2026-10-31', '2026-10-20'), {
     start: '2026-10-01',
-    end: '2026-10-20',
+    end: '2026-10-19',
     months: 1,
   });
   for (const [start, end] of [
@@ -109,19 +109,34 @@ test('current month requests never send future dates and invalid ranges cannot s
     assert.equal(reportRange(monthly, start, end, '2026-10-20'), null);
   }
   assert.equal(
-    reportRange({ ...monthly, scope: 'city_range' }, '2026-10-01', '2026-10-21', '2026-10-20'),
+    reportRange({ ...monthly, scope: 'city_range' }, '2026-10-01', '2026-10-20', '2026-10-20'),
     null,
+  );
+  assert.deepEqual(
+    reportRange({ ...monthly, scope: 'city_range' }, '2026-10-01', '2026-10-19', '2026-10-20'),
+    { start: '2026-10-01', end: '2026-10-19', months: 0 },
   );
 });
 
-test('buildRecentReportMonths and multi-month selection restrict choices to recent 3 months and split non-contiguous chunks', () => {
+test('buildRecentReportMonths and single-month selection cap at T-1, roll back on 1st of month, and enforce single select', () => {
   const recent = buildRecentReportMonths('2026-11-15', 3);
   assert.deepEqual(
     recent.map(m => [m.month, m.shortTag, m.start, m.end]),
     [
-      ['2026-11', '本月', '2026-11-01', '2026-11-15'],
+      ['2026-11', '本月', '2026-11-01', '2026-11-14'],
       ['2026-10', '上月', '2026-10-01', '2026-10-31'],
       ['2026-09', '前2月', '2026-09-01', '2026-09-30'],
+    ],
+  );
+
+  // On 1st of month (e.g., 2026-12-01), anchor rolls back to previous full month (2026-11)
+  const firstOfMonthRecent = buildRecentReportMonths('2026-12-01', 3);
+  assert.deepEqual(
+    firstOfMonthRecent.map(m => [m.month, m.start, m.end]),
+    [
+      ['2026-11', '2026-11-01', '2026-11-30'],
+      ['2026-10', '2026-10-01', '2026-10-31'],
+      ['2026-09', '2026-09-01', '2026-09-30'],
     ],
   );
 
@@ -131,24 +146,25 @@ test('buildRecentReportMonths and multi-month selection restrict choices to rece
     ['2026-09', '2026-10'],
   );
 
+  // Single-select always switches to a single allowed month
   let selected = toggleReportMonthSelection(['2026-10'], '2026-11', allowed);
-  assert.deepEqual(selected, ['2026-10', '2026-11']);
+  assert.deepEqual(selected, ['2026-11']);
   selected = toggleReportMonthSelection(selected, '2026-09', allowed);
-  assert.deepEqual(selected, ['2026-09', '2026-10', '2026-11']);
-  selected = toggleReportMonthSelection(selected, '2026-10', allowed);
-  assert.deepEqual(selected, ['2026-09', '2026-11']);
+  assert.deepEqual(selected, ['2026-09']);
+  selected = toggleReportMonthSelection(selected, '2026-08', allowed);
+  assert.deepEqual(selected, ['2026-09']);
 
   assert.deepEqual(buildReportMonthChunks(['2026-09', '2026-10'], '2026-11-15'), [
     { months: ['2026-09', '2026-10'], start: '2026-09-01', end: '2026-10-31' },
   ]);
   assert.deepEqual(buildReportMonthChunks(['2026-09', '2026-11'], '2026-11-15'), [
     { months: ['2026-09'], start: '2026-09-01', end: '2026-09-30' },
-    { months: ['2026-11'], start: '2026-11-01', end: '2026-11-15' },
+    { months: ['2026-11'], start: '2026-11-01', end: '2026-11-14' },
   ]);
 
   assert.deepEqual(
     selectReportMonthRange('2026-10-01', '2026-10-31', '2026-11', 'single', allowed, '2026-11-15'),
-    { start: '2026-11-01', end: '2026-11-15' },
+    { start: '2026-11-01', end: '2026-11-14' },
   );
   assert.equal(
     selectReportMonthRange('2026-10-01', '2026-10-31', '2026-08', 'single', allowed, '2026-11-15'),
@@ -156,25 +172,27 @@ test('buildRecentReportMonths and multi-month selection restrict choices to rece
   );
 });
 
-test('monthly report renders multi-select dropdown, flat inline cities, Fengshen-style exclude_separation checkbox, and multi-select 3-month box without continuous range toggle', () => {
+test('monthly report renders multi-select dropdown, flat inline cities, Fengshen-style exclude_separation checkbox, and single-select 3-month radio cards', () => {
   const html = renderToStaticMarkup(React.createElement(ReportBuilder, props(monthly)));
   assert.match(html, /aria-haspopup="listbox"/);
   assert.match(html, /aria-label="选择业务报表"/);
   assert.match(html, /aria-labelledby="report-city-label"/);
   assert.match(html, /aria-labelledby="report-month-label"/);
+  assert.match(html, /role="radiogroup"/);
+  assert.match(html, /role="radio"/);
+  assert.match(html, /wb-month-check-box is-radio/);
   assert.match(html, /wb-date-rule-bar/);
   assert.match(html, /type="checkbox" aria-label="排除取分离站点"/);
   assert.match(html, /（不勾选则下载全部站点）/);
-  assert.match(html, /全选近3月/);
-  assert.doesNotMatch(html, /连续跨月|rb-mode-switch|rb-station-grid|仅取分离站点/);
+  assert.doesNotMatch(html, /全选近3月|仅选最新月|连续跨月|rb-mode-switch|rb-station-grid|仅取分离站点/);
   assert.match(html, /绑定平台配置（可选）/);
   assert.match(html, /aria-label="从天津商翼删除上海"/);
   assert.doesNotMatch(html, /rb-city-trigger|rb-city-picker/);
   assert.match(html, /上海/);
-  assert.match(html, /2026年10月/);
-  assert.match(html, /2026年09月/);
-  assert.match(html, /2026年08月/);
-  assert.doesNotMatch(html, /2026年07月/);
+  assert.match(html, /2026-10/);
+  assert.match(html, /2026-09/);
+  assert.match(html, /2026-08/);
+  assert.doesNotMatch(html, /2026-07/);
   assert.doesNotMatch(html, /aria-label="报表开始月份"|aria-label="报表结束月份"/);
   assert.doesNotMatch(html, /<details[^>]*open/);
 });
@@ -246,7 +264,7 @@ test('multi-report and multi-month selection renders selected chips and builds i
       datasets: ['payment_binding'],
       cities: ['上海', '广州'],
       start: '2026-11-01',
-      end: '2026-11-15',
+      end: '2026-11-14',
       exclude_separation: false,
     },
     {
@@ -273,8 +291,8 @@ test('multi-report and multi-month selection renders selected chips and builds i
   assert.match(multiHtml, /已选 2 \/ 3 项/);
   assert.match(multiHtml, /批量生成 2 份报表/);
   assert.match(multiHtml, /全部站点（含取分离）/);
-  assert.match(multiHtml, /2026-08、2026-10/);
-  assert.match(multiHtml, /分 4 批/);
+  assert.match(multiHtml, /已选 2026-08/);
+  assert.match(multiHtml, /分 2 批/);
 });
 
 test('server-registered reports can be classified without modifying page code', () => {
@@ -398,7 +416,7 @@ test('buildUnifiedSubmissionPayloads partitions raw Fengshen downloads and gener
       datasets: ['payment_binding'],
       cities: ['上海', '广州'],
       start: '2026-11-01',
-      end: '2026-11-15',
+      end: '2026-11-14',
       exclude_separation: true,
     },
     {
@@ -601,10 +619,11 @@ test('problem city_range report preserves exact dates, order window bounds, refr
 
   assert.deepEqual(computeOrderWindowBounds('2026-11-24', 60), {
     earliest: '2026-09-26',
-    latest: '2026-11-24',
+    latest: '2026-11-23',
   });
-  assert.equal(isWithinOrderWindow('2026-09-26', '2026-11-24', '2026-11-24', 60), true);
-  assert.equal(isWithinOrderWindow('2026-09-25', '2026-11-24', '2026-11-24', 60), false);
+  assert.equal(isWithinOrderWindow('2026-09-26', '2026-11-23', '2026-11-24', 60), true);
+  assert.equal(isWithinOrderWindow('2026-09-26', '2026-11-24', '2026-11-24', 60), false);
+  assert.equal(isWithinOrderWindow('2026-09-25', '2026-11-23', '2026-11-24', 60), false);
 
   const summary = summarizeSelectedReportsScope(
     [problemDef],
@@ -654,19 +673,42 @@ test('problem city_range report preserves exact dates, order window bounds, refr
       refreshHistory: true,
       orderWindowDays: 90,
       platformStatuses: [{ id: 'fengshen', name: '风神', connected: false, onConnect: () => {} }],
+      recentRuns: [
+        {
+          id: 'run-problem-1',
+          cities: ['上海', '广州'],
+          start: '2026-11-01',
+          end: '2026-11-23',
+          createdText: '2026-11-24 09:30',
+          statusLabel: '已完成',
+          statusTone: 'done',
+          fileCount: 2,
+          fileSizeText: '128 KB',
+          canDirectDownload: true,
+          onDownload: () => {},
+          onInspect: () => {},
+          onReuse: () => {},
+        },
+      ],
+      onOpenTaskCenter: () => {},
     }),
   );
-  assert.match(html, /业务日期/);
-  assert.match(html, /近7天/);
-  assert.match(html, /近90天/);
-  assert.match(html, /本月至今/);
-  assert.match(html, /2026-11-10 ~ 2026-11-20/);
+  assert.match(html, /处理月份与账期/);
+  assert.match(html, /自定义区间/);
+  assert.match(html, /role="radiogroup"/);
+  assert.match(html, /2026-11/);
+  assert.match(html, /2026-10/);
+  assert.match(html, /2026-09/);
+  assert.doesNotMatch(html, /近7天|近15天|近30天|近90天|本月至今/);
+  assert.match(html, /2026-11-10 ~ 11-20/);
   assert.match(html, /共 11 天/);
   assert.match(html, /type="checkbox" aria-label="排除取分离站点"/);
   assert.match(html, /type="checkbox" aria-label="强制重采历史日期问题单"/);
   assert.match(html, /去登录/);
+  assert.match(html, /最近生成记录/);
+  assert.match(html, /直接下载/);
+  assert.match(html, /复用范围/);
   assert.doesNotMatch(html, /wbx-report-item__idx/);
-  assert.doesNotMatch(html, /2026年10月/);
 
   const expiredHtml = renderToStaticMarkup(
     React.createElement(ReportBuilder, {
@@ -681,7 +723,7 @@ test('problem city_range report preserves exact dates, order window bounds, refr
     }),
   );
   assert.match(expiredHtml, /role="alert"/);
-  assert.match(expiredHtml, /2026-08-27 至 2026-11-24/);
+  assert.match(expiredHtml, /2026-08-27 至 2026-11-23/);
 });
 
 test('problem report exposes the issue-rule entry only when wired and only for the problem report', () => {

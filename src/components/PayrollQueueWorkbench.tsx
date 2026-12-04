@@ -1636,7 +1636,7 @@ export function FlashPayrollWorkbench({
 
       {templates && (
         <WorkbenchDrawer title="系统模板" wide onClose={() => setTemplates(false)}>
-          <SystemTemplatesPanel onNavigatePayroll={() => setTemplates(false)} />
+          <SystemTemplatesPanel embeddedInDrawer onNavigatePayroll={() => setTemplates(false)} />
         </WorkbenchDrawer>
       )}
 

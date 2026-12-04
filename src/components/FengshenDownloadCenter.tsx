@@ -52,9 +52,11 @@ import {
   getDatasetCardMeta,
   getPlatformCardBadge,
   getStageHeaderMeta,
+  resolveDefaultSingleMonthRange,
+  resolveYesterdayDate,
+  selectSingleMonth,
   sortCitiesWithLanorangeFirst,
   SYSTEM_META,
-  toggleMultiMonthSelection,
   type BillingPeriodPreset,
   type BuiltinScenarioPreset,
   type FengshenDatasetCategoryId,
@@ -386,31 +388,15 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       ? moduleAcceptsDataset(id, platform)
       : !isGenerator(id);
   const visibleDatasets = options?.datasets.filter(value => moduleDataset(value.id)) || [];
-  const defaultMonthRange = (forXiaoxiang: boolean) => {
-    const today = shanghaiToday();
-    const recent = buildRecentMonths(today, 2);
-    const primary = computeMonthSelectionRange(recent[0], today, { capAtYesterday: forXiaoxiang });
-    if (primary.start <= primary.end) return primary;
-    return computeMonthSelectionRange(recent[1], today, { capAtYesterday: forXiaoxiang });
+  const defaultMonthRange = (_forXiaoxiang?: boolean) => {
+    return resolveDefaultSingleMonthRange(shanghaiToday());
   };
-  const [start, setStart] = useState(() =>
-    taskKind === 'generate'
-      ? computeBillingPeriodRange(currentReportId === 'problem' ? 'current_month_to_date' : 'last_full_month', shanghaiToday()).start
-      : defaultMonthRange(platform === 'xiaoxiang').start,
-  );
-  const [end, setEnd] = useState(() =>
-    taskKind === 'generate'
-      ? computeBillingPeriodRange(currentReportId === 'problem' ? 'current_month_to_date' : 'last_full_month', shanghaiToday()).end
-      : defaultMonthRange(platform === 'xiaoxiang').end,
-  );
+  const [start, setStart] = useState(() => defaultMonthRange().start);
+  const [end, setEnd] = useState(() => defaultMonthRange().end);
   const [refreshHistory, setRefreshHistory] = useState(false);
   const [waybillAllCitySend, setWaybillAllCitySend] = useState(false);
-  const [selectedMonths, setSelectedMonths] = useState<string[]>(() => [
-    taskKind === 'generate'
-      ? computeBillingPeriodRange(currentReportId === 'problem' ? 'current_month_to_date' : 'last_full_month', shanghaiToday()).start.slice(0, 7)
-      : defaultMonthRange(platform === 'xiaoxiang').start.slice(0, 7),
-  ]);
-  const [lanorangeMonths, setLanorangeMonths] = useState<string[]>(() => [defaultMonthRange(platform === 'xiaoxiang').start.slice(0, 7)]);
+  const [selectedMonths, setSelectedMonths] = useState<string[]>(() => [defaultMonthRange().month]);
+  const [lanorangeMonths, setLanorangeMonths] = useState<string[]>(() => [defaultMonthRange().month]);
   const [xiaoxiangAllDates, setXiaoxiangAllDates] = useState(false);
   const [blueCities, setBlueCities] = useState<string[]>([]);
   const [mdrSelectedProjects, setMdrSelectedProjects] = useState<string[]>([...MDR_ALLOWED_PROJECTS]);
@@ -591,26 +577,22 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       setExcludeSeparation(savedScope.excludeSeparation);
       setXiaoxiangAllDates(savedScope.allDates);
     } else if (taskKind === 'generate') {
-      const period = computeBillingPeriodRange(
-        currentReportId === 'problem' ? 'current_month_to_date' : 'last_full_month',
-        shanghaiToday(),
-      );
+      const period = defaultMonthRange();
       setCities([]);
       setStart(period.start);
       setEnd(period.end);
-      setSelectedMonths([period.start.slice(0, 7)]);
+      setSelectedMonths([period.month]);
       setIncludeSeparation(false);
       setExcludeSeparation(true);
       setXiaoxiangAllDates(false);
       setRefreshHistory(false);
     } else {
-      const range = defaultMonthRange(platform === 'xiaoxiang');
-      const initialMonth = range.start.slice(0, 7);
+      const range = defaultMonthRange();
       setCities([]);
       setStart(range.start);
       setEnd(range.end);
-      setSelectedMonths([initialMonth]);
-      setLanorangeMonths([initialMonth]);
+      setSelectedMonths([range.month]);
+      setLanorangeMonths([range.month]);
       setIncludeSeparation(false);
       setExcludeSeparation(true);
       setXiaoxiangAllDates(false);
@@ -965,7 +947,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
 
   const toggle = (value: string, values: string[], setter: (next: string[]) => void) => setter(values.includes(value) ? values.filter(item => item !== value) : [...values, value]);
   const validDates = DATE_PATTERN.test(start) && DATE_PATTERN.test(end) && start <= end;
-  const recentReportMonthCodes = buildRecentMonths(shanghaiToday(), (platform === 'lanorange_mdr' || (!platform && activeDatasets.length > 0 && activeDatasets.every(isMdr))) ? 12 : 3);
+  const recentReportMonthCodes = buildRecentMonths(resolveYesterdayDate(shanghaiToday()), (platform === 'lanorange_mdr' || (!platform && activeDatasets.length > 0 && activeDatasets.every(isMdr))) ? 12 : 3);
   const rawSelectedDatasets = activeDatasets.filter(id => !isGenerator(id));
   const selectedGeneratorIds = activeDatasets.filter(isGenerator);
   const abnormalRidersOnly =
@@ -1009,15 +991,15 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const xiaoxiangDateMin = new Date(`${shanghaiToday()}T00:00:00Z`); xiaoxiangDateMin.setUTCDate(xiaoxiangDateMin.getUTCDate() - 365); const xiaoxiangFirst = xiaoxiangDateMin.toISOString().slice(0, 10);
   const priceMonthOptions = recentReportMonthCodes;
   const enabledMonthOptions = priceMonthOptions.filter(month => {
-    const monthRange = computeMonthSelectionRange(month, shanghaiToday(), { capAtYesterday: xiaoxiangOnly });
+    const monthRange = computeMonthSelectionRange(month, shanghaiToday(), { capAtYesterday: true });
     const expectedStart = hasAttendance && monthRange.start < attendanceFirst ? attendanceFirst : monthRange.start;
     const expectedEnd = hasAttendance && monthRange.end > attendanceLast ? attendanceLast : monthRange.end;
     return monthRange.start <= monthRange.end && !(hasAttendance && (monthRange.end < attendanceFirst || monthRange.start > attendanceLast)) && expectedStart <= expectedEnd;
   });
-  const activeSelectedMonths = selectedMonths.filter(month => enabledMonthOptions.includes(month));
+  const activeSelectedMonths = selectedMonths.filter(month => enabledMonthOptions.includes(month)).slice(0, 1);
   const monthRunChunks = !xiaoxiangAllDatesActive && activeSelectedMonths.length > 0
     ? buildMultiMonthRunRanges(activeSelectedMonths, shanghaiToday(), {
-        capAtYesterday: xiaoxiangOnly,
+        capAtYesterday: true,
         minDate: hasAttendance ? attendanceFirst : undefined,
         maxDate: hasAttendance ? attendanceLast : undefined,
         maxDaysPerRun: xiaoxiangDated ? 31 : undefined,
@@ -1221,8 +1203,8 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const earliestOrder = earliestOrderDate.toISOString().slice(0, 10);
   const orderWindowWarning = activeDatasets.some(dataset => ['fraud', 'problem'].includes(dataset)) && (
     activeSelectedMonths.length > 0
-      ? monthRunChunks.some(chunk => chunk.start < earliestOrder || chunk.end > shanghaiToday())
-      : (validDates && (start < earliestOrder || end > shanghaiToday()))
+      ? monthRunChunks.some(chunk => chunk.start < earliestOrder || chunk.end > dailyDate)
+      : (validDates && (start < earliestOrder || end > dailyDate))
   );
   const resolvedLanorangeMonths = (activeSelectedMonths.length > 0
     ? [...activeSelectedMonths]
@@ -1505,17 +1487,17 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     setRequestError('');
   };
   const syncMonthSelection = (nextMonths: string[]) => {
-    const valid = [...new Set(nextMonths.filter(m => enabledMonthOptions.includes(m)))].sort();
-    const fallback = valid.length > 0 ? valid : enabledMonthOptions.length > 0 ? [enabledMonthOptions[0]] : [];
-    const chunks = buildMultiMonthRunRanges(fallback, shanghaiToday(), {
-      capAtYesterday: xiaoxiangOnly,
+    const valid = nextMonths.filter(m => enabledMonthOptions.includes(m));
+    const single = valid.length > 0 ? [valid[0]] : enabledMonthOptions.length > 0 ? [enabledMonthOptions[0]] : [];
+    const chunks = buildMultiMonthRunRanges(single, shanghaiToday(), {
+      capAtYesterday: true,
       minDate: hasAttendance ? attendanceFirst : undefined,
       maxDate: hasAttendance ? attendanceLast : undefined,
       maxDaysPerRun: xiaoxiangDated ? 31 : undefined,
     });
     setXiaoxiangAllDates(false);
-    setSelectedMonths(fallback);
-    setLanorangeMonths(fallback);
+    setSelectedMonths(single);
+    setLanorangeMonths(single);
     if (chunks.length > 0) {
       setStart(chunks[0].start);
       setEnd(chunks[chunks.length - 1].end);
@@ -1525,9 +1507,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const applyMonthSelection = (month: string) => {
     if (formLocked) return;
     if (!enabledMonthOptions.includes(month)) return;
-    const nextMonths = activeSelectedMonths.length === 0
-      ? [month]
-      : toggleMultiMonthSelection(activeSelectedMonths, month, enabledMonthOptions);
+    const nextMonths = selectSingleMonth(month, enabledMonthOptions, activeSelectedMonths);
     if (!nextMonths.length) return;
     syncMonthSelection(nextMonths);
   };
@@ -1696,7 +1676,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const reportRangeWithinWindow =
     activeReport?.scope !== 'city_range' ||
     activeReport.id !== 'problem' ||
-    isWithinOrderWindow(start, end, shanghaiToday(), orderWindowDays);
+    isWithinOrderWindow(start, end, shanghaiToday(), problemWindowDays);
   const reportCanSubmit = Boolean(
     activeReport &&
     (activeReport.scope === 'all' ||
@@ -2218,6 +2198,62 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                   duplicate={reportCompletedMatch}
                   recollect={duplicateApproval === singleReportKey}
                   onRecollect={checked => setDuplicateApproval(checked ? singleReportKey : '')}
+                  recentRuns={
+                    activeReport?.id === 'problem'
+                      ? runs
+                          .filter(
+                            run =>
+                              run.datasets.includes('problem') &&
+                              inferTaskKind(run.datasets) === 'generate',
+                          )
+                          .slice(0, 5)
+                          .map(run => {
+                            const runStatus = statusInfo(run.status);
+                            const readyFiles = run.files || [];
+                            const totalBytes = readyFiles.reduce((sum, f) => sum + (f.bytes || 0), 0);
+                            const isActiveRun = !TERMINAL_STATUSES.has(run.status.toLowerCase());
+                            return {
+                              id: run.id,
+                              cities: run.cities || [],
+                              start: run.start || '',
+                              end: run.end || '',
+                              createdText: displayTime(run.created_at) || '刚刚',
+                              statusLabel: isActiveRun
+                                ? `${runStatus.label} ${Math.round(run.progress || 0)}%`
+                                : runStatus.label,
+                              statusTone: isActiveRun
+                                ? 'running'
+                                : ['done', 'completed'].includes(run.status.toLowerCase())
+                                  ? 'done'
+                                  : ['error', 'failed', 'interrupted'].includes(run.status.toLowerCase())
+                                    ? 'error'
+                                    : 'neutral',
+                              fileCount: readyFiles.length,
+                              fileSizeText: totalBytes > 0 ? formatSize(totalBytes) : '',
+                              canDirectDownload: readyFiles.length === 1,
+                              onDownload:
+                                readyFiles.length === 1 && readyFiles[0]
+                                  ? () => {
+                                      const f = readyFiles[0];
+                                      void downloadOutput(
+                                        `${API_ROOT}/runs/${run.id}/files/${f.id}`,
+                                        workspaceId,
+                                        f.name,
+                                        apiRef.current,
+                                      ).catch(err =>
+                                        setRequestError(
+                                          err instanceof Error ? err.message : '文件领取失败，请重试',
+                                        ),
+                                      );
+                                    }
+                                  : undefined,
+                              onInspect: () => selectRun(run),
+                              onReuse: () => prefillFromRun(run),
+                            };
+                          })
+                      : undefined
+                  }
+                  onOpenTaskCenter={() => setView('history')}
                   refreshing={optionsLoading}
                   onRefreshCities={() => setOptionVersion(version => version + 1)}
                   bindingPlatforms={effectiveBindingPlatforms}
@@ -3206,7 +3242,6 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                         <legend className="sr-only">下载日期</legend>
                         {(() => {
                           const isCustomDateRange = activeSelectedMonths.length === 0 && validDates;
-                          const allMonthsSelected = enabledMonthOptions.length > 0 && enabledMonthOptions.every(m => activeSelectedMonths.includes(m));
                           return (
                             <>
                               <div className="wb-step-card-header">
@@ -3219,10 +3254,6 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                                     <span className="wb-step-count-pill tabular-nums">
                                       不限日期（近12个月）
                                     </span>
-                                  ) : activeSelectedMonths.length > 1 ? (
-                                    <span className="wb-step-count-pill tabular-nums">
-                                      已选 {activeSelectedMonths.length} 个月（{activeSelectedMonths.join('、')}）
-                                    </span>
                                   ) : activeSelectedMonths.length === 1 ? (
                                     <span className="wb-step-count-pill tabular-nums">
                                       已选 {activeSelectedMonths[0]}
@@ -3233,8 +3264,8 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                                     </span>
                                   ) : null}
                                 </div>
-                                <div className="wb-city-preset-group">
-                                  {xiaoxiangDated && (
+                                {xiaoxiangDated && (
+                                  <div className="wb-city-preset-group">
                                     <label className="flex items-center gap-1.5 cursor-pointer text-xs text-slate-600">
                                       <input
                                         type="checkbox"
@@ -3245,18 +3276,8 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                                       />
                                       <span>不限日期（近12个月）</span>
                                     </label>
-                                  )}
-                                  {!xiaoxiangAllDatesActive && enabledMonthOptions.length > 1 && (
-                                    <button
-                                      type="button"
-                                      className={`wb-city-preset-btn ${allMonthsSelected ? 'is-active' : ''}`}
-                                      disabled={formLocked}
-                                      onClick={() => syncMonthSelection(allMonthsSelected ? [enabledMonthOptions[0]] : [...enabledMonthOptions])}
-                                    >
-                                      {allMonthsSelected ? '仅选最新月' : `全选近${enabledMonthOptions.length}月`}
-                                    </button>
-                                  )}
-                                </div>
+                                  </div>
+                                )}
                               </div>
                               {!blueOnly && !mdrOnly && !xiaoxiangAllDatesActive && (
                                 <div className="wbx-period-rangebar">
@@ -3273,7 +3294,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                                     rangeStart={start}
                                     rangeEnd={end}
                                     min={hasAttendance ? attendanceFirst : xiaoxiangOnly ? xiaoxiangFirst : undefined}
-                                    max={hasAttendance ? attendanceLast : xiaoxiangOnly ? dailyDate : shanghaiToday()}
+                                    max={hasAttendance ? attendanceLast : dailyDate}
                                     today={shanghaiToday()}
                                     disabled={formLocked}
                                     onChange={nextDate => {
@@ -3300,9 +3321,9 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                         })()}
 
                         {!xiaoxiangAllDatesActive && (
-                          <div className="wb-month-grid-3" role="group" aria-label="处理月份列表（支持多选）">
+                          <div className="wb-month-grid-3" role="radiogroup" aria-label="处理月份列表（单选）">
                           {priceMonthOptions.map(month => {
-                            const monthRange = computeMonthSelectionRange(month, shanghaiToday(), { capAtYesterday: xiaoxiangOnly });
+                            const monthRange = computeMonthSelectionRange(month, shanghaiToday(), { capAtYesterday: true });
                             const invalidSpan = monthRange.start > monthRange.end;
                             const monthDisabled = formLocked || invalidSpan || (hasAttendance && (monthRange.end < attendanceFirst || monthRange.start > attendanceLast));
                             const expectedStart = hasAttendance && monthRange.start < attendanceFirst ? attendanceFirst : monthRange.start;
@@ -3312,16 +3333,15 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                               <button
                                 key={month}
                                 type="button"
+                                role="radio"
                                 disabled={monthDisabled}
-                                aria-pressed={selected}
-                                title={invalidSpan && xiaoxiangOnly ? '灯塔资料只能选择昨天及更早的日期' : monthDisabled && hasAttendance ? '骑手出勤明细仅支持近90天且早于今天的日期' : `${expectedStart} 至 ${expectedEnd}（支持多选）`}
+                                aria-checked={selected}
+                                title={invalidSpan ? '本月暂无昨日及更早的数据' : monthDisabled && hasAttendance ? '骑手出勤明细仅支持近90天且早于今天的日期' : `${expectedStart} 至 ${expectedEnd}（单选）`}
                                 onClick={() => applyMonthSelection(month)}
                                 className={`wb-month-card-3 tabular-nums ${selected ? 'is-selected' : ''} ${monthDisabled ? 'is-disabled' : ''}`}
                               >
                                 <span className="wb-month-chip-left">
-                                  <span className="wb-month-check-box" aria-hidden="true">
-                                    {selected && '✓'}
-                                  </span>
+                                  <span className="wb-month-check-box is-radio" aria-hidden="true" />
                                   <span className="wb-month-card-title">{month}</span>
                                 </span>
                                 <span className="wb-month-chip-range">
@@ -3389,7 +3409,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                             {activeDatasets.includes('delivery_waybill') && <span className="font-normal text-slate-400">运单数据按运单终态时间筛选（当日仅含已完成运单）</span>}
                           </div>
                         )}
-                        {orderWindowWarning && <p role="alert" className="mt-3 rounded-lg bg-amber-50 border border-amber-200 p-3 text-xs text-amber-800">欺诈单仅支持最近 {orderWindowDays} 天（{earliestOrder} 至 {shanghaiToday()}），请调整日期或取消该资料。</p>}
+                        {orderWindowWarning && <p role="alert" className="mt-3 rounded-lg bg-amber-50 border border-amber-200 p-3 text-xs text-amber-800">欺诈单仅支持最近 {orderWindowDays} 天（{earliestOrder} 至 {dailyDate}），请调整日期或取消该资料。</p>}
                       </fieldset>
                     )}
                     </div>

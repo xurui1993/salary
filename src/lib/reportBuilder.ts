@@ -1,7 +1,8 @@
 import {
   areMonthsContiguous,
   buildMultiMonthRunRanges,
-  toggleMultiMonthSelection,
+  resolveYesterdayDate,
+  selectSingleMonth,
   type MonthRunChunk,
 } from './workbench';
 
@@ -50,11 +51,13 @@ export function computeOrderWindowBounds(
   if (!validDate(today)) {
     return { earliest: today || '', latest: today || '' };
   }
+  const latest = resolveYesterdayDate(today);
   const earliestDate = new Date(`${today}T00:00:00Z`);
   earliestDate.setUTCDate(earliestDate.getUTCDate() - safeDays + 1);
+  const earliest = earliestDate.toISOString().slice(0, 10);
   return {
-    earliest: earliestDate.toISOString().slice(0, 10),
-    latest: today,
+    earliest: earliest > latest ? latest : earliest,
+    latest,
   };
 }
 
@@ -79,12 +82,13 @@ export function reportRange(
   if (!report || !['all', 'city_month', 'city_range'].includes(report.scope)) return null;
   if (report.scope === 'all') return { start: '', end: '', months: 0 };
   if (!validDate(start) || !validDate(end) || start > end) return null;
+  const maxDate = today && validDate(today) ? resolveYesterdayDate(today) : '';
   if (report.scope === 'city_range') {
-    return today && end > today ? null : { start, end, months: 0 };
+    return maxDate && end > maxDate ? null : { start, end, months: 0 };
   }
   const first = start.slice(0, 7);
   const last = end.slice(0, 7);
-  if (today && last > today.slice(0, 7)) return null;
+  if (maxDate && last > maxDate.slice(0, 7)) return null;
   const [year, month] = last.split('-').map(Number);
   const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
   const [firstYear, firstMonth] = first.split('-').map(Number);
@@ -93,7 +97,7 @@ export function reportRange(
   const lastDate = `${last}-${pad2(lastDay)}`;
   return {
     start: `${first}-01`,
-    end: today && lastDate > today ? today : lastDate,
+    end: maxDate && lastDate > maxDate ? maxDate : lastDate,
     months,
   };
 }
@@ -105,19 +109,22 @@ export function resolveReportMonthBounds(
   const bounds = monthBounds(month);
   if (!bounds) return null;
   if (today && validDate(today)) {
-    const todayMonth = today.slice(0, 7);
-    if (month > todayMonth) return null;
-    if (month === todayMonth && bounds.end > today) {
-      return { start: bounds.start, end: today };
+    const maxDate = resolveYesterdayDate(today);
+    const maxMonth = maxDate.slice(0, 7);
+    if (month > maxMonth) return null;
+    if (month === maxMonth && bounds.end > maxDate) {
+      return { start: bounds.start, end: maxDate };
     }
   }
   return bounds;
 }
 
 export function buildRecentReportMonths(today: string, count = 3): ReportMonthOption[] {
-  const match = /^(\d{4})-(\d{2})/.exec((today || '').trim());
+  const anchor = validDate((today || '').trim()) ? resolveYesterdayDate(today) : (today || '').trim();
+  const match = /^(\d{4})-(\d{2})/.exec(anchor);
   const year = match ? Number(match[1]) : 2026;
   const month = match ? Number(match[2]) : 1;
+  const todayMonth = /^\d{4}-\d{2}/.test((today || '').trim()) ? today.trim().slice(0, 7) : `${year}-${pad2(month)}`;
   const safeCount = Math.max(1, count);
 
   return Array.from({ length: safeCount }, (_, index) => {
@@ -126,7 +133,9 @@ export function buildRecentReportMonths(today: string, count = 3): ReportMonthOp
     const m = date.getUTCMonth() + 1;
     const ym = `${y}-${pad2(m)}`;
     const bounds = resolveReportMonthBounds(ym, today) || monthBounds(ym)!;
-    const shortTag = index === 0 ? '本月' : index === 1 ? '上月' : `前${index}月`;
+    const monthDiff =
+      (Number(todayMonth.slice(0, 4)) - y) * 12 + (Number(todayMonth.slice(5, 7)) - m);
+    const shortTag = monthDiff === 0 ? '本月' : monthDiff === 1 ? '上月' : `前${monthDiff}月`;
     return {
       month: ym,
       label: `${y}年${pad2(m)}月`,
@@ -192,18 +201,14 @@ export function toggleReportMonthSelection(
   targetMonth: string,
   allowedMonths: string[],
 ): string[] {
-  if (!allowedMonths.includes(targetMonth)) return currentMonths;
-  if (!currentMonths.some(m => allowedMonths.includes(m))) {
-    return [targetMonth];
-  }
-  return toggleMultiMonthSelection(currentMonths, targetMonth, allowedMonths);
+  return selectSingleMonth(targetMonth, allowedMonths, currentMonths);
 }
 
 export function buildReportMonthChunks(
   selectedMonths: string[],
   today: string,
 ): MonthRunChunk[] {
-  return buildMultiMonthRunRanges(selectedMonths, today);
+  return buildMultiMonthRunRanges(selectedMonths, today, { capAtYesterday: true });
 }
 
 export function toggleReportSelection(

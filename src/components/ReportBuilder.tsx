@@ -1,11 +1,15 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
+  ArrowUpRight,
   Check,
   ChevronDown,
+  Download,
   FileSpreadsheet,
+  History,
   Layers,
   MapPin,
   RefreshCw,
+  RotateCcw,
   Search,
   Settings2,
   X,
@@ -22,7 +26,7 @@ import {
   toggleReportSelection,
   type ReportDefinition,
 } from '../lib/reportBuilder';
-import { computeDateRangeSpanDays } from '../lib/workbench';
+import { computeDateRangeSpanDays, resolveYesterdayDate } from '../lib/workbench';
 import { useStationDirectory } from '../lib/useStationDirectory';
 import { CityStationCount } from './CityStationCount';
 import { BindingPlatformConfig } from './BindingPlatformConfig';
@@ -82,13 +86,24 @@ export interface ReportBuilderProps {
   }>;
   autoJumpTaskCenter?: boolean;
   onAutoJumpTaskCenterChange?: (next: boolean) => void;
+  recentRuns?: ReportRecentRunItem[];
+  onOpenTaskCenter?: () => void;
 }
 
-function shiftIsoDate(ymd: string, deltaDays: number): string {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return ymd;
-  const date = new Date(`${ymd}T00:00:00Z`);
-  date.setUTCDate(date.getUTCDate() + deltaDays);
-  return date.toISOString().slice(0, 10);
+export interface ReportRecentRunItem {
+  id: string;
+  cities: string[];
+  start: string;
+  end: string;
+  createdText: string;
+  statusLabel: string;
+  statusTone: 'running' | 'done' | 'error' | 'neutral';
+  fileCount: number;
+  fileSizeText: string;
+  canDirectDownload: boolean;
+  onDownload?: () => void;
+  onInspect: () => void;
+  onReuse?: () => void;
 }
 
 function reportScopeLabel(scope: ReportDefinition['scope']): string {
@@ -105,13 +120,14 @@ export function ReportBuilder(props: ReportBuilderProps) {
     props.selectedIds ?? (props.selectedId ? [props.selectedId] : [])
   ).filter(id => reports.some(report => report.id === id));
 
+  const maxSelectableDate = resolveYesterdayDate(props.today);
   const recentMonths = buildRecentReportMonths(props.today, 3);
   const allowedMonthCodes = recentMonths.map(item => item.month);
   const activeMonths = (
     props.selectedMonths !== undefined
       ? props.selectedMonths.filter(m => allowedMonthCodes.includes(m))
       : deriveSelectedMonthsFromRange(props.start, props.end, allowedMonthCodes)
-  ).sort();
+  ).slice(0, 1);
 
   const selectedReports = reports.filter(report => activeSelectedIds.includes(report.id));
   const showBindingPlatforms = selectedReports.some(
@@ -140,24 +156,30 @@ export function ReportBuilder(props: ReportBuilderProps) {
     isWithinOrderWindow(props.start, props.end, props.today, effectiveWindowDays);
   const rangeSpanDays =
     isCityRangeScope && range ? computeDateRangeSpanDays(range.start, range.end) : null;
-  const clampRangeStart = (candidate: string) =>
-    minRangeDate && candidate < minRangeDate ? minRangeDate : candidate;
-  const rangePresets = isCityRangeScope
-    ? [
-        { id: '7d', label: '近7天', start: clampRangeStart(shiftIsoDate(props.today, -6)), end: props.today },
-        { id: '15d', label: '近15天', start: clampRangeStart(shiftIsoDate(props.today, -14)), end: props.today },
-        { id: '30d', label: '近30天', start: clampRangeStart(shiftIsoDate(props.today, -29)), end: props.today },
-        ...(effectiveWindowDays >= 90
-          ? [{ id: '90d', label: '近90天', start: clampRangeStart(shiftIsoDate(props.today, -89)), end: props.today }]
-          : []),
-        {
-          id: 'mtd',
-          label: '本月至今',
-          start: clampRangeStart(`${props.today.slice(0, 7)}-01`),
-          end: props.today,
-        },
-      ]
-    : [];
+  const rangeMonthCards = recentMonths.map(item => {
+    if (!isCityRangeScope) {
+      return { ...item, effectiveStart: item.start, effectiveEnd: item.end, disabled: false };
+    }
+    const clampedStart =
+      minRangeDate && item.start < minRangeDate ? minRangeDate : item.start;
+    const clampedEnd =
+      item.end > orderWindowBounds.latest ? orderWindowBounds.latest : item.end;
+    return {
+      ...item,
+      effectiveStart: clampedStart,
+      effectiveEnd: clampedEnd,
+      disabled: clampedStart > clampedEnd,
+    };
+  });
+  const matchedRangeMonth = isCityRangeScope
+    ? rangeMonthCards.find(
+        item =>
+          !item.disabled &&
+          props.start === item.effectiveStart &&
+          props.end === item.effectiveEnd,
+      )?.month || ''
+    : '';
+  const isCustomRangeSelected = isCityRangeScope && Boolean(range) && !matchedRangeMonth;
 
   const effectiveExcludeSeparation =
     props.excludeSeparation !== undefined
@@ -250,7 +272,7 @@ export function ReportBuilder(props: ReportBuilderProps) {
 
   const applyMonths = (nextMonths: string[]) => {
     if (locked) return;
-    const valid = [...new Set(nextMonths.filter(m => allowedMonthCodes.includes(m)))].sort();
+    const valid = nextMonths.filter(m => allowedMonthCodes.includes(m)).slice(0, 1);
     if (!valid.length) return;
     const nextChunks = buildReportMonthChunks(valid, props.today);
     props.onSelectedMonths?.(valid);
@@ -260,8 +282,16 @@ export function ReportBuilder(props: ReportBuilderProps) {
     }
   };
 
-  const handleToggleMonth = (monthCode: string) => {
+  const handleSelectMonth = (monthCode: string) => {
     if (locked) return;
+    if (isCityRangeScope) {
+      const card = rangeMonthCards.find(item => item.month === monthCode);
+      if (!card || card.disabled) return;
+      props.onSelectedMonths?.([monthCode]);
+      props.onStart(card.effectiveStart);
+      props.onEnd(card.effectiveEnd);
+      return;
+    }
     const nextMonths = toggleReportMonthSelection(activeMonths, monthCode, allowedMonthCodes);
     applyMonths(nextMonths);
   };
@@ -303,9 +333,6 @@ export function ReportBuilder(props: ReportBuilderProps) {
 
   const allReportsSelected =
     reports.length > 0 && reports.every(report => activeSelectedIds.includes(report.id));
-  const allMonthsSelected =
-    allowedMonthCodes.length > 0 &&
-    allowedMonthCodes.every(monthCode => activeMonths.includes(monthCode));
 
   const singleMode = Boolean(props.singleReportMode);
   const singleReport = singleMode ? selectedReports[0] : undefined;
@@ -788,7 +815,7 @@ export function ReportBuilder(props: ReportBuilderProps) {
           )
         )}
 
-        {/* 业务月份 / 业务日期 + 风神样式排除取分离站点 / 强制刷新历史问题单 */}
+        {/* 处理月份与账期（全站统一：单选月份 + 自定义区间上限截止昨日 T-1） */}
         {selectedReports.length > 0 && scopeSummary.needsDate && (
           <section
             className={`${singleMode ? 'wbx-card wbx-step' : 'wb-step-card'} rb-step-card`}
@@ -798,150 +825,111 @@ export function ReportBuilder(props: ReportBuilderProps) {
               <div className="wb-step-badge">
                 <span className="wb-step-number">{monthStepNumber}</span>
                 <span id="report-month-label" className="wb-step-title">
-                  {isCityRangeScope ? '业务日期' : '业务月份'}
+                  处理月份与账期
                 </span>
                 {isCityRangeScope ? (
-                  range ? (
+                  matchedRangeMonth ? (
                     <span className="wb-step-count-pill tabular-nums">
-                      {range.start} ~ {range.end}
-                      {rangeSpanDays ? `（共 ${rangeSpanDays} 天）` : ''}
+                      已选 {matchedRangeMonth}
+                    </span>
+                  ) : range ? (
+                    <span className="wb-step-count-pill tabular-nums">
+                      自定义区间（{range.start} ~ {range.end.slice(5)}）
                     </span>
                   ) : (
                     <span className="wb-step-count-pill">
-                      近 {effectiveWindowDays} 天内任意起止日期
+                      近 {effectiveWindowDays} 天内截止昨日
                     </span>
                   )
-                ) : activeMonths.length > 1 ? (
-                  <span className="wb-step-count-pill tabular-nums">
-                    已选 {activeMonths.length} 个月（{activeMonths.join('、')}）
-                  </span>
                 ) : activeMonths.length === 1 ? (
                   <span className="wb-step-count-pill tabular-nums">
                     已选 {activeMonths[0]}
                   </span>
                 ) : (
-                  <span className="wb-step-count-pill">仅开放近 3 个月选择</span>
+                  <span className="wb-step-count-pill">仅开放近 3 个月单选</span>
                 )}
               </div>
 
-              {isCityRangeScope ? (
-                <div className="wb-city-preset-group" role="group" aria-label="常用日期范围">
-                  {rangePresets.map(preset => {
-                    const active = props.start === preset.start && props.end === preset.end;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        className={`wb-city-preset-btn ${active ? 'is-active' : ''}`}
-                        disabled={locked}
-                        onClick={() => {
-                          props.onStart(preset.start);
-                          props.onEnd(preset.end);
-                        }}
-                      >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : (
-                allowedMonthCodes.length > 1 && (
-                  <div className="wb-city-preset-group">
-                    <button
-                      type="button"
-                      className={`wb-city-preset-btn ${allMonthsSelected ? 'is-active' : ''}`}
-                      disabled={locked}
-                      onClick={() =>
-                        applyMonths(
-                          allMonthsSelected ? [allowedMonthCodes[0]] : [...allowedMonthCodes],
-                        )
-                      }
-                    >
-                      {allMonthsSelected ? '仅选最新月' : `全选近${allowedMonthCodes.length}月`}
-                    </button>
-                  </div>
-                )
+              {isProblemReport && (
+                <span className="rb-window-meta tabular-nums">
+                  可选近 {effectiveWindowDays} 天（{orderWindowBounds.earliest} 至 {orderWindowBounds.latest}）
+                </span>
               )}
             </div>
 
-            {isCityRangeScope ? (
+            {isCityRangeScope && (
               <div className="wbx-period-rangebar rb-period-rangebar">
-                <div className="rb-date-range-picker-group">
-                  <span className="wbx-period-rangebar__label">起止日期</span>
-                  <WorkbenchDatePicker
-                    mode="range"
-                    compact
-                    prefixLabel="日期区间"
-                    activeHighlight={Boolean(range)}
-                    ariaLabel="业务起止日期"
-                    placeholder="选择起止日期"
-                    value={props.start}
-                    rangeStart={props.start}
-                    rangeEnd={props.end}
-                    min={minRangeDate}
-                    max={props.today}
-                    today={props.today}
-                    disabled={locked}
-                    onChange={nextDate => {
-                      props.onStart(nextDate);
-                      props.onEnd(nextDate);
-                    }}
-                    onRangeChange={(nextStart, nextEnd) => {
-                      props.onStart(nextStart);
-                      props.onEnd(nextEnd);
-                    }}
-                  />
-                </div>
-                {isProblemReport && (
-                  <span className="rb-date-range-meta tabular-nums">
-                    可选窗口：{orderWindowBounds.earliest} 至 {orderWindowBounds.latest}（近 {effectiveWindowDays} 天）
-                  </span>
-                )}
-              </div>
-            ) : (
-              <div
-                className="wb-month-grid-3"
-                role="group"
-                aria-labelledby="report-month-label"
-              >
-                {recentMonths.map(item => {
-                  const selected = activeMonths.includes(item.month);
-                  return (
-                    <button
-                      key={item.month}
-                      type="button"
-                      disabled={locked}
-                      aria-pressed={selected}
-                      title={`${item.start} 至 ${item.end}（支持多选）`}
-                      onClick={() => handleToggleMonth(item.month)}
-                      className={`wb-month-card-3 tabular-nums ${selected ? 'is-selected' : ''}`}
-                    >
-                      <span className="wb-month-chip-left">
-                        <span className="wb-month-check-box" aria-hidden="true">
-                          {selected && '✓'}
-                        </span>
-                        <span className="wb-month-card-title">{item.label}</span>
-                      </span>
-                      <span className="wb-month-chip-range">
-                        {item.start.slice(5)} ~ {item.end.slice(5)}
-                      </span>
-                    </button>
-                  );
-                })}
+                <span className="wbx-period-rangebar__label">自定义区间</span>
+                <WorkbenchDatePicker
+                  mode="range"
+                  compact
+                  align="right"
+                  prefixLabel="按日期范围"
+                  activeHighlight={isCustomRangeSelected}
+                  ariaLabel="业务起止日期"
+                  placeholder="选择起止日期"
+                  value={props.start}
+                  rangeStart={props.start}
+                  rangeEnd={props.end}
+                  min={minRangeDate}
+                  max={maxSelectableDate}
+                  today={props.today}
+                  disabled={locked}
+                  onChange={nextDate => {
+                    props.onSelectedMonths?.([]);
+                    props.onStart(nextDate);
+                    props.onEnd(nextDate);
+                  }}
+                  onRangeChange={(nextStart, nextEnd) => {
+                    props.onSelectedMonths?.([]);
+                    props.onStart(nextStart);
+                    props.onEnd(nextEnd);
+                  }}
+                />
               </div>
             )}
 
-            {!isCityRangeScope && monthChunks.length > 1 && (
-              <p className="mt-2.5 text-xs leading-relaxed text-sky-700">
-                已多选非连续月份（{activeMonths.join('、')}），提交后将自动拆分为 {monthChunks.length}{' '}
-                个月度批次依次生成。
-              </p>
-            )}
+            <div
+              className="wb-month-grid-3"
+              role="radiogroup"
+              aria-labelledby="report-month-label"
+            >
+              {rangeMonthCards.map(item => {
+                const selected = isCityRangeScope
+                  ? !item.disabled && matchedRangeMonth === item.month
+                  : activeMonths.includes(item.month);
+                const cardDisabled = locked || item.disabled;
+                return (
+                  <button
+                    key={item.month}
+                    type="button"
+                    role="radio"
+                    disabled={cardDisabled}
+                    aria-checked={selected}
+                    title={
+                      item.disabled
+                        ? `超出近 ${effectiveWindowDays} 天可选窗口`
+                        : `${item.effectiveStart} 至 ${item.effectiveEnd}（单选）`
+                    }
+                    onClick={() => handleSelectMonth(item.month)}
+                    className={`wb-month-card-3 tabular-nums ${selected ? 'is-selected' : ''} ${cardDisabled ? 'is-disabled' : ''}`}
+                  >
+                    <span className="wb-month-chip-left">
+                      <span className="wb-month-check-box is-radio" aria-hidden="true" />
+                      <span className="wb-month-card-title">{item.month}</span>
+                    </span>
+                    <span className="wb-month-chip-range">
+                      {item.effectiveStart.slice(5)} ~ {item.effectiveEnd.slice(5)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
 
             {!range && (
               <small role="alert" className="rb-invalid">
                 {isCityRangeScope
-                  ? '请选择有效的业务起止日期（开始日期不能晚于结束日期）。'
+                  ? '请选择有效的业务起止日期（开始日期不能晚于结束日期，且最晚为昨日）。'
                   : '请在上方选择近 3 个月内的有效业务月份。'}
               </small>
             )}
@@ -990,6 +978,130 @@ export function ReportBuilder(props: ReportBuilderProps) {
                     </span>
                   </label>
                 )}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* 问题单最近生成记录与快捷下载（填充底部空白，平衡左右视觉高度） */}
+        {singleMode && isProblemReport && props.recentRuns !== undefined && (
+          <section
+            className="wbx-card wbx-step rb-recent-card"
+            aria-label="问题单最近生成记录"
+          >
+            <div className="wb-step-card-header">
+              <div className="wb-step-badge">
+                <History size={15} className="text-[#61666D] shrink-0" aria-hidden="true" />
+                <span className="wb-step-title">最近生成记录</span>
+                <span className="wb-step-count-pill tabular-nums">
+                  {props.recentRuns.length > 0 ? `${props.recentRuns.length} 条` : '暂无记录'}
+                </span>
+              </div>
+              {props.onOpenTaskCenter && (
+                <button
+                  type="button"
+                  className="wb-city-preset-btn"
+                  onClick={props.onOpenTaskCenter}
+                >
+                  <span>全部任务中心</span>
+                  <ArrowUpRight size={13} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            {props.recentRuns.length > 0 ? (
+              <div className="rb-recent-list">
+                {props.recentRuns.map(run => {
+                  const cityPreview =
+                    run.cities.length === 0
+                      ? '全部城市'
+                      : run.cities.length <= 3
+                        ? run.cities.join('、')
+                        : `${run.cities.slice(0, 3).join('、')} 等 ${run.cities.length} 城`;
+                  const rangeLabel =
+                    run.start && run.end
+                      ? `${run.start} ~ ${run.end.slice(5)}`
+                      : '默认账期';
+                  return (
+                    <div key={run.id} className="rb-recent-row">
+                      <div className="rb-recent-main">
+                        <div className="rb-recent-title-line">
+                          <span className="rb-recent-cities" title={run.cities.join('、')}>
+                            {cityPreview}
+                          </span>
+                          <span className="rb-recent-sep" aria-hidden="true">·</span>
+                          <span className="rb-recent-range tabular-nums">{rangeLabel}</span>
+                        </div>
+                        <div className="rb-recent-meta tabular-nums">
+                          <span>{run.createdText}</span>
+                          {run.fileCount > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>
+                                {run.fileCount} 份文件
+                                {run.fileSizeText ? `（${run.fileSizeText}）` : ''}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="rb-recent-actions">
+                        <span className={`rb-recent-status is-${run.statusTone} tabular-nums`}>
+                          {run.statusLabel}
+                        </span>
+                        {run.onReuse && (
+                          <button
+                            type="button"
+                            className="rb-recent-ghost-btn"
+                            title="回填该记录的城市与日期范围"
+                            onClick={run.onReuse}
+                          >
+                            <RotateCcw size={12} aria-hidden="true" />
+                            <span>复用范围</span>
+                          </button>
+                        )}
+                        {run.canDirectDownload && run.onDownload ? (
+                          <button
+                            type="button"
+                            className="rb-recent-dl-btn"
+                            onClick={run.onDownload}
+                          >
+                            <Download size={12} aria-hidden="true" />
+                            <span>直接下载</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="wb-city-preset-btn"
+                            onClick={run.onInspect}
+                          >
+                            <span>查看详情</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="rb-recent-empty">
+                <div className="rb-recent-empty__body">
+                  <span className="rb-recent-empty__icon" aria-hidden="true">
+                    <FileSpreadsheet size={18} />
+                  </span>
+                  <div className="rb-recent-empty__copy">
+                    <p className="rb-recent-empty__title">暂无问题单生成记录</p>
+                    <p className="rb-recent-empty__desc">
+                      在上方勾选处理城市与账期后点击右侧「生成报表」，完成后可在此一键下载汇总与站点明细工作簿，或复用历史配置。
+                    </p>
+                  </div>
+                </div>
+                <div className="rb-recent-empty__meta">
+                  <span>产出内容：问题单汇总表 · 各站点明细工作簿</span>
+                  <span aria-hidden="true">·</span>
+                  <span>已结案历史日期自动复用缓存</span>
+                </div>
               </div>
             )}
           </section>

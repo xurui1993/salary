@@ -125,6 +125,50 @@ export function computeLighthousePeriodRange(
   return { ...range, blocked: false };
 }
 
+export function resolveYesterdayDate(referenceDateStr: string): string {
+  const trimmed = (referenceDateStr || '').trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) return trimmed;
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  date.setUTCDate(date.getUTCDate() - 1);
+  return date.toISOString().slice(0, 10);
+}
+
+export function resolveDefaultSingleMonthRange(referenceDateStr: string): {
+  month: string;
+  start: string;
+  end: string;
+} {
+  const yesterday = resolveYesterdayDate(referenceDateStr);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(yesterday)) {
+    const month = yesterday.slice(0, 7);
+    return {
+      month,
+      start: `${month}-01`,
+      end: yesterday,
+    };
+  }
+  const fallbackMonth = '2026-01';
+  return {
+    month: fallbackMonth,
+    start: `${fallbackMonth}-01`,
+    end: `${fallbackMonth}-31`,
+  };
+}
+
+export function selectSingleMonth(
+  targetMonth: string,
+  allowedMonths: string[],
+  currentMonths: string[] = [],
+): string[] {
+  if (allowedMonths.includes(targetMonth)) {
+    return [targetMonth];
+  }
+  const validCurrent = currentMonths.find(m => allowedMonths.includes(m));
+  if (validCurrent) return [validCurrent];
+  return allowedMonths.length > 0 ? [allowedMonths[0]] : [];
+}
+
 export function buildRecentMonths(referenceDateStr: string, count = 12): string[] {
   const match = /^(\d{4})-(\d{2})/.exec(referenceDateStr.trim());
   const year = match ? Number(match[1]) : 2026;
@@ -140,16 +184,13 @@ export function computeMonthSelectionRange(
   referenceDateStr: string,
   options: { capAtYesterday?: boolean } = {},
 ): { start: string; end: string } {
+  const capAtYesterday = options.capAtYesterday !== false;
   const monthMatch = /^(\d{4})-(\d{2})$/.exec(monthStr.trim());
   const refTrimmed = referenceDateStr.trim();
   const refMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(refTrimmed);
 
-  let effectiveToday = refTrimmed;
-  if (options.capAtYesterday && refMatch) {
-    const yesterday = new Date(Date.UTC(Number(refMatch[1]), Number(refMatch[2]) - 1, Number(refMatch[3])));
-    yesterday.setUTCDate(yesterday.getUTCDate() - 1);
-    effectiveToday = yesterday.toISOString().slice(0, 10);
-  }
+  const effectiveToday =
+    capAtYesterday && refMatch ? resolveYesterdayDate(refTrimmed) : refTrimmed;
 
   if (!monthMatch) {
     return {
@@ -161,8 +202,11 @@ export function computeMonthSelectionRange(
   const month = Number(monthMatch[2]);
   const ym = `${year}-${pad2(month)}`;
   const start = `${ym}-01`;
-  if (refMatch && refTrimmed.slice(0, 7) === ym) {
-    return { start, end: effectiveToday < start ? start : effectiveToday };
+  if (refMatch && effectiveToday.slice(0, 7) === ym) {
+    return { start, end: effectiveToday };
+  }
+  if (refMatch && ym > effectiveToday.slice(0, 7)) {
+    return { start, end: start };
   }
   const lastDay = daysInMonth(year, month);
   return { start, end: `${ym}-${pad2(lastDay)}` };
@@ -214,7 +258,7 @@ export function buildMultiMonthRunRanges(
     maxDaysPerRun?: number;
   } = {},
 ): MonthRunChunk[] {
-  const { capAtYesterday = false, minDate, maxDate, maxDaysPerRun } = options;
+  const { capAtYesterday = true, minDate, maxDate, maxDaysPerRun } = options;
   const sorted = [...new Set(selectedMonths.filter(m => /^\d{4}-\d{2}$/.test(m)))].sort();
   const perMonth: MonthRunChunk[] = [];
   for (const month of sorted) {

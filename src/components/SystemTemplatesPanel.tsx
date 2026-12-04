@@ -626,7 +626,10 @@ export function SystemTemplatesPanel({
                         <span className="wbx-tpl-source-tag">{row.sourceBadge}</span>
                       )}
                     </div>
-                    <p className="wbx-tpl-card__biz">
+                    <p
+                      className="wbx-tpl-card__biz"
+                      title={`${!isGrouped ? `${row.businessTag} · ` : ''}${row.regionTag} · ${colCountText}`}
+                    >
                       {!isGrouped && (
                         <>
                           <span className={isXiaoxiang ? 'is-xiaoxiang' : 'is-shangou'}>
@@ -635,7 +638,7 @@ export function SystemTemplatesPanel({
                           <span className="wbx-tpl-card__sep" aria-hidden="true">·</span>
                         </>
                       )}
-                      <span>{row.regionTag}</span>
+                      <span className="wbx-tpl-card__region">{row.regionTag}</span>
                       <span className="wbx-tpl-card__sep" aria-hidden="true">·</span>
                       <span className="wbx-tpl-card__cols tabular-nums">{colCountText}</span>
                     </p>

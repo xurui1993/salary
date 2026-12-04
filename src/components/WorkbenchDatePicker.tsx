@@ -288,12 +288,17 @@ export function WorkbenchDatePicker({
   const handleQuickMonthEdge = (edge: 'first' | 'last') => {
     if (disabled) return;
     const totalDays = daysInMonthUTC(viewYear, viewMonth);
-    const firstStr = clampDate(`${viewYear}-${pad2(viewMonth)}-01`);
-    const lastStr = clampDate(`${viewYear}-${pad2(viewMonth)}-${pad2(totalDays)}`);
+    const rawFirst = `${viewYear}-${pad2(viewMonth)}-01`;
+    const rawLast = `${viewYear}-${pad2(viewMonth)}-${pad2(totalDays)}`;
+    const firstStr = clampDate(rawFirst);
+    const lastStr = clampDate(rawLast);
     if (mode === 'range') {
+      if (max && rawFirst > max) return;
+      if (min && rawLast < min) return;
       if (edge === 'first') {
-        const endTarget = clampDate(todayDate) < firstStr ? firstStr : clampDate(todayDate);
-        applyRangeValues(firstStr, endTarget > lastStr ? lastStr : endTarget);
+        const capEnd = clampDate(todayDate);
+        const endTarget = capEnd < firstStr ? firstStr : capEnd > lastStr ? lastStr : capEnd;
+        applyRangeValues(firstStr, endTarget);
       } else {
         if (firstStr > lastStr) return;
         applyRangeValues(firstStr, lastStr);
@@ -309,8 +314,23 @@ export function WorkbenchDatePicker({
     setOpen(false);
   };
 
+  const yesterdayDate = useMemo(() => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(todayDate);
+    if (!match) return todayDate;
+    const d = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+    d.setUTCDate(d.getUTCDate() - 1);
+    return d.toISOString().slice(0, 10);
+  }, [todayDate]);
+
+  const isCappedBeforeToday = Boolean(max && max < todayDate);
   const quickTodayLabel =
-    mode === 'month' ? '本月' : max && max < todayDate ? '最新可选' : '今天';
+    mode === 'month'
+      ? '本月'
+      : max && max === yesterdayDate
+        ? '昨天'
+        : isCappedBeforeToday
+          ? '最新可选'
+          : '今天';
   const showMonthGrid = mode === 'month' || pickingMonthView;
   const canToggleMonthView = mode === 'date' || mode === 'range';
 
@@ -604,7 +624,7 @@ export function WorkbenchDatePicker({
                     onClick={() => handleQuickMonthEdge('first')}
                     className="wb-dp-quick-btn"
                   >
-                    {mode === 'range' ? '月初至今' : '月初'}
+                    {mode === 'range' ? (isCappedBeforeToday ? '月初至昨日' : '月初至今') : '月初'}
                   </button>
                   <button
                     type="button"

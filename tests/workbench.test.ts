@@ -9,6 +9,9 @@ import {
   computeLighthousePeriodRange,
   buildRecentMonths,
   computeMonthSelectionRange,
+  resolveYesterdayDate,
+  resolveDefaultSingleMonthRange,
+  selectSingleMonth,
   BUILTIN_DOWNLOAD_SCENARIOS,
   inferDatasetSystemTag,
   GENERATION_REPORT_CARDS,
@@ -121,20 +124,25 @@ test('billing period presets compute accurate start and end dates across month b
   });
 });
 
-test('buildRecentMonths and computeMonthSelectionRange resolve 12 months and current/historical date boundaries', () => {
+test('buildRecentMonths, computeMonthSelectionRange, and resolveDefaultSingleMonthRange enforce T-1 capping and 1st-of-month fallback', () => {
   const months = buildRecentMonths('2026-11-08', 12);
   assert.equal(months.length, 12);
   assert.equal(months[0], '2026-11');
   assert.equal(months[1], '2026-10');
   assert.equal(months[11], '2025-12');
 
+  // Default capAtYesterday is true: current month ends on yesterday (T-1)
   assert.deepEqual(computeMonthSelectionRange('2026-11', '2026-11-08'), {
+    start: '2026-11-01',
+    end: '2026-11-07',
+  });
+  assert.deepEqual(computeMonthSelectionRange('2026-11', '2026-11-08', { capAtYesterday: false }), {
     start: '2026-11-01',
     end: '2026-11-08',
   });
-  assert.deepEqual(computeMonthSelectionRange('2026-11', '2026-11-08', { capAtYesterday: true }), {
-    start: '2026-11-01',
-    end: '2026-11-07',
+  assert.deepEqual(computeMonthSelectionRange('2026-12', '2026-12-04'), {
+    start: '2026-12-01',
+    end: '2026-12-03',
   });
   assert.deepEqual(computeMonthSelectionRange('2026-11', '2026-11-01', { capAtYesterday: true }), {
     start: '2026-11-01',
@@ -156,6 +164,31 @@ test('buildRecentMonths and computeMonthSelectionRange resolve 12 months and cur
     start: '2024-02-01',
     end: '2024-02-29',
   });
+
+  // T-1 yesterday helper & default single-month resolution (including 1st-of-month & cross-year fallback)
+  assert.equal(resolveYesterdayDate('2026-12-04'), '2026-12-03');
+  assert.equal(resolveYesterdayDate('2026-12-01'), '2026-11-30');
+  assert.equal(resolveYesterdayDate('2026-01-01'), '2025-12-31');
+
+  assert.deepEqual(resolveDefaultSingleMonthRange('2026-12-04'), {
+    month: '2026-12',
+    start: '2026-12-01',
+    end: '2026-12-03',
+  });
+  assert.deepEqual(resolveDefaultSingleMonthRange('2026-12-01'), {
+    month: '2026-11',
+    start: '2026-11-01',
+    end: '2026-11-30',
+  });
+  assert.deepEqual(resolveDefaultSingleMonthRange('2026-01-01'), {
+    month: '2025-12',
+    start: '2025-12-01',
+    end: '2025-12-31',
+  });
+
+  // Single-month selection helper enforces exactly one allowed month
+  assert.deepEqual(selectSingleMonth('2026-11', ['2026-12', '2026-11', '2026-10']), ['2026-11']);
+  assert.deepEqual(selectSingleMonth('2026-08', ['2026-12', '2026-11', '2026-10'], ['2026-12']), ['2026-12']);
 });
 
 test('lighthouse period presets stay within yesterday and expose blocked future halves', () => {
@@ -772,16 +805,16 @@ test('multi-month selection toggles, detects continuity, and builds Fengshen/Xia
   assert.equal(areMonthsContiguous(['2025-12', '2026-01']), true);
   assert.equal(areMonthsContiguous(['2026-09', '2026-11']), false);
 
-  // Fengshen contiguous months merge into 1 run; non-contiguous months split into 2 runs
+  // Fengshen contiguous months merge into 1 run (defaulting end date to yesterday T-1)
   const fengshenContiguous = buildMultiMonthRunRanges(['2026-10', '2026-11'], '2026-11-15');
   assert.deepEqual(fengshenContiguous, [
-    { months: ['2026-10', '2026-11'], start: '2026-10-01', end: '2026-11-15' },
+    { months: ['2026-10', '2026-11'], start: '2026-10-01', end: '2026-11-14' },
   ]);
 
   const fengshenGapped = buildMultiMonthRunRanges(['2026-09', '2026-11'], '2026-11-15');
   assert.deepEqual(fengshenGapped, [
     { months: ['2026-09'], start: '2026-09-01', end: '2026-09-30' },
-    { months: ['2026-11'], start: '2026-11-01', end: '2026-11-15' },
+    { months: ['2026-11'], start: '2026-11-01', end: '2026-11-14' },
   ]);
 
   // Xiaoxiang caps today at yesterday (11-14) and splits whenever merged span > 31 days
