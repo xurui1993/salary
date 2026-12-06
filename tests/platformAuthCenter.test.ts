@@ -127,16 +127,11 @@ test('buildPlatformAuthCardViewModels & summarizePlatformAuthOverview support mu
   assert.equal(baizeCard.accounts[1].isActive, false);
   assert.equal(baizeCard.accounts[1].badgeText, '同时在线');
 
-  // Non-admin without shared_auth_manage cannot manage shared platforms (xiaoxiang / benlai)
+  // Non-admin without shared_auth_manage cannot manage shared platforms (xiaoxiang)
   const xiaoxiangCard = cards.find(c => c.entry.key === 'xiaoxiang')!;
   assert.equal(xiaoxiangCard.canManage, false);
   assert.equal(xiaoxiangCard.canLogout, false);
   assert.equal(xiaoxiangCard.canSwitchAccount, false);
-
-  const benlaiCard = cards.find(c => c.entry.key === 'benlai')!;
-  assert.equal(benlaiCard.accountTitle, '暂未绑定平台账号');
-  assert.equal(benlaiCard.accounts.length, 0);
-  assert.equal(benlaiCard.canLogout, false);
 });
 
 test('un-saved platform with non-empty session_version hash shows as unlinked and hides logout button', () => {

@@ -37,68 +37,68 @@ _DATA_FONT = Font(name='微软雅黑', size=10)
 _HEADER_FONT = Font(name='微软雅黑', size=10, bold=True)
 _CENTER = Alignment(horizontal='center', vertical='center')
 
-# 异常汇总固定列与列宽（对齐原模块导出）
-ABNORMAL_FIELDS = ('城市名称', '站点', '风神骑手ID', '骑手姓名', '身份证', '合作日期',
-                   '离职申请日', '合作状态', '离职类型', '审批状态', '类型', '备注')
+# 异常汇总固定列与列宽（统一使用新蓝橙原生表头）
+ABNORMAL_FIELDS = ('城市名称', '站点名称', '骑手ID', '姓名', '身份证号', '入职日期',
+                   '解除申请日期', '在职状态', '解除合作类别', '审核状态', '类型', '备注')
 ABNORMAL_WIDTHS = (12, 18, 15, 12, 22, 16, 16, 16, 16, 16, 12, 45)
 
 # 汇总固定列与列宽
-SUMMARY_FIELDS = ('城市', '团队名称', '骑手ID', '骑手姓名', '批量离职', '骑手离职',
-                  '离职报备', '骑手请假', '合作状态', '是否跑单未入职',
-                  '是否解除跑单未入职', '活跃是否异常', '总单量', '骑手身份证号')
+SUMMARY_FIELDS = ('城市', '团队名称', '骑手ID', '姓名', '批量离职', '骑手离职',
+                  '离职报备', '骑手请假', '在职状态', '是否跑单未入职',
+                  '是否解除跑单未入职', '活跃是否异常', '总单量', '身份证号')
 SUMMARY_WIDTHS = (12, 18, 15, 12, 30, 30, 30, 30, 16, 16, 16, 16, 10, 22)
 
-# 蓝橙骑手档案输出列：14 列投影中「合作日期」前移至「身份证号」前
-ARCHIVE_FIELDS = ('项目', '城市', '站点', '骑手ID', '姓名', '合作日期', '身份证号',
-                  '合作类型', '当前生效兼职价格', '推荐人身份证号', '三方公司/推荐人',
-                  '招聘来源', '状态', '是否寒暑假工')
+# 新蓝橙骑手档案输出列：14 列原生表头，「入职日期」前移至「身份证号」前
+ARCHIVE_FIELDS = ('项目', '城市', '站点', '骑手ID', '姓名', '入职日期', '身份证号',
+                  '骑手类型', '兼职价格', '推荐人身份证号', '三方公司',
+                  '招聘来源', '在职状态', '是否寒暑假工')
 
-# 各来源表的精取列；fallback 为表头缺失时的固定列兜底（0 基，列序号对齐平台原表）
+# 各来源表的精取列（全部采用新蓝橙原生导出表头）
 LIST_SPECS = {
     'batch_quit': {
-        'fields': ('城市名称', '站点名称', '骑手ID', '骑手姓名', '身份证',
-                   '解除合作申请日', '解除合作类别', '状态'),
-        'fallback': {'解除合作申请日': 11, '解除合作类别': 13},
-        'dates': ('解除合作申请日',),
-        'name_field': '骑手姓名', 'id_card_field': '身份证', 'rider_field': '骑手ID',
+        'fields': ('城市名称', '站点名称', '骑手ID', '姓名', '身份证号',
+                   '最后跑单日', '解除合作类别', '状态'),
+        'fallback': {},
+        'dates': ('最后跑单日',),
+        'name_field': '姓名', 'id_card_field': '身份证号', 'rider_field': '骑手ID',
     },
     'rider_quit': {
-        'fields': ('城市名称', '站点', '风神骑手ID', '骑手姓名', '身份证',
-                   '离职申请日', '离职类型', '状态'),
-        'fallback': {'离职申请日': 16, '离职类型': 18},
-        'dates': ('离职申请日',),
-        'name_field': '骑手姓名', 'id_card_field': '身份证', 'rider_field': '风神骑手ID',
+        'fields': ('归属', '骑手ID', '离职员工', '身份证号',
+                   '解除申请日期', '解除合作类别', '审核状态'),
+        'fallback': {},
+        'dates': ('解除申请日期',),
+        'name_field': '离职员工', 'id_card_field': '身份证号', 'rider_field': '骑手ID',
     },
     'rider_report': {
-        'fields': ('城市名称', '站点名称', '风神骑手ID', '骑手姓名', '身份证',
-                   '解除合作申请日', '解除合作类别', '状态'),
-        'fallback': {'解除合作申请日': 13, '解除合作类别': 12},
-        'dates': ('解除合作申请日',),
-        'name_field': '骑手姓名', 'id_card_field': '身份证', 'rider_field': '风神骑手ID',
+        'fields': ('城市名称', '站点名称', '报备单号', '发起人',
+                   '提交时间', '审批状态'),
+        'fallback': {},
+        'dates': ('提交时间',),
+        'name_field': '发起人', 'id_card_field': '报备单号', 'rider_field': '报备单号',
     },
     'rider_leave': {
-        'fields': ('城市', '站点', '风神骑手ID', '姓名', '身份证号',
-                   '请假结束时间', '类型', '审核状态'),
-        'fallback': {'请假结束时间': 13},
-        'dates': ('请假结束时间',),
-        'name_field': '姓名', 'id_card_field': '身份证号', 'rider_field': '风神骑手ID',
+        'fields': ('城市名称', '站点名称', '姓名', '身份证号',
+                   '请假时间段', '骑手类型', '审核状态'),
+        'fallback': {},
+        'dates': ('请假时间段',),
+        'name_field': '姓名', 'id_card_field': '身份证号', 'rider_field': '姓名',
     },
 }
 
-# 四类来源在异常汇总里的映射：目标列 -> 源列
+# 四类来源在异常汇总里的映射：目标列 -> 新蓝橙源列
 ABNORMAL_MAPPINGS = {
-    'batch_quit': {'城市名称': '城市名称', '站点': '站点名称', '风神骑手ID': '骑手ID',
-                   '骑手姓名': '骑手姓名', '身份证': '身份证', '离职申请日': '解除合作申请日',
-                   '离职类型': '解除合作类别', '审批状态': '状态'},
-    'rider_report': {'城市名称': '城市名称', '站点': '站点名称', '风神骑手ID': '风神骑手ID',
-                     '骑手姓名': '骑手姓名', '身份证': '身份证', '离职申请日': '解除合作申请日',
-                     '离职类型': '解除合作类别', '审批状态': '状态'},
-    'rider_quit': {'城市名称': '城市名称', '站点': '站点', '风神骑手ID': '风神骑手ID',
-                   '骑手姓名': '骑手姓名', '身份证': '身份证', '离职申请日': '离职申请日',
-                   '离职类型': '离职类型', '审批状态': '状态'},
-    'rider_leave': {'城市名称': '城市', '站点': '站点', '风神骑手ID': '风神骑手ID',
-                    '骑手姓名': '姓名', '身份证': '身份证号', '离职申请日': '请假结束时间',
-                    '离职类型': '类型', '审批状态': '审核状态'},
+    'batch_quit': {'城市名称': '城市名称', '站点名称': '站点名称', '骑手ID': '骑手ID',
+                   '姓名': '姓名', '身份证号': '身份证号', '解除申请日期': '最后跑单日',
+                   '解除合作类别': '解除合作类别', '审核状态': '状态'},
+    'rider_report': {'城市名称': '城市名称', '站点名称': '站点名称', '骑手ID': '报备单号',
+                     '姓名': '发起人', '身份证号': '报备单号', '解除申请日期': '提交时间',
+                     '解除合作类别': '报备单号', '审核状态': '审批状态'},
+    'rider_quit': {'城市名称': '归属', '站点名称': '归属', '骑手ID': '骑手ID',
+                   '姓名': '离职员工', '身份证号': '身份证号', '解除申请日期': '解除申请日期',
+                   '解除合作类别': '解除合作类别', '审核状态': '审核状态'},
+    'rider_leave': {'城市名称': '城市名称', '站点名称': '站点名称', '骑手ID': '',
+                    '姓名': '姓名', '身份证号': '身份证号', '解除申请日期': '请假时间段',
+                    '解除合作类别': '骑手类型', '审核状态': '审核状态'},
 }
 TYPE_LABELS = {'batch_quit': '批量离职', 'rider_report': '离职报备',
                'rider_quit': '骑手离职', 'rider_leave': '骑手请假'}
@@ -218,10 +218,13 @@ def _read_list(path, kind, log, cancelled):
             _checkpoint(cancelled)
             values = {field: _cell(row, index) for field, index in positions.items()}
             for field in spec['dates']:
-                values[field] = normalize_date(values[field])
+                raw_date = values[field]
+                if isinstance(raw_date, str) and ('~' in raw_date or '至' in raw_date):
+                    raw_date = re.split(r'[~至]', raw_date)[-1].strip()
+                values[field] = normalize_date(raw_date)
             name = _text(values.get(spec['name_field']))
-            id_card = _text(values.get(spec['id_card_field']))
-            rider_id = _text(values.get(spec['rider_field']))
+            id_card = _text(values.get(spec['id_card_field'])) if spec['id_card_field'] == '身份证号' else ''
+            rider_id = _text(values.get(spec['rider_field'])) if spec['rider_field'] == '骑手ID' else ''
             if not name and not id_card and not rider_id:
                 continue
             values['_name'] = name
@@ -234,7 +237,7 @@ def _read_list(path, kind, log, cancelled):
 
 @measured('read_sources')
 def _read_archive(path, log, cancelled):
-    """读取蓝橙骑手档案成品（14 列投影或平台原表），返回字典行列表。"""
+    """读取新蓝橙骑手档案（14 列原生表头），返回字典行列表。"""
     rows_out = []
     for _sheet, header, rows in _business_sheets(path):
         positions = {field: _header_index(header, field) for field in ARCHIVE_FIELDS}
@@ -243,14 +246,14 @@ def _read_archive(path, log, cancelled):
         for row in rows:
             _checkpoint(cancelled)
             values = {field: _cell(row, index) for field, index in positions.items()}
-            values['合作日期'] = normalize_date(values['合作日期'])
+            values['入职日期'] = normalize_date(values['入职日期'])
             if not any(_text(value) for key, value in values.items() if key != '项目'):
                 continue
             values['_name'] = _text(values['姓名'])
             values['_id_card'] = _text(values['身份证号'])
             values['_rider_id'] = _text(values['骑手ID'])
             rows_out.append(values)
-    log(f'[异常骑手整理] 蓝橙骑手档案提取 {len(rows_out)} 行：{Path(path).name}')
+    log(f'[异常骑手整理] 新蓝橙骑手档案提取 {len(rows_out)} 行：{Path(path).name}')
     return rows_out
 
 
@@ -352,12 +355,11 @@ def _remark(kind, row, status):
         return (f'【{status}】批量离职：{date}{_text(row.get("状态"))}'
                 f'({_text(row.get("解除合作类别"))})')
     if kind == 'rider_quit':
-        return (f'【{status}】骑手离职：{date}{_text(row.get("状态"))}'
-                f'({_text(row.get("离职类型"))})')
-    if kind == 'rider_report':
-        return (f'【{status}】离职报备：{date}{_text(row.get("状态"))}'
+        return (f'【{status}】骑手离职：{date}{_text(row.get("审核状态"))}'
                 f'({_text(row.get("解除合作类别"))})')
-    return (f'【{status}】骑手请假：{date}{_text(row.get("类型"))}'
+    if kind == 'rider_report':
+        return f'【{status}】离职报备：{date}{_text(row.get("审批状态"))}'
+    return (f'【{status}】骑手请假：{date}{_text(row.get("骑手类型"))}'
             f'({_text(row.get("审核状态"))})')
 
 
@@ -433,19 +435,19 @@ def generate_abnormal_riders(batch_quit_file, rider_quit_file, rider_report_file
     detail_rows = _read_detail(detail_file, progress, cancelled) if detail_file else []
     info_ids = _read_info_ids(info_file, progress, cancelled) if info_file else set()
 
-    # 档案按身份证号首见回填合作状态/合作日期
+    # 档案按身份证号首见回填在职状态/入职日期
     status_by_id, join_date_by_id = {}, {}
     for row in archive:
         id_card = row['_id_card']
         if not id_card:
             continue
-        status_by_id.setdefault(id_card, _text(row.get('状态')))
-        join_date_by_id.setdefault(id_card, _text(row.get('合作日期')))
+        status_by_id.setdefault(id_card, _text(row.get('在职状态')))
+        join_date_by_id.setdefault(id_card, _text(row.get('入职日期')))
     total_rows = sum(len(kind) for kind in lists.values())
     matched = sum(1 for rows in lists.values() for row in rows
                   if row['_id_card'] and row['_id_card'] in status_by_id)
     progress(f'[异常骑手整理] 四类来源共 {total_rows} 行，档案状态按身份证号匹配 {matched} 行'
-             f'（蓝橙骑手档案 {len(archive)} 行）')
+             f'（新蓝橙骑手档案 {len(archive)} 行）')
 
     # 骑手合并视图：档案先入（城市/团队/身份证/状态最全），四类来源随后补充
     riders = _Riders()
@@ -461,7 +463,7 @@ def generate_abnormal_riders(batch_quit_file, rider_quit_file, rider_report_file
             rider['name'] = row['_name']
         if row['_id_card']:
             rider['id_card'] = row['_id_card']
-        city, team, status = _text(row.get('城市')), _text(row.get('站点')), _text(row.get('状态'))
+        city, team, status = _text(row.get('城市')), _text(row.get('站点')), _text(row.get('在职状态'))
         if city:
             rider['city'] = city
         if team:
@@ -537,7 +539,7 @@ def generate_abnormal_riders(batch_quit_file, rider_quit_file, rider_report_file
         if run_no_entry == '否' and orders > 0 and rider_id \
                 and rider_id not in archive_ids and rider_id not in info_ids:
             run_no_entry = '是'
-        released = '否' if coop_status in ('合作', '预解除') else '是'
+        released = '否' if coop_status in ('在职', '预离职') else '是'
         is_quit = bool(quit_remark or batch_remark) or '离职' in coop_status or '注销' in coop_status
         if is_quit and orders > 0:
             abnormal = '是(离职仍有单量)'
@@ -575,9 +577,9 @@ def generate_abnormal_riders(batch_quit_file, rider_quit_file, rider_report_file
                 _checkpoint(cancelled)
                 id_card = row['_id_card']
                 yield {
-                **{target: _text(row.get(source)) for target, source in mapping.items()},
-                '合作日期': join_date_by_id.get(id_card, '') if id_card else '',
-                '合作状态': status_by_id.get(id_card, '') if id_card else '',
+                **{target: (_text(row.get(source)) if source else '') for target, source in mapping.items()},
+                '入职日期': join_date_by_id.get(id_card, '') if id_card else '',
+                '在职状态': status_by_id.get(id_card, '') if id_card else '',
                 '类型': TYPE_LABELS[kind],
                 '备注': row['备注'],
                 }
@@ -592,7 +594,7 @@ def generate_abnormal_riders(batch_quit_file, rider_quit_file, rider_report_file
     book = Workbook(write_only=True)
     try:
         _write_sheet(book, '异常汇总', ABNORMAL_FIELDS, ABNORMAL_WIDTHS, abnormal_rows(), cancelled)
-        _write_sheet(book, '蓝橙骑手档案', ARCHIVE_FIELDS, (), archive, cancelled,
+        _write_sheet(book, '新蓝橙骑手档案', ARCHIVE_FIELDS, (), archive, cancelled,
                      dynamic_widths=archive_widths)
         _write_sheet(book, '汇总', SUMMARY_FIELDS, SUMMARY_WIDTHS, summary_rows(), cancelled)
         if station_directory:
@@ -610,7 +612,7 @@ def generate_abnormal_riders(batch_quit_file, rider_quit_file, rider_report_file
             target.unlink(missing_ok=True)
             raise
         progress(f'[异常骑手整理] 成品已生成：异常汇总 {total_rows} 行、'
-                 f'蓝橙骑手档案 {len(archive)} 行、汇总 {summary_count} 行')
+                 f'新蓝橙骑手档案 {len(archive)} 行、汇总 {summary_count} 行')
         return target
     finally:
         book.close()

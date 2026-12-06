@@ -142,11 +142,9 @@ test('canMemberAccessDownloadPlatform and getDynamicPermissionGroups reflect hos
   const allPersonal = normalizeGlobalWorkbenchConfig({
     channel_modes: {
       fengshen: 'personal',
-      lanorange: 'personal',
       lanorange_mdr: 'personal',
       baize: 'personal',
       xiaoxiang: 'personal',
-      benlai: 'personal',
     },
   });
 
@@ -164,18 +162,17 @@ test('canMemberAccessDownloadPlatform and getDynamicPermissionGroups reflect hos
   assert.equal(permGroupsAllPersonal[1].items.length, 1);
   assert.equal(permGroupsAllPersonal[1].items[0].key, 'shared_auth_manage');
 
-  // When both baize and benlai are shared, member needs at least one enabled to open payout
+  // When baize is shared, member needs baize_use enabled to open payout
   const payoutShared = normalizeGlobalWorkbenchConfig({
     channel_modes: {
       ...DEFAULT_GLOBAL_WORKBENCH_CONFIG.channel_modes,
       baize: 'shared',
-      benlai: 'shared',
     },
   });
   assert.equal(
     canMemberAccessDownloadPlatform('payout', {
       isAdmin: false,
-      permissions: { collection: true, baize_use: false, benlai_use: false },
+      permissions: { collection: true, baize_use: false },
       globalConfig: payoutShared,
     }),
     false,
@@ -183,7 +180,7 @@ test('canMemberAccessDownloadPlatform and getDynamicPermissionGroups reflect hos
   assert.equal(
     canMemberAccessDownloadPlatform('payout', {
       isAdmin: false,
-      permissions: { collection: true, baize_use: true, benlai_use: false },
+      permissions: { collection: true, baize_use: true },
       globalConfig: payoutShared,
     }),
     true,
@@ -228,7 +225,7 @@ test('dual-lane partition and immutable transition helpers support search and cu
   );
   assert.deepEqual(
     defaultPlatforms.personal.map(p => p.key),
-    ['fengshen', 'lanorange', 'lanorange_mdr', 'baize'],
+    ['fengshen', 'lanorange_mdr', 'baize'],
   );
 
   // Move fengshen into shared without mutating original config
@@ -239,8 +236,8 @@ test('dual-lane partition and immutable transition helpers support search and cu
     ...defaults,
     channel_modes: nextModes,
     module_names: {
-      groups: {},
-      items: { 'workspace:approval': '日常价格复核' },
+      groups: { payroll: '薪资复核' },
+      items: {},
     },
   });
   const afterMove = partitionPlatformChannels(updatedConfig);
@@ -259,12 +256,12 @@ test('dual-lane partition and immutable transition helpers support search and cu
 
   // Business module dual-lane partition + pause transition + custom name search
   const defaultModules = partitionBusinessModules(updatedConfig);
-  assert.equal(defaultModules.enabled.length, 4);
+  assert.equal(defaultModules.enabled.length, 3);
   assert.equal(defaultModules.paused.length, 0);
 
-  const nextModulePerms = applyBusinessModuleEnabled(updatedConfig, 'approval', false);
-  assert.equal(updatedConfig.module_permissions.approval, true);
-  assert.equal(nextModulePerms.approval, false);
+  const nextModulePerms = applyBusinessModuleEnabled(updatedConfig, 'payroll', false);
+  assert.equal(updatedConfig.module_permissions.payroll, true);
+  assert.equal(nextModulePerms.payroll, false);
 
   const pausedConfig = normalizeGlobalWorkbenchConfig({
     ...updatedConfig,
@@ -273,17 +270,17 @@ test('dual-lane partition and immutable transition helpers support search and cu
   const afterPause = partitionBusinessModules(pausedConfig);
   assert.deepEqual(
     afterPause.enabled.map(m => m.key),
-    ['collection', 'reports', 'payroll'],
+    ['collection', 'reports'],
   );
   assert.deepEqual(
     afterPause.paused.map(m => m.key),
-    ['approval'],
+    ['payroll'],
   );
 
-  const filteredModules = partitionBusinessModules(pausedConfig, '价格复核');
+  const filteredModules = partitionBusinessModules(pausedConfig, '薪资复核');
   assert.equal(filteredModules.enabled.length, 0);
   assert.deepEqual(
     filteredModules.paused.map(m => m.key),
-    ['approval'],
+    ['payroll'],
   );
 });

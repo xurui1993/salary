@@ -141,11 +141,46 @@ def _copy_visible(source, target, note=None):
         target.append(cells)
 
 
+def _sheet_members(archive):
+    import posixpath
+    from xml.etree import ElementTree
+    workbook_ns = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
+    rel_ns = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
+    workbook = ElementTree.fromstring(archive.read('xl/workbook.xml'))
+    relationships = ElementTree.fromstring(archive.read('xl/_rels/workbook.xml.rels'))
+    targets = {node.get('Id'): (node.get('Target') or '', node.get('Type') or '')
+               for node in relationships}
+    members = []
+    for node in workbook.iter(workbook_ns + 'sheet'):
+        target, sheet_type = targets.get(node.get(rel_ns + 'id'), ('', ''))
+        if not sheet_type.endswith('/worksheet'):
+            continue
+        name, state = node.get('name'), node.get('state', 'visible')
+        if not name or not target or state not in ('visible', 'hidden', 'veryHidden'):
+            raise ValueError('unrecognized workbook sheet')
+        member = target.lstrip('/') if target.startswith('/') else posixpath.normpath(posixpath.join('xl', target))
+        archive.getinfo(member)
+        members.append((name, state, member))
+    return members
+
+
+def _sheet_has_formula(archive, member):
+    with archive.open(member) as stream:
+        tail = b''
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                return False
+            window = tail + chunk
+            if b'<f>' in window or b'<f ' in window:
+                return True
+            tail = chunk[-4:]
+
+
 def _filter_workbook_fast(path, output_dir, months, city, cancelled):
     import zipfile
     from python_calamine import CalamineWorkbook
     import xlsxwriter
-    from lanorange_download import _sheet_has_formula, _sheet_members
 
     with zipfile.ZipFile(path) as archive:
         members = _sheet_members(archive)

@@ -2,12 +2,11 @@ export interface DownloadUser { id: string; username: string; role: string; enab
 export type DownloadFetch = (url: string, init?: RequestInit) => Promise<Response>;
 export interface ItemSelection { city: string; dataset: string; start: string; end: string }
 export interface Recovery { mode: 'resume_existing' | 'retry_unsubmitted' | 'blocked'; reason: string }
-export interface CreateSelection { cities: string[]; datasets: string[]; start: string; end: string; refresh_history?: boolean; waybill_all_city_send?: boolean; lanorange_months?: string[]; mdr_projects?: string[]; include_separation?: boolean; exclude_separation?: boolean; merchant_by_city?: boolean; lanorange_by_city?: boolean; lanorange_full_delivery?: boolean; xiaoxiang_all_dates?: boolean; task_kind?: 'download' | 'generate'; generation_target?: string }
+export interface CreateSelection { cities: string[]; datasets: string[]; start: string; end: string; refresh_history?: boolean; waybill_all_city_send?: boolean; lanorange_months?: string[]; mdr_projects?: string[]; include_separation?: boolean; exclude_separation?: boolean; merchant_by_city?: boolean; xiaoxiang_all_dates?: boolean; task_kind?: 'download' | 'generate'; generation_target?: string }
 export interface RequestAttempt<T> { request_id: string; payload: T }
-// abnormal_riders（异常骑手整理生成表）只依赖蓝橙成品，交付口径与蓝橙一致。
+// abnormal_riders（异常骑手整理生成表）依赖新蓝橙全量成品。
 export const isBaize = (id: string) => id === 'baize_employees';
-export const isBenlai = (id: string) => id === 'benlai_employees';
-export const isPayoutPlatform = (id: string) => isBaize(id) || isBenlai(id);
+export const isPayoutPlatform = (id: string) => isBaize(id);
 export const XIAOXIANG_DETAIL_DATASETS = ['detail_orders', 'detail_kesu', 'detail_reviews'];
 export const XIAOXIANG_NOTICE_DATASETS = ['rider_order_detail', 'xiaoxiang_attendance_detail'];
 export const XIAOXIANG_ACTIVITY_DATASETS = ['xiaoxiang_activity_site', 'xiaoxiang_activity_person'];
@@ -23,9 +22,9 @@ export function toggleDownloadDataset(values:string[],id:string){
   return [...values.filter(value=>!isPayoutPlatform(value)&&!isXiaoxiang(value)),id];
 }
 export const isMdr = (id: string) => id.startsWith('lcmdr_');
-export const isGlobalDataset = (id: string) => isBaize(id) || isBenlai(id) || isLanorange(id);
-export const datasetGroup = (id: string) => isBaize(id) ? 'baize' : isBenlai(id) ? 'benlai' : isXiaoxiang(id) ? 'xiaoxiang' : isMdr(id) ? 'lanorange_mdr' : isLanorange(id) ? 'lanorange' : 'fengshen';
-export const isLanorange = (id: string) => id.startsWith('lanorange_') || id === 'abnormal_riders';
+export const isAbnormalRiders = (id: string) => id === 'abnormal_riders';
+export const isGlobalDataset = (id: string) => isBaize(id) || isAbnormalRiders(id);
+export const datasetGroup = (id: string) => isBaize(id) ? 'baize' : isXiaoxiang(id) ? 'xiaoxiang' : isMdr(id) || isAbnormalRiders(id) ? 'lanorange_mdr' : 'fengshen';
 
 export const PHASE_LABELS: Record<string, string> = {
   queued: '排队中', waiting_collection: '等待主机采集会话', waiting_login: '等待来源登录认证',
@@ -40,7 +39,6 @@ export function selectionKey(value: CreateSelection) {
   if(value.datasets.length&&value.datasets.every(isMerchant))return JSON.stringify({datasets:[...value.datasets].sort(),scope:value.merchant_by_city?'city_merchants':'current_merchant',...(value.merchant_by_city?{cities:[...value.cities].sort()}:{}),...(value.datasets.includes('attendance_detail')?{start:value.start,end:value.end}:{})});
   if (value.datasets.length === 1 && isRiderArchive(value.datasets[0])) return JSON.stringify({datasets: ['rider_archive'], scope: 'snapshot'});
   if (value.datasets.length === 1 && isBaize(value.datasets[0])) return JSON.stringify({datasets: ['baize_employees'], scope: 'all'});
-  if (value.datasets.length === 1 && isBenlai(value.datasets[0])) return JSON.stringify({datasets: ['benlai_employees'], scope: 'all'});
   if (value.datasets.length > 1 && value.datasets.every(isPayoutPlatform)) return JSON.stringify({datasets: [...value.datasets].sort(), scope: 'all'});
   if (value.datasets.length && value.datasets.every(isXiaoxiang)) return JSON.stringify({datasets: [...value.datasets].sort(), scope: 'all', start: value.start, end: value.end, ...(value.xiaoxiang_all_dates ? {xiaoxiang_all_dates: true} : {})});
   if (value.datasets.length && value.datasets.every(isMdr)) {
@@ -51,31 +49,14 @@ export function selectionKey(value: CreateSelection) {
       ...(value.lanorange_months?.length ? {lanorange_months: [...value.lanorange_months].sort()} : {}),
     });
   }
-  if (value.datasets.length && value.datasets.every(isLanorange)) {
-    if (value.lanorange_full_delivery) {
-      return JSON.stringify({
-        datasets: [...value.datasets].sort(),
-        scope: 'full_delivery',
-        lanorange_full_delivery: true,
-        ...(value.lanorange_months?.length ? {lanorange_months: [...value.lanorange_months].sort()} : {})
-      });
-    }
-    const scopedCities = (value.cities || []).filter(city => city !== '全部城市');
-    const hasCityScope = scopedCities.length > 0 && value.lanorange_by_city !== false;
-    return JSON.stringify({
-      datasets: [...value.datasets].sort(),
-      scope: hasCityScope ? 'city' : 'all',
-      ...(hasCityScope ? {cities: [...scopedCities].sort()} : {}),
-      ...(value.lanorange_by_city ? {lanorange_by_city: true} : {}),
-      ...(value.lanorange_months?.length ? {lanorange_months: [...value.lanorange_months].sort()} : {})
-    });
+  if (value.datasets.length === 1 && isAbnormalRiders(value.datasets[0])) {
+    return JSON.stringify({ datasets: ['abnormal_riders'], scope: 'all' });
   }
   return JSON.stringify({ cities: [...value.cities].sort(), datasets: [...value.datasets].sort(), start: value.start, end: value.end,
     ...(value.refresh_history ? { refresh_history: true } : {}), ...(value.waybill_all_city_send ? { waybill_all_city_send: true } : {}),
     ...(value.lanorange_months?.length ? {lanorange_months: [...value.lanorange_months].sort()} : {}),
     ...(value.include_separation ? { include_separation: true } : {}),
-    ...(value.exclude_separation !== undefined ? { exclude_separation: value.exclude_separation } : {}),
-    ...(value.lanorange_by_city ? {lanorange_by_city: true} : {}), ...(value.lanorange_full_delivery ? {lanorange_full_delivery:true} : {}) });
+    ...(value.exclude_separation !== undefined ? { exclude_separation: value.exclude_separation } : {}) });
 }
 export function newRequestId() {
   if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID();

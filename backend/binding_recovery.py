@@ -43,16 +43,18 @@ def completed_materials(root, city, agency, start, end, snapshot=None):
             source_plan = plan
         paths[kind] = str(_rider_source_file(info, raw, kind, source_plan))
     common = root / '原始资料' / '支付绑定公共来源'
-    for source, subdir, key in (('baize', common / 'baize', 'employees'),
-                                ('lanorange', common / 'lanorange' / month, 'proxies')):
+    for sources, subdir, key in ((('baize',), common / 'baize', 'employees'),
+                                 (('lanorange', 'lanorange_mdr'), common / 'lanorange' / month, 'proxies')):
         manifest = json.loads((subdir / 'manifest.json').read_text(encoding='utf-8'))
         receipt = json.loads((subdir / 'http_submission.json').read_text(encoding='utf-8'))
-        if manifest.get('status') != 'success' or receipt.get('source') != source or receipt.get('submission_state') != 'submitted':
+        if manifest.get('status') != 'success' or receipt.get('source') not in sources or receipt.get('submission_state') != 'submitted':
             raise BillCollectionError('跨系统原始资料未确认完整，不能恢复生成')
-        if source == 'baize':
+        if key == 'employees':
             name = manifest['path']
         else:
-            if manifest.get('month') != month or receipt.get('scope', {}).get('replaceMonth') != month:
+            receipt_params = dict(receipt.get('params') or []) if isinstance(receipt.get('params'), list) else {}
+            receipt_month = receipt.get('scope', {}).get('replaceMonth') or receipt_params.get('proxyMonth')
+            if manifest.get('month') != month or receipt_month != month:
                 raise BillCollectionError('代领原始资料月份不符')
             name = '薪资代领.xlsx'
         paths[key] = verified_file(subdir, {**receipt, 'path': name})

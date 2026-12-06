@@ -27,10 +27,14 @@ from fengshen_bill import (BILL_URL, RIDER_BILL_URL, WAYBILL_URL, BillCollection
                            MonthlyBillPageCollector, atomic_json, validate_profile)
 from fengshen_orders import OrderPageCollector, date_batches, validate_order_profile, SHANGHAI
 from order_sources import prepare_order_files, problem_paths
-from lanorange_catalog import DATASETS as LANORANGE_DATASETS, ALL_CITIES, city_scoped, source_key, source_directory, platform_months, months_contiguous
-from lanorange_mdr_catalog import (DATASETS as MDR_DATASETS, MONTH_DATASETS as MDR_MONTH_DATASETS,
-                                   PRICE_DATASETS as MDR_PRICE_DATASETS, city_identity, match_city,
-                                   source_directory as mdr_source_directory, validate_scope as mdr_validate_scope)
+from lanorange_mdr_catalog import (ALL_CITIES, SELECTABLE_CITIES, DATASETS as MDR_DATASETS,
+                                   MONTH_DATASETS as MDR_MONTH_DATASETS,
+                                   PRICE_DATASETS as MDR_PRICE_DATASETS,
+                                   clean_months as mdr_clean_months,
+                                   city_identity, match_city,
+                                   source_key, source_directory,
+                                   source_directory as mdr_source_directory,
+                                   platform_months, validate_scope as mdr_validate_scope)
 from parttime_source import (COLLECTION_LOCK, unpack_daily, validate_daily,
                              clean_rider_bill, format_rider_monthly_workbook)
 import separation_filter
@@ -39,7 +43,6 @@ import rider_archive
 from fengshen_merchant_protocol import KINDS as MERCHANT_DATASETS,MERCHANT,INVITATIONS,ATTENDANCE,LABELS as MERCHANT_LABELS
 
 BAIZE_DATASET = "baize_employees"
-BENLAI_DATASET = "benlai_employees"
 RIDER_DAILY_DATASET = "rider_daily"
 DETAIL_ORDERS_DATASET = "detail_orders"
 DETAIL_KESU_DATASET = "detail_kesu"
@@ -60,7 +63,6 @@ XIAOXIANG_ALL_DATES_DAYS = 365
 DATASETS = {
     **MERCHANT_LABELS,
     BAIZE_DATASET: "白泽员工资料（全量）",
-    BENLAI_DATASET: "本来人力灵工资料（全量）",
     RIDER_DAILY_DATASET: "日维度骑手分析（小象灯塔）",
     RIDER_ARCHIVE_DATASET: "骑手档案（小象灯塔）",
     RIDER_ORDER_DETAIL_DATASET: "骑手订单明细（小象灯塔）",
@@ -76,20 +78,27 @@ DATASETS = {
     "payment_binding": "骑手支付绑定（生成表）", "goods_rent": "物资租用登记",
     "abnormal_followup": "异常骑手跟进（生成表）",
     "abnormal_riders": "异常骑手整理（生成表）",
-    **{key: '蓝橙' + value[0] for key, value in LANORANGE_DATASETS.items()},
     **{key: '新蓝橙' + value['label'] for key, value in MDR_DATASETS.items()},
 }
 MONTHLY_DATASETS = frozenset({"rider_monthly", "receive_account"})
 SNAPSHOT_DATASETS = frozenset({"rider_info", "goods_rent"})
 # 异常骑手跟进（生成表）自动关联的来源资料，勾选该项时随任务一并采集。
 FOLLOWUP_DEPENDENCIES = ('payment_binding', 'rider_monthly', 'goods_rent',
-                         'lanorange_part_price', 'lanorange_rider_archive')
-# 异常骑手整理（生成表）只依赖蓝橙资料，按「全部城市」全量交付生成一份工作簿。
-ABNORMAL_RIDERS_DEPENDENCIES = ('lanorange_batch_quit', 'lanorange_rider_quit',
-                                'lanorange_rider_report', 'lanorange_rider_leave',
-                                'lanorange_rider_archive')
+                         'lcmdr_part_price', 'lcmdr_archive')
+# 异常骑手整理（生成表）只依赖新蓝橙资料，按「全部城市」全量交付生成一份工作簿。
+ABNORMAL_RIDERS_DEPENDENCIES = ('lcmdr_batch_exit', 'lcmdr_exit',
+                                'lcmdr_exit_report', 'lcmdr_leave',
+                                'lcmdr_archive')
 GENERATOR_DEPENDENCIES = {'abnormal_followup': FOLLOWUP_DEPENDENCIES,
                           'abnormal_riders': ABNORMAL_RIDERS_DEPENDENCIES}
+# 已有专属业务排版的生成表与成品表，发布时保留原生排版，禁止二次覆盖导致跨城市排版不一致与耗时飙升。
+NATIVE_FORMATTED_DATASETS = frozenset({
+    'abnormal_followup',
+    'payment_binding',
+    'abnormal_riders',
+    'rider_monthly',
+    'invitation_summary',
+})
 
 
 def expand_followup_datasets(datasets):
@@ -153,7 +162,7 @@ def get_options():
         from binding_source_auth import session_path
         mdr_allowed_projects = list(mdr_dir.ALLOWED_PROJECTS)
         if session_path('lanorange_mdr').exists():
-            mdr_data = mdr_dir.load()
+            mdr_data = mdr_dir.cached_data() or {}
             for item in mdr_data.get('cities') or []:
                 cname = mdr_dir.normalize_name(item.get('name'))
                 cid = str(item.get('id') or '').strip()
@@ -181,9 +190,9 @@ def get_options():
             "cities_source": snapshot["source"], "cities_updated_at": snapshot["updated_at"],
             "mdr_cities": mdr_cities, "mdr_cities_source": mdr_cities_source,
             "mdr_projects": mdr_projects, "mdr_allowed_projects": mdr_allowed_projects,
-            "datasets": [{"id": key, "label": LANORANGE_DATASETS[key][0] if key in LANORANGE_DATASETS else label,
-                          "group": 'baize' if key == BAIZE_DATASET else 'benlai' if key == BENLAI_DATASET else 'xiaoxiang' if key in XIAOXIANG_SELECTION else 'lanorange' if key in LANORANGE_DATASETS or key == 'abnormal_riders' else 'lanorange_mdr' if key in MDR_DATASETS else 'fengshen',
-                          "scope": 'all' if key in (BAIZE_DATASET, BENLAI_DATASET) or key in XIAOXIANG_SELECTION or key in LANORANGE_DATASETS or key == 'abnormal_riders' else 'city'}
+            "datasets": [{"id": key, "label": label,
+                          "group": 'baize' if key == BAIZE_DATASET else 'xiaoxiang' if key in XIAOXIANG_SELECTION else 'lanorange_mdr' if key in MDR_DATASETS or key == 'abnormal_riders' else 'fengshen',
+                          "scope": 'all' if key == BAIZE_DATASET or key in XIAOXIANG_SELECTION or key == 'abnormal_riders' else 'city'}
                          for key, label in DATASETS.items()],
             "generators": generators(), "timezone": "Asia/Shanghai", "order_window_days": 60, "problem_window_days": 90}
 
@@ -217,25 +226,16 @@ def validate_request(payload, today=None):
     if "xiaoxiang_all_dates" in payload and type(payload["xiaoxiang_all_dates"]) is not bool:
         raise ValidationError("灯塔不限日期选项必须为布尔值")
     if "lanorange_months" in payload:
-        from lanorange_catalog import clean_months
         try:
-            payload = {**payload, "lanorange_months": clean_months(payload["lanorange_months"])}
+            payload = {**payload, "lanorange_months": mdr_clean_months(payload["lanorange_months"])}
         except ValueError as exc:
             raise ValidationError(str(exc)) from None
     def mdr_clean(values):
-        from lanorange_catalog import clean_months
         try:
-            return clean_months(values)
+            return mdr_clean_months(values)
         except ValueError as exc:
             raise ValidationError(str(exc)) from None
     selected_cities, selected = payload.get("cities"), payload.get("datasets")
-    binding_platforms = None
-    if 'binding_platforms' in payload:
-        from binding_platforms import normalized
-        try:
-            binding_platforms = normalized(payload['binding_platforms'])
-        except ValueError as exc:
-            raise ValidationError(str(exc)) from None
     if payload.get("waybill_all_city_send") is True and not (
             isinstance(selected, list) and "delivery_waybill" in selected):
         raise ValidationError("仅运单数据支持全城送筛选")
@@ -293,42 +293,46 @@ def validate_request(payload, today=None):
         return {**task_intent, 'cities': [ALL_CITIES], 'datasets': keys,
                 'start': first.isoformat(), 'end': last.isoformat(), 'months': covered_months(first, last),
                 **({'xiaoxiang_all_dates': True} if all_dates else {})}
-    if isinstance(selected, list) and (BAIZE_DATASET in selected or BENLAI_DATASET in selected):
-        if len(selected) != 1 or selected[0] not in (BAIZE_DATASET, BENLAI_DATASET) or task_intent.get('task_kind', 'download') != 'download':
-            raise ValidationError('全量员工资料仅支持独立下载，请单独选择白泽或本来人力资料')
+    if isinstance(selected, list) and BAIZE_DATASET in selected:
+        if len(selected) != 1 or selected[0] != BAIZE_DATASET or task_intent.get('task_kind', 'download') != 'download':
+            raise ValidationError('全量员工资料仅支持独立下载，请单独选择白泽商翼资料')
         today = today or dt.datetime.now(SHANGHAI).date()
         return {**task_intent, 'cities': [ALL_CITIES], 'datasets': [selected[0]],
                 'start': today.isoformat(), 'end': today.isoformat(), 'months': [today.strftime('%Y-%m')]}
     mdr_only = isinstance(selected, list) and bool(selected) and all(
         isinstance(key, str) and key in MDR_DATASETS for key in selected)
     if mdr_only:
-        if task_intent.get('task_kind', 'download') != 'download':
+        is_payroll_source = payload.get('task_kind') == 'payroll_source'
+        if not is_payroll_source and task_intent.get('task_kind', 'download') != 'download':
             raise ValidationError('新蓝橙原始资料只支持资料下载任务')
-        from lanorange_catalog import SELECTABLE_CITIES
-        chosen = payload.get('cities') if isinstance(payload.get('cities'), list) else []
-        chosen = [city.removesuffix('市') if isinstance(city, str) else city
-                  for city in chosen if city not in (ALL_CITIES, '全部城市')]
-        chosen = list(dict.fromkeys(chosen))
-        if not chosen:
-            raise ValidationError('新蓝橙资料需要选择至少一个城市')
-        try:
-            import lanorange_mdr_directory as mdr_dir
-            authorized_mdr = mdr_dir.cached_names()
-            if authorized_mdr is None:
-                from binding_source_auth import session_path
-                if session_path('lanorange_mdr').exists():
-                    mdr_data = mdr_dir.load()
-                    authorized_mdr = {
-                        mdr_dir.normalize_name(c.get('name'))
-                        for c in (mdr_data.get('cities') or [])
-                        if c.get('name')
-                    }
-            authorized_mdr = authorized_mdr or set()
-        except Exception:
-            authorized_mdr = set()
-        allowed_mdr = set(SELECTABLE_CITIES) | authorized_mdr
-        if any(not isinstance(city, str) or city not in allowed_mdr for city in chosen):
-            raise ValidationError('新蓝橙城市不在可选范围，请从配置的城市列表中选择')
+        raw_cities = payload.get('cities') if isinstance(payload.get('cities'), list) else []
+        allow_all_mdr = is_payroll_source and raw_cities == [ALL_CITIES]
+        if allow_all_mdr:
+            chosen = [ALL_CITIES]
+        else:
+            chosen = [city.removesuffix('市') if isinstance(city, str) else city
+                      for city in raw_cities if city not in (ALL_CITIES, '全部城市')]
+            chosen = list(dict.fromkeys(chosen))
+            if not chosen:
+                raise ValidationError('新蓝橙资料需要选择至少一个城市')
+            try:
+                import lanorange_mdr_directory as mdr_dir
+                authorized_mdr = mdr_dir.cached_names()
+                if authorized_mdr is None:
+                    from binding_source_auth import session_path
+                    if session_path('lanorange_mdr').exists():
+                        mdr_data = mdr_dir.load()
+                        authorized_mdr = {
+                            mdr_dir.normalize_name(c.get('name'))
+                            for c in (mdr_data.get('cities') or [])
+                            if c.get('name')
+                        }
+                authorized_mdr = authorized_mdr or set()
+            except Exception:
+                authorized_mdr = set()
+            allowed_mdr = set(SELECTABLE_CITIES) | authorized_mdr
+            if any(not isinstance(city, str) or city not in allowed_mdr for city in chosen):
+                raise ValidationError('新蓝橙城市不在可选范围，请从配置的城市列表中选择')
         today = today or dt.datetime.now(SHANGHAI).date()
         try:
             if payload.get('start') is None and payload.get('end') is None:
@@ -363,31 +367,12 @@ def validate_request(payload, today=None):
                 'months': months or covered_months(first, first),
                 **({'lanorange_months': months} if months else {}),
                 **({'mdr_projects': mdr_projects} if mdr_projects else {})}
-    global_only = isinstance(selected, list) and bool(selected) and all(
-        isinstance(key, str) and (key in LANORANGE_DATASETS or key == 'abnormal_riders') for key in selected)
-    selected_months = payload.get("lanorange_months") or []
-    if selected_months and not (global_only and 'lanorange_part_price' in selected):
-        raise ValidationError("蓝橙价格档案月份筛选仅适用于纯蓝橙价格档案下载")
-    if global_only:
+    if isinstance(selected, list) and selected == ['abnormal_riders']:
         today = today or dt.datetime.now(SHANGHAI).date()
-        chosen = payload.get('cities') if isinstance(payload.get('cities'), list) else []
-        chosen = [city for city in chosen if city not in (ALL_CITIES, '全部城市')]
-        chosen = list(dict.fromkeys(
-            city.removesuffix('市') if isinstance(city, str) else city for city in chosen))
-        if chosen:
-            from lanorange_catalog import SELECTABLE_CITIES
-            if any(not isinstance(city, str) or city not in SELECTABLE_CITIES for city in chosen):
-                raise ValidationError('蓝橙城市不在可选范围，请从配置的城市列表中选择')
-            return {**task_intent, 'cities': chosen, 'lanorange_by_city': True,
-                    'datasets': [key for key in DATASETS if key in selected],
-                    'start': today.isoformat(), 'end': today.isoformat(),
-                    'months': selected_months or covered_months(today, today),
-                    **({'lanorange_months': selected_months} if selected_months else {})}
-        return {**task_intent, 'cities': [ALL_CITIES], 'lanorange_full_delivery': True,
-                'datasets': [key for key in DATASETS if key in selected],
+        return {**task_intent, 'cities': [ALL_CITIES],
+                'datasets': ['abnormal_riders'],
                 'start': today.isoformat(), 'end': today.isoformat(),
-                'months': selected_months or covered_months(today, today),
-                **({'lanorange_months': selected_months} if selected_months else {})}
+                'months': covered_months(today, today)}
     try:
         allowed = city_catalog.selectable_cities()
     except city_catalog.CityCatalogError as exc:
@@ -429,11 +414,8 @@ def validate_request(payload, today=None):
             raise ValidationError(str(exc).replace("核算已停止", "下载未启动")) from None
     if any(key in payload and type(payload[key]) is not bool for key in ('include_separation', 'exclude_separation')):
         raise ValidationError("取分离站点选项必须为布尔值")
-    if binding_platforms and set(binding_platforms) - set(selected_cities):
-        raise ValidationError('绑定平台配置包含未选城市')
     return {**task_intent, "cities": list(dict.fromkeys(selected_cities)),
             **({'merchant_by_city': True} if set(selected) & MERCHANT_DATASETS else {}),
-            **({'lanorange_full_delivery': True} if set(selected) & LANORANGE_DATASETS.keys() else {}),
             "datasets": [key for key in DATASETS if key in selected],
             "start": first.isoformat(), "end": last.isoformat(),
             "months": covered_months(first, last),
@@ -442,8 +424,7 @@ def validate_request(payload, today=None):
             **({"refresh_history": True} if payload.get("refresh_history") else {}),
             **({"order_export_concurrency": payload["order_export_concurrency"]}
                if "order_export_concurrency" in payload else {}),
-            **({"waybill_all_city_send": True} if payload.get("waybill_all_city_send") else {}),
-            **({'binding_platforms': binding_platforms} if binding_platforms else {})}
+            **({"waybill_all_city_send": True} if payload.get("waybill_all_city_send") else {})}
 
 
 def _checkpoint(cancelled):
@@ -799,10 +780,9 @@ def _progress_marker(message):
 def _requested_items(config):
     items = [{"city": ALL_CITIES, "dataset": kind, "start": config['start'], "end": config['end']}
              for kind in config['datasets']
-             if (kind in LANORANGE_DATASETS or kind == 'abnormal_riders') and not city_scoped(config, kind)]
+             if kind == 'abnormal_riders']
     for city in config["cities"]:
         for kind in config["datasets"]:
-            if kind in LANORANGE_DATASETS and not city_scoped(config, kind): continue
             if kind == 'abnormal_riders': continue
             periods = [(config["start"], config["end"])]
             if kind in MONTHLY_DATASETS:
@@ -843,9 +823,17 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
     root = Path(run_dir).resolve()
     root.mkdir(parents=True, exist_ok=True)
     config = dict(config)
+    primary_datasets = set(config.get('datasets', ()))
     config['datasets'] = expand_followup_datasets(config.get('datasets', ()))
     selected = set(config['datasets'])
-    mapping = cities() if config.get('merchant_by_city') or any(kind not in LANORANGE_DATASETS and kind not in MDR_DATASETS and kind not in MERCHANT_DATASETS and kind not in ('abnormal_riders', BAIZE_DATASET, BENLAI_DATASET, RIDER_DAILY_DATASET, RIDER_ARCHIVE_DATASET, RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET, *XIAOXIANG_ACTIVITY_DATASETS)
+    auto_dependency_datasets = frozenset(
+        dep
+        for generator, deps in GENERATOR_DEPENDENCIES.items()
+        if generator in selected
+        for dep in deps
+        if dep not in primary_datasets or generator in primary_datasets
+    )
+    mapping = cities() if config.get('merchant_by_city') or any(kind not in MDR_DATASETS and kind not in MERCHANT_DATASETS and kind not in ('abnormal_riders', BAIZE_DATASET, RIDER_DAILY_DATASET, RIDER_ARCHIVE_DATASET, RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET, *XIAOXIANG_ACTIVITY_DATASETS)
                               for kind in selected) else {}
     requested = _requested_items(config)
     if config.get('payroll_agencies'):
@@ -863,8 +851,8 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                 raise ValidationError('取分离合作商不属于当前账号及本次城市')
             mapping[city] = str(agency)
     baize_only = selected == {BAIZE_DATASET}
-    benlai_only = selected == {BENLAI_DATASET}
-    blue_only = all(value['dataset'] in LANORANGE_DATASETS or value['dataset'] == 'abnormal_riders'
+    blue_only = all(value['dataset'] in MDR_DATASETS
+                    or value['dataset'] == 'abnormal_riders'
                     for value in requested)
     requested_keys = {_item_key(value) for value in requested}
     resume_from = config.get("resume_detail_from")
@@ -995,7 +983,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             if isinstance(value, str) and value in allowed:
                 detail[field] = value
         raw = context.get("raw")
-        if isinstance(raw, Path) and context.get('kind') in (BAIZE_DATASET, BENLAI_DATASET):
+        if isinstance(raw, Path) and context.get('kind') == BAIZE_DATASET:
             receipt = raw / 'http_submission.json'
             if receipt.exists():
                 try:
@@ -1077,32 +1065,6 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             progress_log(f"[过滤] {description['city']} {description['dataset']} 取分离站点过滤"
                          f"（{'仅保留' if include else '排除'}）："
                          f"{separation['rows_before']} → {separation['rows_after']} 行")
-        if (description['dataset'] == 'lanorange_rider_archive'
-                and description.get('delivery_kind') in ('platform_original', 'system_merged')):
-            # 仅全量交付成品统一 14 列并按项目升序；城市批次原表保持原样。
-            if path == target:
-                raise BillCollectionError("蓝橙骑手档案格式化不能就地覆盖原文件")
-            from download_pipeline import reserve_local_work
-            reserve_local_work()
-            path, projection = rider_archive.format_full_workbook(path, path.parent, cancelled)
-            if derived is not None and derived != path:
-                derived.unlink(missing_ok=True)
-            derived = path
-            progress_log(f"[格式化] 蓝橙骑手档案：{projection['rows']} 行，14 列，按项目升序")
-        if (description['dataset'] == 'lanorange_part_price'
-                and description.get('delivery_kind') in ('platform_original', 'system_merged')
-                and (not blue_only or (platform_months(config, description['dataset'])
-                                       and not months_contiguous(platform_months(config, description['dataset']))))):
-            # 混合任务保留按月份裁剪；纯蓝橙仅在所选月份不连续时裁掉中间月份。
-            if path == target:
-                raise BillCollectionError("蓝橙价格档案筛选不能就地覆盖原文件")
-            path, price_filter = price_archive.filter_workbook(
-                path, path.parent, config.get('months') or [], cancelled=cancelled)
-            if derived is not None and derived != path:
-                derived.unlink(missing_ok=True)
-            derived = path
-            progress_log(f"[筛选] 蓝橙价格档案：{price_filter['before']} → "
-                         f"{price_filter['after']} 行（{'、'.join(price_filter['months'])}）")
         if description['dataset'] == 'rider_detail' and not pre_formatted:
             # 成品按业务口径保留 17 列并统一日期格式；原始资料保留平台全列。
             if path == target:
@@ -1133,7 +1095,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
         try:
             if path != target:
                 step_created.append(target)
-                if config.get('result_layout') == 3 and description['dataset'] in ('payment_binding','abnormal_followup','abnormal_riders','lanorange_summary','invitation_summary'):
+                if config.get('result_layout') == 3 and description['dataset'] in ('payment_binding','abnormal_followup','abnormal_riders','invitation_summary'):
                     os.replace(path,target)
                     target_hash = source_hash
                 else:
@@ -1143,8 +1105,13 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                 target_hash = source_hash
             if target.stat().st_size != source_size or target_hash != source_hash:
                 raise BillCollectionError("归档成品与已校验原文件不一致，未发布文件")
-            if (target.suffix.lower() == '.xlsx' and not description.get('skip_excel_format')
-                    and not config.get('_payroll_child_internal')):
+            skip_reformat = (
+                bool(description.get('skip_excel_format'))
+                or bool(config.get('_payroll_child_internal'))
+                or description['dataset'] in NATIVE_FORMATTED_DATASETS
+                or description['dataset'] in auto_dependency_datasets
+            )
+            if target.suffix.lower() == '.xlsx' and not skip_reformat:
                 from excel_formatter import format_workbook
                 format_workbook(target, log=progress_log)
                 source_size = target.stat().st_size
@@ -1187,10 +1154,11 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             extra = {"submission_state": "submitted"} if context.get("resuming") else {}
             if warning:
                 extra["warning"] = warning
-            completed = entries(items, "success", phase="completed", staged=staged, **extra)
+            published_files = [info for info in staged if not (isinstance(info, dict) and info.get("empty_no_file"))]
+            completed = entries(items, "success", phase="completed", staged=published_files, **extra)
             # This durable checkpoint precedes every success/file callback.
-            checkpoint_manifest(results + completed, files + staged)
-            files.extend(staged)
+            checkpoint_manifest(results + completed, files + published_files)
+            files.extend(published_files)
             committed = True
             try:
                 send(completed)
@@ -1254,10 +1222,11 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
 
     @contextmanager
     def managed_runner():
-        if baize_only or benlai_only:
+        if baize_only:
             yield None
             return
-        if all(value['dataset'] in LANORANGE_DATASETS or value['dataset'] == 'abnormal_riders'
+        if all(value['dataset'] in MDR_DATASETS
+               or value['dataset'] == 'abnormal_riders'
                for value in requested):
             yield None
             return
@@ -1293,23 +1262,6 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                     source = BindingSources(raw, progress_log, cancelled).employees()
                     return [publish(source, root, description)]
                 run_step([description], baize_download)
-        finally:
-            COLLECTION_LOCK.release()
-        return files
-
-    if benlai_only:
-        from benlai_sources import BenlaiSources
-        while not COLLECTION_LOCK.acquire(timeout=0.25):
-            _checkpoint(cancelled)
-            set_phase('waiting_collection')
-        try:
-            for description in requested:
-                def benlai_download(description=description):
-                    raw = root / 'benlai_source'
-                    context.update(raw=raw, kind=BENLAI_DATASET)
-                    source = BenlaiSources(raw, progress_log, cancelled).employees()
-                    return [publish(source, root, description)]
-                run_step([description], benlai_download)
         finally:
             COLLECTION_LOCK.release()
         return files
@@ -1404,22 +1356,22 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             checkpoint_manifest()
             progress_log(f"[汇总] 邀请记录汇总已生成：{proof['rows']} 行")
         return files
-    blue_city_map = None
     directory_session_version = None
     if 'abnormal_riders' in selected:
-        from lanorange_approvals import current_version
-        directory_session_version = current_version()
+        from platform_auth_control import version as auth_version
+        directory_session_version = auth_version('lanorange_mdr')
     early_materials_pool = None
     early_materials_future = None
     early_binding_sources = None
-    blue_items = [value for value in requested if value['dataset'] in LANORANGE_DATASETS]
+    mdr_sources = []
+    mdr_items = [description for description in requested if description['dataset'] in MDR_DATASETS]
     early_materials_cfg = config.get('resume_binding_materials', {})
     early_fresh_binding = any(
         value['dataset'] == 'payment_binding'
         and not early_materials_cfg.get(value['city'] + '|' + value['start'][:7])
         for value in requested
     )
-    if (blue_items and early_fresh_binding and config.get('task_kind') != 'payroll_source'
+    if (mdr_items and early_fresh_binding and config.get('task_kind') != 'payroll_source'
             and runner_factory is None):
         from concurrent.futures import ThreadPoolExecutor
         import contextvars
@@ -1432,103 +1384,15 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                if value['dataset'] == 'payment_binding'})
         early_materials_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='binding-materials')
         def _early_prefetch_materials():
-            with ThreadPoolExecutor(max_workers=3, thread_name_prefix='binding-source-prefetch') as pool:
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix='binding-source-prefetch') as pool:
                 employees = pool.submit(contextvars.copy_context().run, early_binding_sources.employees)
                 proxies = pool.submit(
                     contextvars.copy_context().run,
                     lambda: {month: early_binding_sources.proxies(month) for month in early_months},
                 )
-                benlai = pool.submit(contextvars.copy_context().run, early_binding_sources.benlai)
-                return employees.result(), proxies.result(), benlai.result()
+                return employees.result(), proxies.result()
         early_materials_future = early_materials_pool.submit(
             contextvars.copy_context().run, _early_prefetch_materials)
-    try:
-        if (len(blue_items) > 1 and config.get('lanorange_full_delivery')
-                and not config.get('resume_lanorange_sources')):
-            from concurrent.futures import ThreadPoolExecutor
-            import contextvars
-            from lanorange_full import collect_full
-
-            from download_concurrency import AdaptiveThrottle, DEFAULT_MAX_WORKERS, run_with_adaptive_retry
-            blue_throttle = AdaptiveThrottle(min(DEFAULT_MAX_WORKERS, len(blue_items)))
-
-            def _collect_blue_parallel(description):
-                kind = description['dataset']
-                city = description['city']
-                directory = source_directory(root, city, kind)
-                months = platform_months(config, kind)
-                buffered_logs = []
-                def item_log(message, *args, **kwargs):
-                    buffered_logs.append((message, args, kwargs))
-                try:
-                    source = run_with_adaptive_retry(
-                        lambda: collect_full(kind, directory, item_log, cancelled, None, months=months),
-                        throttle=blue_throttle,
-                        cancelled=cancelled,
-                        log=item_log,
-                        label=f'{city}/{kind}',
-                    )
-                    proof = json.loads((directory / 'source_receipt.json').read_text(encoding='utf-8'))
-                    return {'source': source, 'delivery_kind': proof['delivery_kind'], 'logs': buffered_logs}
-                except BaseException as exc:
-                    return {'error': exc, 'logs': buffered_logs, 'directory': directory, 'kind': kind}
-
-            with ThreadPoolExecutor(max_workers=min(DEFAULT_MAX_WORKERS, len(blue_items)),
-                                    thread_name_prefix='lanorange-full') as blue_pool:
-                blue_futures = {
-                    id(desc): blue_pool.submit(contextvars.copy_context().run, _collect_blue_parallel, desc)
-                    for desc in blue_items
-                }
-                for description in blue_items:
-                    def blue_publish(description=description):
-                        kind = description['dataset']
-                        city = description['city']
-                        directory = source_directory(root, city, kind)
-                        context.update(raw=directory, kind=kind)
-                        outcome = blue_futures[id(description)].result()
-                        for message, args, kwargs in outcome.get('logs', ()):
-                            progress_log(message, *args, **kwargs)
-                        if 'error' in outcome:
-                            raise outcome['error']
-                        description['delivery_kind'] = outcome['delivery_kind']
-                        source = outcome['source']
-                        blue_sources.append((description, source))
-                        return [publish(source, root, description)]
-                    run_step([description], blue_publish)
-        else:
-            for description in blue_items:
-                def blue_download(description=description):
-                    nonlocal blue_city_map
-                    from lanorange_download import collect, load_cities
-                    kind = description['dataset']
-                    city = description['city']
-                    resume = config.get('resume_lanorange_sources', {}).get(source_key(city, kind))
-                    if not resume and city != ALL_CITIES and blue_city_map is None:
-                        blue_city_map = load_cities(progress_log, cancelled)
-                    directory = source_directory(root, city, kind)
-                    context.update(raw=directory, kind=kind)
-                    months = platform_months(config, kind)
-                    if config.get('lanorange_full_delivery'):
-                        from lanorange_full import collect_full
-                        source=collect_full(kind,directory,progress_log,cancelled,resume,months=months)
-                        proof=json.loads((directory/'source_receipt.json').read_text(encoding='utf-8'))
-                        description['delivery_kind']=proof['delivery_kind']
-                    else:
-                        # 按城市直接导出：平台原表即本城市原始资料，成品仍需格式化/按月裁剪。
-                        if city != ALL_CITIES:
-                            description['delivery_kind']='platform_original'
-                        source = collect(kind, directory, progress_log, cancelled,
-                                         resume, months=months,
-                                         **({'city': city, 'city_id': (blue_city_map or {}).get(city)} if city != ALL_CITIES else {}))
-                    blue_sources.append((description, source))
-                    return [publish(source, root, description)]
-                run_step([description], blue_download)
-    except BaseException:
-        if early_materials_pool is not None:
-            early_materials_pool.shutdown(wait=True, cancel_futures=True)
-        raise
-    mdr_sources = []
-    mdr_items = [description for description in requested if description['dataset'] in MDR_DATASETS]
     if mdr_items:
         from concurrent.futures import ThreadPoolExecutor
         import contextvars
@@ -1557,6 +1421,9 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             city = description['city']
             if city in mdr_city_cache:
                 continue
+            if city in (ALL_CITIES, '全部城市'):
+                mdr_city_cache[city] = (None, None)
+                continue
             if mdr_rows_error is not None:
                 mdr_city_cache[city] = mdr_rows_error
                 continue
@@ -1583,7 +1450,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             directory = mdr_source_directory(root, city, kind)
             months = None
             if kind in MDR_PRICE_DATASETS or kind in MDR_MONTH_DATASETS:
-                months = config.get('lanorange_months') or None
+                months = config.get('lanorange_months') or config.get('months') or None
             buffered_logs = []
             def item_log(message, *args, **kwargs):
                 buffered_logs.append((message, args, kwargs))
@@ -1624,6 +1491,13 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                         raise outcome['error']
                     description['delivery_kind'] = 'platform_original'
                     source = outcome['source']
+                    if source is None:
+                        label = MDR_DATASETS[kind]['label']
+                        return [{
+                            **description,
+                            'empty_no_file': True,
+                            'warning': f'新蓝橙{label}（{city}）查询结果为 0 条，平台未生成导出文件',
+                        }]
                     mdr_sources.append((description, source))
                     return [publish(source, root, description)]
                 run_step([description], mdr_publish)
@@ -1667,16 +1541,84 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                 station_directory = {}
                 progress_log('站点目录暂未获取：保留人工映射和来源资料中的城市，无法确认的归属标为待核对')
             generated = generate_abnormal_riders(
-                find("lanorange_batch_quit"), find("lanorange_rider_quit"),
-                find("lanorange_rider_report"), find("lanorange_rider_leave"),
-                find("lanorange_rider_archive"), generated_dir,
+                find("lcmdr_batch_exit"),
+                find("lcmdr_exit"),
+                find("lcmdr_exit_report"),
+                find("lcmdr_leave"),
+                find("lcmdr_archive"),
+                generated_dir,
                 log=progress_log, cancelled=cancelled,
                 detail_file=find("rider_detail", optional=True),
                 info_file=find("rider_info", optional=True), station_directory=station_directory)
             return [publish(generated, root, description)]
         run_step([description], abnormal_riders_generate)
-    if all(value['dataset'] in LANORANGE_DATASETS or value['dataset'] == 'abnormal_riders'
+    def _build_multi_city_summaries():
+        # 全平台多城市下载完成后，按资料类型各自生成一份独立汇总表（保留所有单城文件）
+        if cancelled.is_set() or not files:
+            return
+        from multi_city_summary import build_dataset_city_summary, collect_summary_groups
+        from download_archive import LABELS as ARCHIVE_LABELS
+        summary_groups = collect_summary_groups(root, files)
+        if not summary_groups:
+            return
+        set_phase("publishing")
+        role_suffix_map = {
+            'problem_summary': '汇总',
+            'problem_detail': '明细',
+        }
+        for (dataset_key, role_key), group_entries in summary_groups.items():
+            if cancelled.is_set():
+                break
+            first_entry = group_entries[0][2]
+            base_label = ARCHIVE_LABELS.get(dataset_key, DATASETS.get(dataset_key, dataset_key))
+            role_label = role_suffix_map.get(role_key, role_key if role_key else '')
+            display_label = f'{base_label}{role_label}' if role_label and role_label not in base_label else base_label
+            try:
+                base_name = archive_filename(
+                    '多城市汇总', dataset_key, first_entry.get('start', config['start']),
+                    first_entry.get('end', config['end']), suffix='.xlsx',
+                    stamp=config.get('archive_created_at'),
+                    months=platform_months(config, dataset_key),
+                )
+            except Exception:
+                base_name = f"多城市汇总_{archive_component(display_label)}.xlsx"
+            if role_label and role_label not in base_name:
+                stem = Path(base_name).stem
+                base_name = f'{stem}_{role_label}.xlsx'
+            tmp_dir = root / '原始资料' / '多城市汇总临时'
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            tmp_path = tmp_dir / f'.summary_{uuid.uuid4().hex}.xlsx'
+            try:
+                _, merged_rows = build_dataset_city_summary(
+                    tmp_path,
+                    display_label,
+                    [(c_name, c_path) for c_name, c_path, _ in group_entries],
+                    cancelled=cancelled,
+                )
+                summary_desc = {
+                    **first_entry,
+                    'city': '多城市汇总',
+                    'dataset': dataset_key,
+                    'artifact_role': 'summary',
+                    'filename': base_name,
+                    'skip_excel_format': True,
+                }
+                summary_entry = publish(tmp_path, root, summary_desc)
+                files.append(summary_entry)
+                checkpoint_manifest()
+                progress_log(
+                    f"[汇总] {display_label}：{len(group_entries)} 个城市已合并生成独立汇总表"
+                    f"（{merged_rows} 行）→ {summary_entry['name']}"
+                )
+            except Exception as exc:
+                progress_log(f"[汇总] {display_label} 多城市汇总跳过（已保留各城市原表）：{exc}")
+            finally:
+                tmp_path.unlink(missing_ok=True)
+
+    if all(value['dataset'] in MDR_DATASETS
+           or value['dataset'] == 'abnormal_riders'
            for value in requested):
+        _build_multi_city_summaries()
         return files
     with managed_runner() as runner:
         binding_sources = early_binding_sources
@@ -1730,12 +1672,11 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             materials_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='binding-materials')
             def prefetch_materials():
                 import contextvars
-                # 三个独立系统互不依赖，并行拉取；统一缓存一次供所有城市复用。
-                with ThreadPoolExecutor(max_workers=3, thread_name_prefix='binding-source-prefetch') as pool:
+                # 商翼与新蓝橙互不依赖，并行拉取；统一缓存一次供所有城市复用。
+                with ThreadPoolExecutor(max_workers=2, thread_name_prefix='binding-source-prefetch') as pool:
                     employees = pool.submit(contextvars.copy_context().run, binding_sources.employees)
                     proxies = pool.submit(contextvars.copy_context().run, lambda: {month: binding_sources.proxies(month) for month in months})
-                    benlai = pool.submit(contextvars.copy_context().run, binding_sources.benlai)
-                    return employees.result(), proxies.result(), benlai.result()
+                    return employees.result(), proxies.result()
             import contextvars
             materials_future = materials_pool.submit(contextvars.copy_context().run, prefetch_materials)
         source_pool = None
@@ -1789,22 +1730,16 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                         checkpoint_manifest()
                         if set(config['datasets']) <= {'payment_binding', 'abnormal_followup'}:
                             return files
-            def local_binding(source_paths, employees, proxies, plan, directory, logger, event, cache, exchange, benlai=None,
-                              full_binding_dir=None, write_full_binding=False, binding_platforms=None):
+            def local_binding(source_paths, employees, proxies, plan, directory, logger, event, cache, exchange,
+                              full_binding_dir=None, write_full_binding=False):
                 from binding_download import generate_binding
                 with generation_context(cache, exchange):
                     return generate_binding(source_paths, employees, proxies, plan, directory, logger, event,
-                                            benlai=benlai, full_binding_dir=full_binding_dir,
-                                            write_full_binding=write_full_binding,
-                                            binding_platforms=binding_platforms)
+                                            full_binding_dir=full_binding_dir,
+                                            write_full_binding=write_full_binding)
 
             def _publish_binding_info(job, file, stats):
                 info = publish(file, job['output'], job['description'])
-                city_stats = (stats or {}).get('cities', {}).get(job['description']['city'], {})
-                platform = city_stats.get('bind_platform')
-                if platform not in ('商翼', '本来人力'):
-                    platform = '商翼'
-                info['delivery_group'] = '天津商翼' if platform == '商翼' else '本来人力'
                 return [info]
 
             def finalize_binding_jobs(city=None, month=None, ready_only=False):
@@ -1912,18 +1847,10 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                 staged.append(publish(source, job['output'], item(job['city'], kind)))
                         return staged
                     run_step(job['items'], finalize)
-            binding_platforms = {}
-            if any(value['dataset'] in ('payment_binding', 'abnormal_followup') for value in requested):
-                binding_platforms = config.get('binding_platforms') or {}
-                if not binding_platforms:
-                    from binding_platforms import load as load_binding_platforms
-                    binding_platforms = load_binding_platforms()
-                binding_platforms = {city: platform for city, platform in binding_platforms.items()
-                                     if city in config['cities']}
             for city in config["cities"]:
                 _checkpoint(cancelled)
                 city_selected = {value["dataset"] for value in requested if value["city"] == city}
-                city_selected.difference_update(LANORANGE_DATASETS, MDR_DATASETS)
+                city_selected.difference_update(MDR_DATASETS)
                 if not city_selected:
                     continue
                 plan = SimpleNamespace(city=city, agency_id=mapping[city], start=config["start"], end=config["end"])
@@ -1966,7 +1893,6 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                                            start=first, end=last, month=month)
                             # Authenticate external dependencies before submitting Fengshen exports.
                             materials = config.get('resume_binding_materials', {}).get(city + '|' + month)
-                            benlai = None
                             if materials:
                                 from binding_recovery import copy_materials
                                 source_paths = copy_materials(materials, directory / 'recovered')
@@ -1974,10 +1900,9 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                 atomic_json(directory / 'recovery_proof.json', {'original_run': config.get('retry_of'),
                                             'materials': materials, 'exports_submitted': False})
                                 progress_log('[恢复] 五类原始资料完整性校验通过，仅恢复生成，不重新导出')
-                                progress_log('[提示] 恢复资料不含本来人力签约城市清单，本轮发薪平台绑定按商翼判定')
                             else:
                                 source_paths = {}
-                                employees = proxies = benlai = None
+                                employees = proxies = None
                             kinds = ('rider_info', 'rider_detail', 'receive_account') if config.get('task_kind') == 'payroll_source' else ('rider_detail', 'receive_account', 'rider_info')
                             if not materials:
                                 plans = {}
@@ -2052,7 +1977,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                                 return {'path': path, 'logs': list(messages)}
                                             except Exception as exc:
                                                 return {'error': exc, 'logs': list(messages)}
-                                    with ThreadPoolExecutor(max_workers=len(rest_kinds) + 3,
+                                    with ThreadPoolExecutor(max_workers=len(rest_kinds) + 2,
                                                             thread_name_prefix='payroll-binding') as p_pool:
                                         rider_futs = {
                                             kind: p_pool.submit(
@@ -2062,7 +1987,6 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                         }
                                         emp_fut = p_pool.submit(contextvars.copy_context().run, bg_sources.employees)
                                         prx_fut = p_pool.submit(contextvars.copy_context().run, bg_sources.proxies, month)
-                                        bnl_fut = p_pool.submit(contextvars.copy_context().run, bg_sources.benlai)
                                         rider_errors = []
                                         for kind in rest_kinds:
                                             res = rider_futs[kind].result()
@@ -2076,7 +2000,6 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                             raise rider_errors[0]
                                         employees = emp_fut.result()
                                         proxies = prx_fut.result()
-                                        benlai = bnl_fut.result()
                                 else:
                                     for kind in kinds:
                                         _checkpoint(cancelled)
@@ -2106,31 +2029,16 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                             _checkpoint(cancelled)
                             if not materials and config.get('task_kind') != 'payroll_source':
                                 if materials_future is not None:
-                                    employees, proxies_by_month, benlai = materials_future.result()
+                                    employees, proxies_by_month = materials_future.result()
                                     proxies = proxies_by_month[month]
                                 else:
                                     employees = binding_sources.employees()
                                     proxies = binding_sources.proxies(month)
-                                    benlai = binding_sources.benlai()
                             if not materials and config.get('task_kind') == 'payroll_source' and employees is None:
                                 employees = binding_sources.employees()
                                 proxies = binding_sources.proxies(month)
-                                benlai = binding_sources.benlai()
                             full_binding_dir = root / '原始资料' / '支付绑定平台表'
-                            benlai_keys = {re.sub(r'\s+', '', str(value)).removesuffix('市')
-                                           for value in ((benlai or (None, []))[1] or [])}
-                            city_key = re.sub(r'\s+', '', str(city)).removesuffix('市')
-                            auto_platform = '本来人力' if city_key in benlai_keys else '商翼'
-                            city_platform = binding_platforms.get(city) or auto_platform
-                            if city in binding_platforms and city_platform != auto_platform:
-                                progress_log(f'[提示] {city} 绑定平台按用户配置使用 {city_platform}'
-                                             f'（自动判定为 {auto_platform}）')
-                            def configured_platform(value):
-                                key = re.sub(r'\s+', '', str(value)).removesuffix('市')
-                                return binding_platforms.get(value) or (
-                                    '本来人力' if key in benlai_keys else '商翼')
-                            first_city = next((value for value in config['cities']
-                                               if configured_platform(value) == city_platform), city)
+                            first_city = config['cities'][0] if config['cities'] else city
                             first_month = min((value['start'][:7] for value in requested
                                                if value['dataset'] == 'payment_binding'), default=month)
                             write_full_binding = city == first_city and month == first_month
@@ -2149,9 +2057,8 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                                      f"（{'仅保留' if include else '排除'}）"
                                                      f"{proof['rows_before']} → {proof['rows_after']} 行")
                                 generate = partial(local_binding, source_paths, employees, proxies, binding_plan,
-                                                   directory, progress_log, cancelled, shared_cache(), exchange, benlai,
-                                                   full_binding_dir, write_full_binding,
-                                                   binding_platforms=binding_platforms)
+                                                   directory, progress_log, cancelled, shared_cache(), exchange,
+                                                   full_binding_dir, write_full_binding)
                                 binding_jobs.append({'description': description, 'output': output, 'directory': directory,
                                                      'generate': generate, 'logs': None,
                                                      'future': None, 'process': False})
@@ -2165,10 +2072,8 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                              'start': binding_plan.start, 'end': binding_plan.end,
                                              'month': binding_plan.month},
                                     'directory': str(directory),
-                                    'benlai': [str(benlai[0]), list(benlai[1])] if benlai else None,
                                     'full_binding_dir': str(full_binding_dir),
                                     'write_full_binding': write_full_binding,
-                                    'binding_platforms': binding_platforms,
                                     'task_cache_key': str(root),
                                     'cancel_file': binding_cancel_path,
                                 }
@@ -2495,8 +2400,8 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                             try:
                                 ub_file = _find_published_source("rider_monthly", city, month)
                                 goods_file = _find_published_source("goods_rent", city, month)
-                                price_file = _find_published_source("lanorange_part_price", city, month)
-                                archive_file = _find_published_source("lanorange_rider_archive", city, month)
+                                price_file = _find_published_source("lcmdr_part_price", city, month)
+                                archive_file = _find_published_source("lcmdr_archive", city, month)
                             except Exception as missing_exc:
                                 from binding_generation_worker import generate_binding_process
                                 b_fut = binding_pool.submit(generate_binding_process, deferred['spec'])
@@ -2545,8 +2450,8 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                 binding_file = _find_published_source("payment_binding", city, month)
                                 ub_file = _find_published_source("rider_monthly", city, month)
                                 goods_file = _find_published_source("goods_rent", city, month)
-                                price_file = _find_published_source("lanorange_part_price", city, month)
-                                archive_file = _find_published_source("lanorange_rider_archive", city, month)
+                                price_file = _find_published_source("lcmdr_part_price", city, month)
+                                archive_file = _find_published_source("lcmdr_archive", city, month)
                                 generated_dir = raw / "abnormal_followup"
                                 generated_dir.mkdir(parents=True, exist_ok=True)
                                 context.update(raw=generated_dir, kind="abnormal_followup")
@@ -2641,63 +2546,5 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             for exchange in binding_tables.values():
                 if exchange is not None:
                     exchange.clear()
-    # 全平台多城市下载完成后，按资料类型各自生成一份独立汇总表（保留所有单城文件）
-    if not cancelled.is_set() and files:
-        from multi_city_summary import build_dataset_city_summary, collect_summary_groups
-        from download_archive import LABELS as ARCHIVE_LABELS
-        summary_groups = collect_summary_groups(root, files)
-        if summary_groups:
-            set_phase("publishing")
-            role_suffix_map = {
-                'problem_summary': '汇总',
-                'problem_detail': '明细',
-            }
-            for (dataset_key, role_key), group_entries in summary_groups.items():
-                if cancelled.is_set():
-                    break
-                first_entry = group_entries[0][2]
-                base_label = ARCHIVE_LABELS.get(dataset_key, DATASETS.get(dataset_key, dataset_key))
-                role_label = role_suffix_map.get(role_key, role_key if role_key else '')
-                display_label = f'{base_label}{role_label}' if role_label and role_label not in base_label else base_label
-                try:
-                    base_name = archive_filename(
-                        '多城市汇总', dataset_key, first_entry.get('start', config['start']),
-                        first_entry.get('end', config['end']), suffix='.xlsx',
-                        stamp=config.get('archive_created_at'),
-                        months=platform_months(config, dataset_key),
-                    )
-                except Exception:
-                    base_name = f"多城市汇总_{archive_component(display_label)}.xlsx"
-                if role_label and role_label not in base_name:
-                    stem = Path(base_name).stem
-                    base_name = f'{stem}_{role_label}.xlsx'
-                tmp_dir = root / '原始资料' / '多城市汇总临时'
-                tmp_dir.mkdir(parents=True, exist_ok=True)
-                tmp_path = tmp_dir / f'.summary_{uuid.uuid4().hex}.xlsx'
-                try:
-                    _, merged_rows = build_dataset_city_summary(
-                        tmp_path,
-                        display_label,
-                        [(c_name, c_path) for c_name, c_path, _ in group_entries],
-                        cancelled=cancelled,
-                    )
-                    summary_desc = {
-                        **first_entry,
-                        'city': '多城市汇总',
-                        'dataset': dataset_key,
-                        'artifact_role': 'summary',
-                        'filename': base_name,
-                        'skip_excel_format': True,
-                    }
-                    summary_entry = publish(tmp_path, root, summary_desc)
-                    files.append(summary_entry)
-                    checkpoint_manifest()
-                    progress_log(
-                        f"[汇总] {display_label}：{len(group_entries)} 个城市已合并生成独立汇总表"
-                        f"（{merged_rows} 行）→ {summary_entry['name']}"
-                    )
-                except Exception as exc:
-                    progress_log(f"[汇总] {display_label} 多城市汇总跳过（已保留各城市原表）：{exc}")
-                finally:
-                    tmp_path.unlink(missing_ok=True)
+    _build_multi_city_summaries()
     return files

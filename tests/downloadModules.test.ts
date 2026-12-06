@@ -16,12 +16,12 @@ test('platform downloads exclude generated reports from all download platforms i
   assert(!moduleAcceptsDataset('abnormal_followup', 'fengshen'));
   assert(!moduleAcceptsDataset('abnormal_riders', 'fengshen'));
   assert(!moduleAcceptsDataset('problem', 'fengshen'));
-  assert(moduleAcceptsDataset('lanorange_part_price', 'lanorange'));
+  assert(moduleAcceptsDataset('lcmdr_part_price', 'lanorange_mdr'));
   assert(moduleAcceptsDataset('baize_employees', 'payout'));
   assert(moduleAcceptsDataset('benlai_employees', 'payout'));
   assert(moduleAcceptsDataset('rider_daily', 'xiaoxiang'));
-  assert(!moduleAcceptsDataset('payment_binding', 'lanorange'));
-  assert(!moduleAcceptsDataset('abnormal_riders', 'lanorange'));
+  assert(!moduleAcceptsDataset('payment_binding', 'lanorange_mdr'));
+  assert(!moduleAcceptsDataset('abnormal_riders', 'lanorange_mdr'));
   assert(!moduleAcceptsDataset('payment_binding', 'payout'));
   assert(!moduleAcceptsDataset('payment_binding', 'xiaoxiang'));
   assert(!moduleAcceptsDataset('rider_daily', 'fengshen'));
@@ -29,14 +29,14 @@ test('platform downloads exclude generated reports from all download platforms i
 });
 
 test('local history matches generated reports under generate module and excludes them from fengshen', () => {
-  const report = { kind: 'generate', datasets: ['abnormal_followup', 'lanorange_part_price'] };
+  const report = { kind: 'generate', datasets: ['abnormal_followup', 'lcmdr_part_price'] };
   assert(matchesRecordModule(report, 'generate'));
   assert(!matchesRecordModule(report, 'fengshen'));
-  assert(!matchesRecordModule(report, 'lanorange'));
-  const legacy = { datasets: ['delivery_fee', 'lanorange_part_price'] };
-  assert(matchesRecordModule(legacy, 'fengshen'));
-  assert(matchesRecordModule(legacy, 'lanorange'));
-  assert(!matchesRecordModule(legacy, 'payout'));
+  assert(!matchesRecordModule(report, 'lanorange_mdr'));
+  const mixed = { datasets: ['delivery_fee', 'lcmdr_part_price'] };
+  assert(matchesRecordModule(mixed, 'fengshen'));
+  assert(matchesRecordModule(mixed, 'lanorange_mdr'));
+  assert(!matchesRecordModule(mixed, 'payout'));
   assert(matchesRecordModule({ datasets: ['benlai_employees'] }, 'payout'));
   assert(matchesRecordModule({ datasets: ['baize_employees'] }, 'payout'));
   assert(!matchesRecordModule({ kind: 'payroll', datasets: ['delivery_fee'] }, 'fengshen'));
@@ -45,22 +45,21 @@ test('local history matches generated reports under generate module and excludes
 
 test('cross-platform cart preserves datasets across all 4 platforms and computes dynamic scope requirements', () => {
   assert.equal(inferDatasetPlatform('delivery_fee'), 'fengshen');
-  assert.equal(inferDatasetPlatform('lanorange_rider_profile'), 'lanorange');
+  assert.equal(inferDatasetPlatform('lcmdr_archive'), 'lanorange_mdr');
   assert.equal(inferDatasetPlatform('baize_employees'), 'payout');
   assert.equal(inferDatasetPlatform('rider_daily'), 'xiaoxiang');
 
   let selected: string[] = [];
   selected = toggleCrossPlatformDataset(selected, 'delivery_fee');
   selected = toggleCrossPlatformDataset(selected, 'baize_employees');
-  selected = toggleCrossPlatformDataset(selected, 'lanorange_rider_archive');
+  selected = toggleCrossPlatformDataset(selected, 'lcmdr_archive');
   selected = toggleCrossPlatformDataset(selected, 'rider_daily');
-  assert.deepEqual(selected, ['delivery_fee', 'baize_employees', 'lanorange_rider_archive', 'rider_daily']);
+  assert.deepEqual(selected, ['delivery_fee', 'baize_employees', 'lcmdr_archive', 'rider_daily']);
 
   const grouped = groupDatasetsByPlatform(selected);
   assert.deepEqual(grouped, {
     fengshen: ['delivery_fee'],
-    lanorange: ['lanorange_rider_archive'],
-    lanorange_mdr: [],
+    lanorange_mdr: ['lcmdr_archive'],
     payout: ['baize_employees'],
     xiaoxiang: ['rider_daily'],
   });
@@ -70,9 +69,9 @@ test('cross-platform cart preserves datasets across all 4 platforms and computes
   assert.equal(payoutScope.needsCity, false);
   assert.equal(payoutScope.needsDate, false);
 
-  const archiveScope = computeDynamicScopeRequirements('lanorange', ['lanorange_rider_archive']);
+  const archiveScope = computeDynamicScopeRequirements('lanorange_mdr', ['lcmdr_archive']);
   assert.equal(archiveScope.needsCity, true);
-  assert.equal(archiveScope.cityOptional, true);
+  assert.equal(archiveScope.cityOptional, false);
   assert.equal(archiveScope.needsDate, false);
 
   const fengshenDatedScope = computeDynamicScopeRequirements('fengshen', ['delivery_fee']);

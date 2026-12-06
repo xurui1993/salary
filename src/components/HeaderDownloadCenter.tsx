@@ -66,18 +66,14 @@ const ACTIVE_STATUSES = new Set([
 
 const SYSTEMS: Record<string, string> = {
   fengshen: '风神',
-  lanorange: '蓝橙',
   lanorange_mdr: '新蓝橙',
   baize: '商翼',
-  benlai: '本来人力',
   xiaoxiang: '灯塔',
 };
 
 const KINDS: Record<string, string> = {
   download: '资料下载',
   generate: '业务报表',
-  approval: '价格审批',
-  'price-export': '每日价格',
 };
 
 const DATASET_NAMES: Record<string, string> = {
@@ -88,16 +84,18 @@ const DATASET_NAMES: Record<string, string> = {
   delivery_waybill: '配送运单',
   rider_bill: '骑手账单',
   daily_analysis: '日分析数据',
-  lanorange_staff: '在职人员',
-  lanorange_batch_quit: '批次离职人员',
-  lanorange_accommodation: '住宿人员',
-  lanorange_insurance: '投保人员',
-  lanorange_prices: '价格档案',
+  lcmdr_archive: '骑手档案',
+  lcmdr_exit: '骑手离职',
+  lcmdr_batch_exit: '批量离职',
+  lcmdr_exit_report: '离职报备',
+  lcmdr_leave: '骑手请假',
+  lcmdr_type_change: '骑手兼全职变更',
+  lcmdr_commission_proxy: '佣金代领',
+  lcmdr_part_price: '兼职价格档案',
   payment_binding: '支付绑定',
   abnormal_followup: '异常跟进',
   abnormal_riders: '异常名单',
   baize_employees: '商翼员工总表',
-  benlai_employees: '本来人力灵工总表',
   rider_archive: '骑手档案',
   rider_daily: '骑手日数据',
   rider_order_detail: '配送单明细',
@@ -186,12 +184,13 @@ export function HeaderDownloadCenter({
   const serverRecordsCountRef = useRef(0);
   const hasActiveTasksRef = useRef(false);
 
-  const loadRecentTasks = async (silent = false) => {
+  const loadRecentTasks = async (silent = false, forceFresh = false) => {
     if (!silent) setLoading(true);
     try {
-      const response = await apiRef.current(`${API}?page=1&status=&q=&archived=0`, {
-        signal: AbortSignal.timeout(20000),
-      });
+      const response = await apiRef.current(
+        `${API}?page=1&status=&q=&archived=0${forceFresh ? '&fresh=1' : ''}`,
+        { signal: AbortSignal.timeout(20000) },
+      );
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || '任务列表暂不可读');
       const fetched: HeaderTaskRecord[] = Array.isArray(data.records) ? data.records.slice(0, 15) : [];
@@ -235,26 +234,61 @@ export function HeaderDownloadCenter({
         hasActiveTasks: hasActiveTasksRef.current || activeCount > 0 || Boolean(runningTask),
         isDocumentVisible: document.visibilityState === 'visible',
         isViewActive: open,
-        activeMs: 4000,
-        backgroundActiveMs: 6500,
-        idleMs: 12000,
-        backgroundIdleMs: 18000,
+        activeMs: 1500,
+        backgroundActiveMs: 3000,
+        idleMs: 6000,
+        backgroundIdleMs: 10000,
       });
       if (delay !== null) {
         timer = setTimeout(async () => {
-          await loadRecentTasks(true);
+          await loadRecentTasks(true, hasActiveTasksRef.current);
           schedule();
         }, delay);
       }
     };
-    const onSubmitted = () => {
+    const onSubmitted = (event: Event) => {
       clearTimeout(timer);
-      void loadRecentTasks(true).finally(schedule);
+      const detail = (event as CustomEvent<{ id?: string; name?: string }>).detail || {};
+      const submittedId = String(detail.id || '').trim();
+      if (submittedId) {
+        hasActiveTasksRef.current = true;
+        lastFingerprintRef.current = '';
+        const nowIso = new Date().toISOString();
+        const optimistic: HeaderTaskRecord = {
+          id: submittedId,
+          kind: 'download',
+          title: detail.name || '新下载任务',
+          cities: [],
+          datasets: [],
+          start: '',
+          end: '',
+          created_at: nowIso,
+          status: 'running',
+          files: [],
+          available_files: 0,
+          completed_items: 0,
+          total_items: 0,
+          failed_items: 0,
+          action_run_id: submittedId,
+        };
+        setServerRecords(prev => {
+          if (prev.some(item => item.id === submittedId)) return prev;
+          const next = [optimistic, ...prev].slice(0, 15);
+          serverRecordsCountRef.current = next.length;
+          return next;
+        });
+        setServerCounts(prev => ({
+          ...prev,
+          all: (prev.all || 0) + 1,
+          active: (prev.active || 0) + 1,
+        }));
+      }
+      void loadRecentTasks(true, true).finally(schedule);
     };
     const onVisibility = () => {
       clearTimeout(timer);
       if (document.visibilityState === 'visible') {
-        void loadRecentTasks(true).finally(schedule);
+        void loadRecentTasks(true, true).finally(schedule);
       }
     };
     schedule();
@@ -270,7 +304,7 @@ export function HeaderDownloadCenter({
 
   useEffect(() => {
     if (!open) return;
-    void loadRecentTasks(serverRecordsCountRef.current > 0);
+    void loadRecentTasks(serverRecordsCountRef.current > 0, true);
   }, [open]);
 
   useEffect(() => {
@@ -292,16 +326,14 @@ export function HeaderDownloadCenter({
   }, [open]);
 
   const recordPlatform = (r: HeaderTaskRecord) =>
-    r.price_id
-      ? '蓝橙'
-      : [...new Set(r.datasets.map(id => SYSTEMS[datasetGroup(id)] || '风神'))].join(' / ');
+    [...new Set(r.datasets.map(id => SYSTEMS[datasetGroup(id)] || '风神'))].join(' / ');
 
   const recordTitle = (r: HeaderTaskRecord) => {
     const base = (
       r.title ||
       r.datasets.map(datasetLabel).join('、')
     ).replaceAll('（生成表）', '');
-    return base.replace(/^(风神|蓝橙|商翼|本来人力|灯塔|小象灯塔)\s*[·・:-]\s*/, '').trim() || base;
+    return base.replace(/^(风神|新蓝橙|商翼|灯塔|小象灯塔)\s*[·・:-]\s*/, '').trim() || base;
   };
 
   const openResultDirectory = async (r: HeaderTaskRecord) => {
@@ -317,8 +349,14 @@ export function HeaderDownloadCenter({
         signal: AbortSignal.timeout(15000),
       });
       if (openRes.ok) {
-        setNotice('已打开本地结果目录');
-        onShowToast?.('已打开本地结果目录', 'success');
+        const openData = await openRes.json().catch(() => ({}));
+        const openedPath = typeof openData?.path === 'string' ? openData.path : '';
+        if (openedPath && navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(openedPath).catch(() => {});
+        }
+        const tip = openedPath ? `已打开本地结果目录（已复制路径：${openedPath}）` : '已打开本地结果目录';
+        setNotice(tip);
+        onShowToast?.(tip, 'success');
         return;
       }
       if (openRes.status === 400 || openRes.status === 403) {
@@ -350,13 +388,7 @@ export function HeaderDownloadCenter({
     try {
       let url = '';
       let filename = '';
-      if (r.kind === 'approval') {
-        url = `/api/fengshen-downloads/lanorange-approvals/batches/${r.price_id}/result.csv`;
-        filename = '蓝橙价格审批回执.csv';
-      } else if (r.kind === 'price-export') {
-        url = `/api/fengshen-downloads/lanorange-prices/exports/${r.price_id}/result.xlsx`;
-        filename = '蓝橙待审每日价格.xlsx';
-      } else if (file) {
+      if (file) {
         url = `/api/fengshen-downloads/runs/${file.run_id}/files/${file.id}`;
         filename = file.name || `结果_${r.id.slice(0, 8)}.xlsx`;
       } else {
@@ -558,10 +590,7 @@ export function HeaderDownloadCenter({
                       ? 15
                       : 100;
                 const availableFiles = (r.files || []).filter(f => f.available);
-                const canOpenDir =
-                  ['success', 'partial'].includes(r.status) &&
-                  r.kind !== 'approval' &&
-                  r.kind !== 'price-export';
+                const canOpenDir = ['success', 'partial'].includes(r.status);
 
                 return (
                   <article

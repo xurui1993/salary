@@ -273,7 +273,8 @@ class PayrollQueue:
                 execution=prep.get('execution') or {}
                 if execution.get('waiting_login'):
                     action='等待'+(execution.get('waiting_source') or '平台')+'登录'
-                self._update(task['id'],{'batch_id':prep['id'],'preparation':prep,'plan':prep['plan'],'status':status,'current_action':action})
+                prep_log={'text':action,'level':'WARN' if execution.get('waiting_login') else 'INFO'} if action else None
+                self._update(task['id'],{'batch_id':prep['id'],'preparation':prep,'plan':prep['plan'],'status':status,'current_action':action},prep_log)
             elif kind=='log':
                 message=data.get('msg') or data.get('message') or ''
                 self._update(task['id'],{'current_action':message} if message=='等待其他核算任务完成' else {}, {'text':message,'level':data.get('level','INFO')})

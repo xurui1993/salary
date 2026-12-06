@@ -136,7 +136,7 @@ def execute(config, run_dir, log, cancelled, update_item, runner_factory=None):
         wait_for_binding=datasets==['payment_binding']
         for scope,agency in scopes:
             _checkpoint(cancelled)
-            if agency is not None and datasets==['lanorange_part_price']:continue
+            if agency is not None and datasets in (['lanorange_part_price'], ['lcmdr_part_price']):continue
             child=copy.deepcopy(config)
             for field in ('payroll_unified','payroll_scope_mode','payroll_scope_agencies','retry_items'):child.pop(field,None)
             child['datasets']=datasets
@@ -247,8 +247,8 @@ def execute(config, run_dir, log, cancelled, update_item, runner_factory=None):
         if kind in order_kinds:
             if order_kinds not in batches:batches.append(order_kinds)
         else:batches.append([kind])
-    blue_batch=['lanorange_part_price']
-    if real_download and blue_batch in batches and len(batches)>1:
+    blue_batch = next((b for b in (['lcmdr_part_price'], ['lanorange_part_price']) if b in batches), None)
+    if real_download and blue_batch is not None and len(batches)>1:
         remaining=[b for b in batches if b!=blue_batch]
         blue_pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix='payroll-blue-price')
         blue_future=None

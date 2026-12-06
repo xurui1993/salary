@@ -310,8 +310,6 @@ export function summarizeSelectedReportsScope(
   };
 }
 
-export type BindingPlatform = '本来人力' | '商翼';
-
 export interface GenerateRunPayload {
   task_kind: 'generate';
   generation_target: string;
@@ -319,11 +317,9 @@ export interface GenerateRunPayload {
   cities: string[];
   start: string;
   end: string;
-  lanorange_full_delivery?: boolean;
   include_separation?: boolean;
   exclude_separation?: boolean;
   refresh_history?: boolean;
-  binding_platforms?: Record<string, BindingPlatform>;
 }
 
 export interface GenerateBatchOptions {
@@ -331,7 +327,6 @@ export interface GenerateBatchOptions {
   excludeSeparation?: boolean;
   refreshHistory?: boolean;
   selectedMonths?: string[];
-  bindingPlatforms?: Record<string, BindingPlatform>;
 }
 
 export function buildGenerateBatchPayloads(
@@ -354,7 +349,6 @@ export function buildGenerateBatchPayloads(
   const payloads: GenerateRunPayload[] = [];
   for (const report of selectedReports) {
     const isAll = report.scope === 'all';
-    const isLanorangeTarget = report.id.startsWith('lanorange_') || report.id === 'abnormal_riders';
     const separationField: Partial<GenerateRunPayload> =
       report.station_rule === 'separation' && !isAll
         ? options.excludeSeparation !== undefined
@@ -363,15 +357,6 @@ export function buildGenerateBatchPayloads(
             ? { include_separation: true }
             : {}
         : {};
-    const platformOverrides =
-      report.id === 'payment_binding' || report.id === 'abnormal_followup'
-        ? Object.fromEntries(
-            Object.entries(options.bindingPlatforms || {}).filter(([city]) => cities.includes(city)),
-          )
-        : {};
-    const platformField: Partial<GenerateRunPayload> = Object.keys(platformOverrides).length
-      ? { binding_platforms: platformOverrides }
-      : {};
     const refreshField: Partial<GenerateRunPayload> =
       report.id === 'problem' && options.refreshHistory ? { refresh_history: true } : {};
 
@@ -383,8 +368,6 @@ export function buildGenerateBatchPayloads(
         cities: ['全部城市'],
         start: today,
         end: today,
-        ...(isLanorangeTarget ? { lanorange_full_delivery: true } : {}),
-        ...platformField,
       });
       continue;
     }
@@ -398,9 +381,7 @@ export function buildGenerateBatchPayloads(
           cities: [...cities],
           start: chunk.start,
           end: chunk.end,
-          ...(isLanorangeTarget ? { lanorange_full_delivery: true } : {}),
           ...separationField,
-          ...platformField,
         });
       }
       continue;
@@ -414,10 +395,8 @@ export function buildGenerateBatchPayloads(
       cities: [...cities],
       start: computed?.start || start,
       end: computed?.end || end,
-      ...(isLanorangeTarget ? { lanorange_full_delivery: true } : {}),
       ...separationField,
       ...refreshField,
-      ...platformField,
     });
   }
   return payloads;
@@ -428,8 +407,8 @@ export const DEFAULT_REPORT_DEFINITIONS: ReportDefinition[] = [
     id: 'payment_binding',
     label: '支付绑定',
     scope: 'city_month',
-    description: '自动关联风神收薪绑定与蓝橙、商翼及本来人力档案，输出周期内有单支付绑定表及多城汇总。',
-    systems: ['风神', '蓝橙', '商翼', '本来人力'],
+    description: '自动关联风神收薪绑定与蓝橙、白泽商翼档案，输出周期内有单支付绑定表及多城汇总。',
+    systems: ['风神', '蓝橙', '商翼'],
     sources: [],
     station_rule: 'separation',
   },
@@ -437,8 +416,8 @@ export const DEFAULT_REPORT_DEFINITIONS: ReportDefinition[] = [
     id: 'abnormal_followup',
     label: '异常跟进',
     scope: 'city_month',
-    description: '以支付绑定为基准，关联物资租用、月度 UB 账单、价格与骑手档案，定位异常待跟进名单。',
-    systems: ['风神', '蓝橙', '商翼', '本来人力'],
+    description: '以支付绑定为基准，关联物资租用、月度 UB 账单、蓝橙价格与骑手档案，定位异常待跟进名单。',
+    systems: ['风神', '蓝橙', '商翼'],
     sources: [],
     station_rule: 'separation',
   },
@@ -570,134 +549,4 @@ export function buildUnifiedSubmissionPayloads<
   }
 
   return payloads;
-}
-
-export const BINDING_PLATFORM_OPTIONS = [
-  { value: '本来人力' as const, label: '本来人力', title: '指定为本来人力平台' },
-  { value: '商翼' as const, label: '天津商翼', title: '指定为天津商翼（商翼）' },
-] as const;
-
-export interface BindingPlatformPartition<T extends { name: string }> {
-  benlai: T[];
-  shangyi: T[];
-}
-
-/**
- * 二分归类城市绑定平台：左侧为「本来人力」，未在左侧展示的城市全部归入右侧「天津商翼」。
- */
-export function partitionCitiesByBindingPlatform<T extends { name: string }>(
-  cities: T[],
-  bindingPlatforms?: Record<string, string>,
-): BindingPlatformPartition<T> {
-  const map = bindingPlatforms || {};
-  const benlai: T[] = [];
-  const shangyi: T[] = [];
-
-  for (const city of cities) {
-    if (map[city.name] === '本来人力') {
-      benlai.push(city);
-    } else {
-      shangyi.push(city);
-    }
-  }
-
-  return { benlai, shangyi };
-}
-
-export interface BindingPlatformGroups<T extends { name: string }> {
-  benlai: T[];
-  shangyi: T[];
-  auto: T[];
-}
-
-export function groupCitiesByBindingPlatform<T extends { name: string }>(
-  cities: T[],
-  bindingPlatforms?: Record<string, string>,
-): BindingPlatformGroups<T> {
-  const map = bindingPlatforms || {};
-  const benlai: T[] = [];
-  const shangyi: T[] = [];
-  const auto: T[] = [];
-
-  for (const city of cities) {
-    const val = map[city.name];
-    if (val === '本来人力') {
-      benlai.push(city);
-    } else if (val === '商翼') {
-      shangyi.push(city);
-    } else {
-      auto.push(city);
-    }
-  }
-
-  return { benlai, shangyi, auto };
-}
-
-export function applyCityBindingPlatform(
-  current: Record<string, string> | undefined,
-  cityName: string,
-  platform: string,
-): Record<string, string> {
-  const next = { ...(current || {}) };
-  if (platform === '本来人力' || platform === '商翼') {
-    next[cityName] = platform;
-  } else {
-    delete next[cityName];
-  }
-  return next;
-}
-
-export function applyBatchBindingPlatform(
-  current: Record<string, string> | undefined,
-  cityNames: string[],
-  platform: string,
-): Record<string, string> {
-  const next = { ...(current || {}) };
-  for (const cityName of cityNames) {
-    if (platform === '本来人力' || platform === '商翼') {
-      next[cityName] = platform;
-    } else {
-      delete next[cityName];
-    }
-  }
-  return next;
-}
-
-export function summarizeBindingPlatforms(
-  current: Record<string, string> | undefined,
-  orderedCityNames: string[],
-): {
-  configuredCount: number;
-  entries: Array<{ city: string; platform: string }>;
-  previewText: string;
-} {
-  const map = current || {};
-  const known = new Set(orderedCityNames);
-  const entries: Array<{ city: string; platform: string }> = [];
-
-  for (const city of orderedCityNames) {
-    const value = map[city];
-    if (value === '本来人力' || value === '商翼') {
-      entries.push({ city, platform: value });
-    }
-  }
-  for (const [city, value] of Object.entries(map)) {
-    if (!known.has(city) && (value === '本来人力' || value === '商翼')) {
-      entries.push({ city, platform: value });
-    }
-  }
-
-  const head = entries.slice(0, 3).map(e => `${e.city}→${e.platform}`);
-  const previewText =
-    entries.length === 0
-      ? ''
-      : entries.length > 3
-        ? `${head.join('、')} 等 ${entries.length} 城`
-        : head.join('、');
-
-  return {
-    configuredCount: entries.length,
-    entries,
-    previewText,
-  };
 }

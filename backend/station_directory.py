@@ -124,12 +124,7 @@ def _publish(platform, version, change):
 def _scan(platform, version):
     from deduction_stations import catalog
     try:
-        if platform == 'lanorange':
-            from station_city_resolution import read_directory
-            directory = read_directory(expected_version=version)
-            cities = directory['city_entries']
-            stations = [{**s, 'platform': platform} for s in directory['stations']]
-        elif platform == 'lanorange_mdr':
+        if platform == 'lanorange_mdr':
             import lanorange_mdr_directory as mdr_dir
             directory = mdr_dir.load(expected_version=version)
             cities = [dict(c) for c in directory.get('cities', [])]
@@ -139,7 +134,7 @@ def _scan(platform, version):
             first = catalog(platform)
             cities, stations = first['cities'], first['stations']
         def initial(state):
-            if platform not in ('lanorange', 'lanorange_mdr') and first.get('account_scope'): state['account_scope'] = first['account_scope']
+            if platform != 'lanorange_mdr' and first.get('account_scope'): state['account_scope'] = first['account_scope']
             if platform == 'lanorange_mdr': state['projects'] = mdr_projects
             existing = {c['id']: c for c in state['cities']}
             state.update(cities=[{**c, 'station_count': existing.get(c['id'], {}).get('station_count'), 'status': existing.get(c['id'], {}).get('status', 'pending')} for c in cities],
@@ -199,7 +194,7 @@ def _scan(platform, version):
 
 
 def snapshot(platform, refresh=False):
-    if platform not in ('fengshen', 'xiaoxiang', 'lanorange', 'lanorange_mdr'):
+    if platform not in ('fengshen', 'xiaoxiang', 'lanorange_mdr'):
         from fastapi import HTTPException
         raise HTTPException(400, '平台无效')
     version = _version(platform)

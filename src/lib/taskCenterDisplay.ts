@@ -35,15 +35,10 @@ const KNOWN_PREFIXES = [
   '风神',
   '灯塔',
   '小象灯塔',
-  '蓝橙',
-  '蓝橙价格审批',
-  '待审每日价格导出',
+  '新蓝橙',
   '商翼',
-  '本来人力',
   '业务报表',
   '资料下载',
-  '价格审批',
-  '每日价格',
 ];
 
 /**
@@ -67,7 +62,7 @@ export function cleanTaskTitle(rawTitle: string, platformName?: string, kindLabe
   return trimmed;
 }
 
-const INTERNAL_TASK_PREFIX = /^(?:approval|price-export|payroll_source|payroll|generate|download)[:_]/;
+const INTERNAL_TASK_PREFIX = /^(?:payroll_source|payroll|generate|download)[:_]/;
 
 /**
  * 内部任务 ID 带类型前缀与长哈希；界面只显示与交付目录一致的 6 位短编号，完整值放悬停提示。
@@ -81,21 +76,20 @@ export function platformTone(platformName: string): TaskPlatformTone {
   if (/风神/.test(platformName)) return 'fengshen';
   if (/灯塔|小象/.test(platformName)) return 'xiaoxiang';
   if (/蓝橙/.test(platformName)) return 'lanorange';
-  if (/商翼|本来/.test(platformName)) return 'payout';
+  if (/商翼/.test(platformName)) return 'payout';
   return 'neutral';
 }
 
 function cleanDatasetDisplayLabel(rawLabel: string, platformName?: string): string {
   let label = rawLabel
-    .replace(/[（(](?:生成表|灯塔|小象灯塔|全量|风神|蓝橙|商翼|本来人力)[）)]/g, '')
+    .replace(/[（(](?:生成表|灯塔|小象灯塔|全量|风神|新蓝橙|商翼)[）)]/g, '')
     .trim();
   const redundantHeads = [
     ...(platformName ? [platformName.trim()] : []),
-    '本来人力',
     '小象灯塔',
+    '新蓝橙',
     '风神',
     '灯塔',
-    '蓝橙',
     '商翼',
   ].filter(Boolean);
   for (const head of redundantHeads) {
@@ -140,8 +134,6 @@ export function formatTaskContentDisplay(
 
   let normalized = cleanTaskTitle(rawTitle, options.platformName, options.kindLabel);
   if (normalized === '未命名任务') {
-    if (task.kind === 'approval') return { short: '价格批量审批', full: '价格批量审批' };
-    if (task.kind === 'price-export') return { short: '待审每日价格导出', full: '待审每日价格导出' };
     return { short: normalized, full: normalized };
   }
 
@@ -196,8 +188,6 @@ export function formatPeriodCompact(
   kind?: string,
 ): { short: string; full: string } {
   if (!datasets.length) {
-    if (kind === 'approval') return { short: '单次审批', full: '价格批量审批批次' };
-    if (kind === 'price-export') return { short: '按筛选范围', full: '按业务筛选范围导出' };
     return { short: '—', full: '详见业务记录' };
   }
   if (datasets.every(isGlobalDataset)) return { short: '全量数据', full: '全量数据' };
@@ -291,9 +281,6 @@ export function resolveTaskPrimaryAction(
     return { type: 'attention', label: '处理异常', tone: 'warn' };
   }
   if (task.status === 'success') {
-    if (task.price_id && task.kind === 'approval') {
-      return { type: 'price', label: '看回执', tone: 'primary' };
-    }
     if (task.available_files > 0) {
       return { type: 'download', label: '下载', tone: 'primary' };
     }
@@ -321,8 +308,6 @@ export function canOpenTaskResultDirectory(
   if (archived) return false;
   if (task.available_files > 0) return true;
   if (ACTIVE_DIR_BLOCKED_STATUSES.has(task.status)) return false;
-  if (task.kind === 'approval' && task.status === 'success') return true;
-  if (task.kind === 'price-export') return task.available_files > 0;
   if (task.status === 'empty') return false;
   return ['success', 'partial', 'error', 'failed', 'interrupted', 'cancelled', 'stopped'].includes(task.status);
 }
@@ -443,7 +428,7 @@ export function buildTaskTimelineSteps(task: TaskDisplayRecord, platformName: st
   return steps;
 }
 
-export type TaskAuthSystem = 'fengshen' | 'baize' | 'benlai' | 'xiaoxiang' | 'lanorange' | 'lanorange_mdr';
+export type TaskAuthSystem = 'fengshen' | 'baize' | 'xiaoxiang' | 'lanorange_mdr';
 
 const XIAOXIANG_DATASETS = new Set([
   'rider_daily',
@@ -463,14 +448,9 @@ const XIAOXIANG_DATASETS = new Set([
 export function resolveTaskAuthSystem(
   task: Pick<TaskDisplayRecord, 'kind' | 'price_id' | 'datasets'>,
 ): TaskAuthSystem {
-  if (task.price_id || task.kind === 'approval' || task.kind === 'price-export') {
-    return 'lanorange';
-  }
   const sets = task.datasets || [];
   if (sets.some(id => id === 'baize_employees')) return 'baize';
-  if (sets.some(id => id === 'benlai_employees')) return 'benlai';
-  if (sets.some(id => id.startsWith('lcmdr_'))) return 'lanorange_mdr';
-  if (sets.some(id => id === 'lanorange_summary')) return 'lanorange';
+  if (sets.some(id => id.startsWith('lcmdr_') || id === 'abnormal_riders')) return 'lanorange_mdr';
   if (sets.some(id => XIAOXIANG_DATASETS.has(id))) return 'xiaoxiang';
   return 'fengshen';
 }

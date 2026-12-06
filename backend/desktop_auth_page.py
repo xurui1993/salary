@@ -8,11 +8,10 @@ from urllib.parse import urlparse
 
 _log = logging.getLogger(__name__)
 
-ROOTS = {'lanorange': ('madouren.cdevelopment.cn', 'login.dingtalk.com', 'dingtalk.com'),
-         'lanorange_mdr': ('mdr.lanchengsz.cn', 'login.dingtalk.com', 'dingtalk.com'),
+ROOTS = {'lanorange_mdr': ('mdr.lanchengsz.cn', 'login.dingtalk.com', 'dingtalk.com'),
          'baize': ('merchant.shangyiworker.com',),
-         'xiaoxiang': ('meituan.com', 'sankuai.com'), 'benlai': ('b.icp88.com',)}
-QR_SOURCES = {'lanorange', 'lanorange_mdr'}
+         'xiaoxiang': ('meituan.com', 'sankuai.com')}
+QR_SOURCES = {'lanorange_mdr'}
 MODES = {'账号登录','扫码登录','短信登录','密码登录','二维码登录','验证码登录','手机验证码登录','手机号登录','短信验证码登录','手机动态码登录','动态码登录','账号密码登录','通过手机号登录','通过邮箱登录','钉钉登录','钉钉扫码登录','钉钉扫码','Scan QR code','QR Code'}
 SUBMITS = {'登录', '登 录', '立即登录', '确认登录', '验证并登录','下一步','验证'}
 OTHER = {'获取验证码','发送验证码','获取短信验证码','发送短信验证码','获取动态码','发送动态码','获取手机动态码','发送手机动态码','刷新二维码','刷新','点击刷新'}
@@ -93,8 +92,6 @@ def field_role(source,kind,hint):
     if kind=='checkbox':return 'consent'
     if re.search(r'语音.{0,8}验证码|语音码|固定码',hint):return 'voice_code'
     if re.search(r'captcha|验证码|校验码|动态码|\bcode\b',hint,re.I):return 'math' if source=='baize' else 'sms_code'
-    # 本来人力的第一栏是商户号或手机号，可能同时带“手机”字样，不能按纯手机号处理。
-    if source=='benlai' and re.search(r'商户号|商户|账号|账户',hint):return 'username'
     if re.search(r'phone|mobile|tel|手机',hint,re.I):return 'phone'
     return 'username'
 
@@ -129,7 +126,7 @@ def inspect_login_page(source, page, previous=None):
         # Do not walk unrelated decorative spans on each poll; exact
         # named controls below still include span-based buttons and mode tabs.
         candidates=frame.locator(selector).all()[:160]
-        if source not in ('baize', 'benlai') or not fields:
+        if source != 'baize' or not fields:
             candidates+=frame.get_by_text(named).all()[:40]
         for index, element in enumerate(candidates):
             if time.perf_counter()>deadline:break

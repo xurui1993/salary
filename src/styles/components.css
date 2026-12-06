@@ -1351,9 +1351,10 @@
   color: var(--wbx-primary);
 }
 
-.wbx-plat-row__icon.is-lanorange {
-  background: var(--wbx-warn-soft);
-  color: var(--wbx-warn);
+.wbx-plat-row__icon.is-lanorange,
+.wbx-plat-row__icon.is-lanorange_mdr {
+  background: var(--wbx-plat-lanorange-soft);
+  color: var(--wbx-plat-lanorange);
 }
 
 .wbx-plat-row__icon.is-baize {
@@ -2137,11 +2138,108 @@
   border-color: var(--wbx-primary-border);
 }
 
+.wbx-task-alert__btn:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.wbx-task-alert__title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wbx-task-alert__phone {
+  flex-shrink: 0;
+  font-family: var(--wbx-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--wbx-text-muted);
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--wbx-surface-muted);
+  border: 1px solid var(--wbx-border);
+}
+
+.wbx-task-alert__inline-auth {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 4px;
+}
+
+.wbx-task-alert__code-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.wbx-task-alert__code-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--wbx-border-strong);
+  background: var(--wbx-surface-subtle);
+  color: var(--wbx-text);
+  font-family: var(--wbx-font-mono);
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+}
+
+.wbx-task-alert__code-input::placeholder {
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--wbx-text-subtle);
+}
+
+.wbx-task-alert__code-input:focus {
+  border-color: var(--wbx-primary);
+  background: var(--wbx-surface);
+  box-shadow: 0 0 0 2.5px var(--wbx-primary-soft);
+}
+
+.wbx-task-alert__code-input:disabled {
+  opacity: 0.6;
+}
+
+.wbx-task-alert__btn.is-submit {
+  height: 32px;
+  padding: 0 11px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.wbx-task-alert__feedback {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.wbx-task-alert__feedback.is-error {
+  color: var(--wbx-danger);
+}
+
+.wbx-task-alert__feedback.is-info {
+  color: var(--wbx-primary);
+}
+
+.wbx-task-alert__actions.is-inline-footer {
+  justify-content: space-between;
+  margin-top: 0;
+}
+
 @media (max-width: 1120px) {
   .wbx-plat-btn__label,
   .wbx-header-log-label,
-  .wbx-header-taskcenter-label,
-  .wbx-approval-bell-btn__label {
+  .wbx-header-taskcenter-label {
     display: none;
   }
   .wbx-header-tool-btn {
@@ -2174,262 +2272,6 @@
     right: 12px;
     width: auto;
   }
-}
-
-/* 顶栏蓝橙批量审批待办通知（HeaderApprovalNotifier） */
-.wbx-approval-bell-btn.has-pending {
-  border-color: var(--wbx-warn-border);
-  background: var(--wbx-warn-soft);
-  color: var(--wbx-warn);
-}
-
-.wbx-approval-bell-btn.has-pending:hover {
-  border-color: var(--wbx-warn-border);
-  background: var(--wbx-warn-soft);
-  color: var(--wbx-warn);
-}
-
-.wbx-approval-bell-btn.has-pending .wbx-header-tool-icon {
-  color: var(--wbx-warn);
-}
-
-.wbx-approval-bell-btn.has-pending.is-viewing {
-  border-color: var(--wbx-border);
-  background: var(--wbx-surface-subtle);
-  color: var(--wbx-text-secondary);
-}
-
-.wbx-approval-bell-btn.has-pending.is-viewing:hover {
-  border-color: var(--wbx-primary-border);
-  background: var(--wbx-surface);
-  color: var(--wbx-text);
-}
-
-.wbx-approval-bell-btn.has-pending.is-viewing .wbx-header-tool-icon {
-  color: var(--wbx-text-secondary);
-}
-
-.wbx-approval-bell-btn__icon-wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.wbx-approval-bell-btn__ping {
-  position: absolute;
-  top: -2px;
-  right: -3px;
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--wbx-danger);
-  box-shadow: 0 0 0 2px #ffffff;
-}
-
-.wbx-approval-bell-btn__count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 5px;
-  background: var(--wbx-surface-muted);
-  color: var(--wbx-text-muted);
-  font-family: var(--wbx-font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-}
-
-.wbx-approval-bell-btn__count.is-pending {
-  background: var(--wbx-warn);
-  color: #ffffff;
-  font-weight: 700;
-}
-
-.wbx-approval-bell-btn.is-viewing .wbx-approval-bell-btn__count.is-pending {
-  background: rgba(24, 25, 28, 0.08);
-  color: var(--wbx-text-secondary);
-  font-weight: 600;
-}
-
-.wbx-approval-popover {
-  width: min(412px, 92vw);
-  padding: 14px 16px 12px;
-}
-
-.wbx-approval-popover__badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 19px;
-  padding: 0 7px;
-  border-radius: 6px;
-  background: var(--wbx-surface-muted);
-  color: var(--wbx-text-secondary);
-  font-family: var(--wbx-font-mono);
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.wbx-approval-popover__badge.is-pending {
-  background: var(--wbx-warn-soft);
-  color: var(--wbx-warn);
-  border: 1px solid var(--wbx-warn-border);
-}
-
-.wbx-approval-popover__body {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-height: 360px;
-  overflow-y: auto;
-}
-
-.wbx-approval-popover__empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 20px 16px;
-  border-radius: 10px;
-  border: 1px dashed var(--wbx-border);
-  background: var(--wbx-surface-subtle);
-  text-align: center;
-  margin-top: 6px;
-}
-
-.wbx-approval-popover__empty-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 9px;
-  background: var(--wbx-primary-soft);
-  border: 1px solid var(--wbx-primary-border);
-  color: var(--wbx-primary);
-  margin-bottom: 2px;
-}
-
-.wbx-approval-popover__empty-icon.is-clear {
-  background: var(--wbx-success-soft);
-  border-color: var(--wbx-success-border);
-  color: var(--wbx-success);
-}
-
-.wbx-approval-popover__empty-title {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--wbx-text);
-}
-
-.wbx-approval-popover__empty-desc {
-  margin: 0;
-  font-size: 12px;
-  color: var(--wbx-text-muted);
-  line-height: 1.5;
-  max-width: 340px;
-}
-
-.wbx-approval-popover__list {
-  list-style: none;
-  margin: 0;
-  padding: 2px 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.wbx-approval-popover__item {
-  margin: 0;
-  border-bottom: 1px solid var(--wbx-border);
-}
-
-.wbx-approval-popover__item:last-child {
-  border-bottom: 0;
-}
-
-.wbx-approval-popover__item-btn {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  width: 100%;
-  padding: 9px 6px;
-  border-radius: 7px;
-  border: 0;
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 140ms ease;
-}
-
-.wbx-approval-popover__item-btn:hover {
-  background: var(--wbx-surface-subtle);
-}
-
-.wbx-approval-popover__item-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.wbx-approval-popover__city {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--wbx-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.wbx-approval-popover__tag {
-  display: inline-flex;
-  align-items: center;
-  height: 18px;
-  padding: 0 6px;
-  border-radius: 5px;
-  font-size: 10.5px;
-  font-weight: 600;
-  flex-shrink: 0;
-}
-
-.wbx-approval-popover__tag.is-ready {
-  background: var(--wbx-success-soft);
-  color: var(--wbx-success);
-}
-
-.wbx-approval-popover__tag.is-blocked {
-  background: var(--wbx-warn-soft);
-  color: var(--wbx-warn);
-}
-
-.wbx-approval-popover__item-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  color: var(--wbx-text-muted);
-}
-
-.wbx-approval-popover__more {
-  margin: 2px 0 0;
-  padding: 6px 6px 2px;
-  border-top: 1px dashed var(--wbx-border);
-  font-size: 11px;
-  color: var(--wbx-text-subtle);
-  text-align: center;
-}
-
-.wbx-approval-popover__foot {
-  margin-top: 8px;
-  padding-top: 10px;
-  border-top: 1px solid var(--wbx-border);
 }
 
 /* 11. 侧栏底部迷你本机引擎状态胶囊（严格跟随侧栏令牌，兼容墨玉深侧栏与浅色暖石侧栏） */
@@ -3724,6 +3566,8 @@
 
 .wbx-tpl-region-select {
   appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
   height: 31px;
   min-width: 110px;
   padding: 0 26px 0 10px;

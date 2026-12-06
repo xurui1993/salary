@@ -75,7 +75,7 @@ def exported_value(value, column):
     raise ValueError('Unsupported exported value type')
 
 
-def capture_binding_tables(file, sheets, layout, max_bytes=64 * 1024 * 1024):
+def capture_binding_tables(file, sheets, layout, max_bytes=128 * 1024 * 1024):
     selected = [(index, name, frame) for index, (name, frame, _) in enumerate(sheets, 1)
                 if name.endswith(REQUIRED)]
     estimated = sum(int(frame.memory_usage(index=True, deep=True).sum()) + len(frame) * (64 + len(frame.columns) * 8)

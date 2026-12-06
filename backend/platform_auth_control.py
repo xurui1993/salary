@@ -22,7 +22,7 @@ from global_workbench_config import config_version, is_shared_source, platform_l
 import binding_source_auth as sources
 import platform_account_pool as pool
 
-KEYS = ('fengshen', 'lanorange', 'lanorange_mdr', 'baize', 'xiaoxiang', 'benlai')
+KEYS = ('fengshen', 'lanorange_mdr', 'baize', 'xiaoxiang')
 _LOCKS_GUARD = threading.Lock()
 LOCKS = {}
 OP_LOCKS = {}
@@ -443,7 +443,7 @@ def check(source, force=False, deep=False):
                                else '官方已确认需要重新认证，原会话保留，请点击登录')
                     result.update(state='login_required', error_code='AUTH_REQUIRED', message=message)
                 else:
-                    message = '蓝橙会话已失效，请重新扫码；原会话保留' if source=='lanorange' else '官方已确认需要重新认证，原会话保留，请点击登录'
+                    message = '官方已确认需要重新认证，原会话保留，请点击登录'
                     result.update(state='login_required', error_code='AUTH_REQUIRED', message=message)
             except Exception as exc:
                 import requests
@@ -494,11 +494,6 @@ def idle_guard(source: str | None = None):
     scoped_personal = bool(source and not is_shared_source(source) and is_isolated_workspace(wid))
     if not COLLECTION_LOCK.acquire(blocking=False): raise HTTPException(409, '资料采集正在进行，请任务结束后再切换账号')
     try:
-        from lanorange_approvals import has_active
-        from lanorange_price_export import has_active as prices_active
-        scope_arg = wid if scoped_personal else None
-        if has_active(scope_arg) or prices_active(scope_arg):
-            raise HTTPException(409, '蓝橙价格审批或导出正在执行，请结束任务后再退出或切换平台账号')
         manager = get_manager()
         with manager._lock:
             with manager._connection() as db:
@@ -549,7 +544,7 @@ def disconnect(source, expected, *, guarded=False):
                 BROKER.saved_digest = None
                 BROKER.update('signed_out', '已退出本系统内的风神连接')
             else:
-                if source in ('baize', 'benlai'):
+                if source == 'baize':
                     sources.clear_credentials(source)
                 controller.epochs[source] = controller.epochs.get(source, 0) + 1
                 controller.states[source] = {'state': 'signed_out', 'message': (

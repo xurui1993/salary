@@ -44,9 +44,7 @@ export const HeaderBreadcrumb = React.memo(function HeaderBreadcrumb({
   const activePlatform: DownloadPlatform | undefined =
     activeSibling?.action.type === 'platform'
       ? (activeSibling.action.platform as DownloadPlatform)
-      : model.groupId === 'approval'
-        ? 'lanorange'
-        : undefined;
+      : undefined;
   const activeChannel =
     activePlatform && activePlatform !== 'payout' && platformStatuses
       ? getPlatformChannelStatus(activePlatform, platformStatuses)

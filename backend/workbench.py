@@ -91,28 +91,6 @@ def deduction_snapshot(state, root=None):
             'captured_at': datetime.now().isoformat()}
 
 
-@router.get('/binding-platforms')
-async def get_binding_platforms(request: Request):
-    from download_accounts import require_account
-    from binding_platforms import load
-    require_account(request)
-    return {'platforms': load()}
-
-
-@router.put('/binding-platforms')
-async def put_binding_platforms(request: Request):
-    from download_accounts import require_permission
-    from binding_platforms import save
-    require_permission(request, 'reports', 'collection', any_of=True)
-    payload = await request.json()
-    if not isinstance(payload, dict) or set(payload) != {'platforms'}:
-        raise HTTPException(400, '绑定平台配置格式无效')
-    try:
-        return {'platforms': save(payload['platforms'])}
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from None
-
-
 def _display_presets_path(ws_root) -> Path:
     return Path(ws_root) / 'data' / 'display_presets.json'
 
@@ -550,6 +528,7 @@ def task_records(request: Request):
     known_jobs, known_batches = set(), set()
     # Payroll batches stay in the payroll queue. Their manifests are only read
     # to hide the source downloads that belong to them from the task center.
+    active_payroll_statuses = {'queued', 'preparing', 'calculating', 'stopping'}
     for path in root.glob('*/payroll_*/manifest.json'):
         if not path.resolve().is_relative_to(root):
             continue
@@ -559,6 +538,9 @@ def task_records(request: Request):
             known_batches.add((owner, state['id']))
             known_jobs.update(state.get('jobs', []))
             if owner != wid:
+                continue
+            # 仅对仍在运行中的兼职核算批次加锁对账，避免已完成历史批次阻塞任务中心实时刷新
+            if state.get('status') not in active_payroll_statuses:
                 continue
             from payroll_control import reconcile
             from payroll_inputs import batch_lock

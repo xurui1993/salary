@@ -20,10 +20,10 @@ from workbook_policy import compression
 from fengshen_bill import BillCollectionError, column_width, display_width
 
 COLUMNS = (
-    '项目', '城市', '站点', '骑手ID', '姓名', '身份证号', '合作类型', '当前生效兼职价格',
-    '合作日期', '推荐人身份证号', '三方公司/推荐人', '招聘来源', '状态', '是否寒暑假工',
+    '项目', '城市', '站点', '骑手ID', '姓名', '身份证号', '骑手类型', '兼职价格',
+    '入职日期', '推荐人身份证号', '三方公司', '招聘来源', '在职状态', '是否寒暑假工',
 )
-PROJECTS = ('U+B', '饿了么', '淘鲜达')
+PROJECTS = ('淘闪专送', '淘闪城代', '淘闪高校', '小象超市', '京速达', '淘宝闪购', '闪购城代', '闪购高校')
 
 CENTER = Alignment(horizontal='center', vertical='center')
 DATA_FONT = Font(name='微软雅黑', size=10)
@@ -72,7 +72,7 @@ def _positions(header):
             positions[text] = index
     missing = [name for name in COLUMNS if name not in positions]
     if missing:
-        raise BillCollectionError('蓝橙骑手档案缺少字段：' + '、'.join(missing))
+        raise BillCollectionError('新蓝橙骑手档案缺少字段：' + '、'.join(missing))
     return [positions[name] for name in COLUMNS]
 
 

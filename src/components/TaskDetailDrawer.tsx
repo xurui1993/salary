@@ -250,16 +250,6 @@ export function TaskDetailDrawer({
                 <span>{task.status === 'partial' ? '重试失败项' : '重新发起'}</span>
               </button>
             )}
-            {task.price_id && onOpenPrice && (
-              <button
-                type="button"
-                className="wbx-btn wbx-btn--sm"
-                onClick={() => onOpenPrice(task)}
-              >
-                <ExternalLink size={13} aria-hidden="true" />
-                <span>查看{task.kind === 'approval' ? '审批' : '价格'}记录</span>
-              </button>
-            )}
             {!archived && isActive && (
               <button
                 type="button"

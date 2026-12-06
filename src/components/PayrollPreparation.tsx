@@ -106,7 +106,7 @@ export const PayrollPreparation = React.memo(function PayrollPreparation({value,
     <div className="flex items-center justify-between flex-wrap gap-2">
       <div>
         <h3 className="font-medium text-[var(--wbx-text)]">资料准备 · {{pending_download: '待准备', preparing: '准备中', waiting_materials: '等待处理', ready: '已就绪', calculating: '核算中', calculated: '已核算'}[value.status] || value.status}</h3>
-        <p className="text-xs text-[var(--wbx-text-muted)]">{value.mode === 'xiaoxiang' ? '美团灯塔 · 自动获取本批次资料' : `淘宝闪购 · 月账单 ${value.plan.month} 整月（风神 + 蓝橙联动）`}</p>
+        <p className="text-xs text-[var(--wbx-text-muted)]">{value.mode === 'xiaoxiang' ? '美团灯塔 · 自动获取本批次资料' : `淘宝闪购 · 月账单 ${value.plan.month} 整月（风神 + 新蓝橙联动）`}</p>
       </div>
 
       {/* 快捷搜素与状态筛选栏 */}
@@ -191,7 +191,7 @@ export const PayrollPreparation = React.memo(function PayrollPreparation({value,
         ) : (
           filteredItems.map(([kind, item]) => {
             const sysTag = inferDatasetSystemTag(kind, value.mode);
-            const sysKey = sysTag === '蓝橙' ? 'lanorange' : sysTag === '灯塔' ? 'dengta' : 'fengshen';
+            const sysKey = sysTag === '新蓝橙' ? 'lanorange' : sysTag === '灯塔' ? 'dengta' : 'fengshen';
             const isRequired = kind === 'delivery_fee';
             const statusClass = item.status === 'ready' ? 'is-ready' : item.status === 'failed' ? 'is-failed' : item.status === 'omitted' ? 'is-omitted' : 'is-pending';
             const statusLabel = { pending: '待下载', failed: '需要处理', ready: '已就绪', omitted: '未提供' }[item.status] || item.status;

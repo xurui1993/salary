@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  filterApprovalTasks,
   filterPayrollQueueAdvanced,
   filterPayrollQueueTasks,
   filterTaskCenterRecords,
@@ -74,20 +73,4 @@ test('task center status tabs are mutually exclusive and sum to all', () => {
   assert.deepEqual(filterTaskCenterRecords(records, { status: 'stopped' }).items.map(r => r.id), ['r4']);
   assert.deepEqual(filterTaskCenterRecords(records, { system: 'xiaoxiang' }).items.map(r => r.id), ['r2']);
   assert.deepEqual(filterTaskCenterRecords(records, { q: '订单' }).items.map(r => r.id), ['r2']);
-});
-
-test('approval filters separate eligible and blocked rows', () => {
-  const rows = [
-    { id: 'a1', cityName: '上海', settle_month: '2026-11', reason: '' },
-    { id: 'a2', cityName: '广州', settle_month: '2026-11', reason: '缺单价' },
-  ];
-  assert.deepEqual(
-    filterApprovalTasks(rows, { scopeCities: [], scopeMonths: [], scopeSite: '', eligibility: 'eligible' }).map(r => r.id),
-    ['a1'],
-  );
-  assert.deepEqual(
-    filterApprovalTasks(rows, { scopeCities: [], scopeMonths: [], scopeSite: '', eligibility: 'blocked' }).map(r => r.id),
-    ['a2'],
-  );
-  assert.equal(filterApprovalTasks(rows, { scopeCities: ['上海'], scopeMonths: [], scopeSite: '' }).length, 1);
 });

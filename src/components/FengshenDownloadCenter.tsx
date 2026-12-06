@@ -1,13 +1,13 @@
-import {useStationDirectory} from '../lib/useStationDirectory';
+import {getCityStations, useStationDirectory} from '../lib/useStationDirectory';
 import {CityStationCount} from './CityStationCount';
 import { recoverySummary } from '../lib/downloadCenterLogic';
 import { readDownloadResponse, saveDownloadBlob, downloadOutput, downloadErrorMessage } from '../lib/outputDownload';
-import { isBaize, isBenlai, isPayoutPlatform, isXiaoxiang, isRiderArchive, isGlobalDataset, datasetGroup,isMerchant,isMerchantSnapshot,toggleDownloadDataset,isMdr } from '../lib/downloadCenterLogic';
+import { isBaize, isPayoutPlatform, isXiaoxiang, isRiderArchive, isGlobalDataset, datasetGroup,isMerchant,isMerchantSnapshot,toggleDownloadDataset,isMdr } from '../lib/downloadCenterLogic';
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AlertCircle, Calendar, CheckCircle2, CloudDownload, Download, FileSpreadsheet, KeyRound, Loader2, Plus, RefreshCw, Square, X, XCircle, Pencil, Trash2, AlertTriangle, UsersRound, Building2, History, ArrowUpRight, Compass, Layers, Radar } from 'lucide-react';
 import { DownloadAccountPanel } from './DownloadAccountPanel';
 import type { FengshenAuthStatus } from './FengshenLoginModal';
-import { itemKey, newRequestId, phaseLabel, recoverable, retainAttempt, selectionKey, isLanorange } from '../lib/downloadCenterLogic';
+import { itemKey, newRequestId, phaseLabel, recoverable, retainAttempt, selectionKey, isAbnormalRiders } from '../lib/downloadCenterLogic';
 import type { CreateSelection, DownloadUser, ItemSelection, Recovery, RequestAttempt } from '../lib/downloadCenterLogic';
 import { WorkbenchDrawer } from './WorkbenchDrawer';
 import { DownloadRecords } from './DownloadRecords';
@@ -22,7 +22,6 @@ import {
   isWithinOrderWindow,
   mergeAvailableReports,
   type ReportDefinition,
-  type BindingPlatform,
 } from '../lib/reportBuilder';
 import { isGenerator, inferTaskKind, registerGeneratorIds } from '../lib/taskCatalog';
 import { systemShortLabel } from '../lib/platformCatalog';
@@ -37,8 +36,8 @@ import {
   type RecordModule,
 } from '../lib/downloadModules';
 import { WorkbenchDatePicker } from './WorkbenchDatePicker';
+import { HoverDetailCard } from './HoverDetailCard';
 import {
-  BUILTIN_DOWNLOAD_SCENARIOS,
   buildExecutionRailSummary,
   buildMultiMonthRunRanges,
   buildRecentMonths,
@@ -46,9 +45,6 @@ import {
   computeDateRangeSpanDays,
   computeLighthousePeriodRange,
   computeMonthSelectionRange,
-  countFengshenDatasetsByCategory,
-  FENGSHEN_DATASET_CATEGORIES,
-  filterFengshenDatasetsByCategory,
   getDatasetCardMeta,
   getPlatformCardBadge,
   getStageHeaderMeta,
@@ -58,8 +54,6 @@ import {
   sortCitiesWithLanorangeFirst,
   SYSTEM_META,
   type BillingPeriodPreset,
-  type BuiltinScenarioPreset,
-  type FengshenDatasetCategoryId,
 } from '../lib/workbench';
 import { usePlatformAuthSnapshot } from '../lib/demoMode';
 import {
@@ -121,8 +115,6 @@ interface PerformanceReport {
 }
 interface DownloadRun {
   performance?: PerformanceReport;
-  lanorange_by_city?: boolean;
-  lanorange_full_delivery?: boolean;
   lanorange_months?: string[];
   refresh_history?: boolean;
   waybill_all_city_send?: boolean;
@@ -169,7 +161,6 @@ interface Props {
   onViewChange?: (view: 'create' | 'history') => void;
   onFormLock?: (locked: boolean) => void;
   onNavigateGenerate?: (cities: string[], start: string, end: string) => void;
-  onOpenPrice?: (view: 'approval' | 'price-export', id?: string) => void;
   prefill?: {
     cities?: string[];
     start?: string;
@@ -201,27 +192,16 @@ interface Props {
 
 const API_ROOT = '/api/fengshen-downloads';
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
-const LANORANGE_CITIES = ['保定','北京','潮州','大连','东莞','广州','惠州','宁波','泉州','三亚','汕头','上海','韶关','深圳','台州','天津'];
 const MDR_ALLOWED_PROJECTS = ['淘宝闪购', '闪购城代', '小象超市', '闪购高校'] as const;
-
-function cleanBindingPlatforms(value: unknown): Record<string, BindingPlatform> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-  const result: Record<string, BindingPlatform> = {};
-  for (const [city, platform] of Object.entries(value)) {
-    if (platform === '本来人力' || platform === '商翼') result[city] = platform;
-  }
-  return result;
-}
 
 // 预设配置现已全面切换为用户自定义，支持增删改与持久化存储
 
 const DATASET_LABELS: Record<string, string> = {
-  invitation_records:'邀请记录（全量）',attendance_detail:'骑手出勤明细',baize_employees: '商翼员工资料（全量）', benlai_employees: '本来人力灵工资料（全量）', rider_daily: '日维度骑手分析（灯塔）', rider_archive: '骑手档案（灯塔）', detail_orders: '配送订单明细（灯塔）', detail_kesu: '配送客诉明细（灯塔）', detail_reviews: '配送评价明细（灯塔）', rider_order_detail: '骑手订单明细（灯塔）', xiaoxiang_attendance_detail: '骑手出勤明细合并（灯塔）', xiaoxiang_activity_site: '平台活动站维度（灯塔）', xiaoxiang_activity_person: '平台活动人维度（灯塔）', delivery_fee: '配送费', penalty: '违规扣款', rider_monthly: '风神骑手月度 UB 账单',
+  invitation_records:'邀请记录（全量）',attendance_detail:'骑手出勤明细',baize_employees: '天津商翼', rider_daily: '日维度骑手分析（灯塔）', rider_archive: '骑手档案（灯塔）', detail_orders: '配送订单明细（灯塔）', detail_kesu: '配送客诉明细（灯塔）', detail_reviews: '配送评价明细（灯塔）', rider_order_detail: '骑手订单明细（灯塔）', xiaoxiang_attendance_detail: '骑手出勤明细合并（灯塔）', xiaoxiang_activity_site: '平台活动站维度（灯塔）', xiaoxiang_activity_person: '平台活动人维度（灯塔）', delivery_fee: '配送费', penalty: '违规扣款', rider_monthly: '风神骑手月度 UB 账单',
   receive_account: '骑手风神绑定', rider_detail: '骑手数据明细', rider_info: '骑手信息导出', fraud: '欺诈单', problem: '问题单',
   payment_binding: '支付绑定（生成表）', goods_rent: '物资租用登记',
   abnormal_followup: '异常跟进（生成表）',
   abnormal_riders: '异常名单（生成表）',
-  lanorange_summary: '蓝橙资料汇总',
 };
 const MONTHLY_DATASETS = new Set(['rider_monthly', 'receive_account']);
 const SNAPSHOT_DATASETS = new Set(['rider_info', 'goods_rent']);
@@ -332,7 +312,7 @@ export function FengshenDownloadCenter(props: Props) {
   return <DownloadAccountPanel apiFetch={props.apiFetch} onAccountChange={props.onAccountChange}>{(user, authenticatedFetch) => <AuthorizedDownloadCenter key={user.id} {...props} apiFetch={authenticatedFetch} user={user} />}</DownloadAccountPanel>;
 }
 
-function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, onNavigatePayroll, onActiveCountChange, fengshenAuthStatus, user, embedded, navigation, taskKind = 'download', platform, recordModule, activeReportId, hideNavigation, onSelectPlatform, onSelectReport, onTaskKindChange, onViewChange, onFormLock, onNavigateGenerate, onOpenPrice, prefill, autoJumpTaskCenter = true, onAutoJumpTaskCenterChange, focusTaskId, onFocusTaskHandled, highlightTaskId, onHighlightHandled, returnTarget, onReturnSource, onTaskSubmitted, isVisible = true }: Props & { user: DownloadUser }) {
+function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, onNavigatePayroll, onActiveCountChange, fengshenAuthStatus, user, embedded, navigation, taskKind = 'download', platform, recordModule, activeReportId, hideNavigation, onSelectPlatform, onSelectReport, onTaskKindChange, onViewChange, onFormLock, onNavigateGenerate, prefill, autoJumpTaskCenter = true, onAutoJumpTaskCenterChange, focusTaskId, onFocusTaskHandled, highlightTaskId, onHighlightHandled, returnTarget, onReturnSource, onTaskSubmitted, isVisible = true }: Props & { user: DownloadUser }) {
   const apiRef = useRef(apiFetch);
   apiRef.current = apiFetch;
   const globalConfig = useGlobalWorkbenchConfig();
@@ -342,24 +322,13 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const [optionVersion, setOptionVersion] = useState(0);
   const [cities, setCities] = useState<string[]>([]);
   const [issueRulesOpen, setIssueRulesOpen] = useState(false);
-  const [bindingPlatforms, setBindingPlatforms] = useState<Record<string, BindingPlatform>>({});
-  const [bindingPlatformsBusy, setBindingPlatformsBusy] = useState(false);
   const authSnapshot = usePlatformAuthSnapshot();
-  const effectiveBindingPlatforms = bindingPlatforms;
   const [datasets, setDatasets] = useState<string[]>([]);
   const categorySelections = useRef<Record<string, string[]>>({
     download: [],
     payout: [],
     xiaoxiang: [],
   });
-  const [fengshenCategory, setFengshenCategory] = useState<FengshenDatasetCategoryId>('all');
-  /** 「只看已选」独立开关（P0-3）：与分类互不叠加语义，点击仅过滤已勾选资料；无已选资料时自动恢复全览。 */
-  const [onlySelectedShown, setOnlySelectedShown] = useState(false);
-  useEffect(() => {
-    if (datasets.length === 0 && onlySelectedShown) {
-      setOnlySelectedShown(false);
-    }
-  }, [datasets.length, onlySelectedShown]);
   const [payoutAuthStatuses, setPayoutAuthStatuses] = useState<Record<string, any>>({});
   const isGenerateMode = taskKind === 'generate';
   const availableReports = mergeAvailableReports(options?.generators || []).map(report => {
@@ -398,8 +367,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const [selectedMonths, setSelectedMonths] = useState<string[]>(() => [defaultMonthRange().month]);
   const [lanorangeMonths, setLanorangeMonths] = useState<string[]>(() => [defaultMonthRange().month]);
   const [xiaoxiangAllDates, setXiaoxiangAllDates] = useState(false);
-  const [blueCities, setBlueCities] = useState<string[]>([]);
-  const [mdrSelectedProjects, setMdrSelectedProjects] = useState<string[]>([...MDR_ALLOWED_PROJECTS]);
+  const [mdrSelectedProjects, setMdrSelectedProjects] = useState<string[]>([]);
   const [includeSeparation, setIncludeSeparation] = useState(false);
   const [excludeSeparation, setExcludeSeparation] = useState(true);
   const scopeSelections = useRef<Record<string, {cities:string[];start:string;end:string;selectedMonths:string[];includeSeparation:boolean;excludeSeparation:boolean;allDates:boolean}>>({});
@@ -475,30 +443,13 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     try { localStorage.setItem(regionStorageKey, JSON.stringify(next)); } catch {}
   };
 
-  // 自定义资料场景包预设 (持久化至 localStorage，删除写死默认预设，纯用户自定义)
-  const scenarioStorageKey = `workbench_scenario_presets:${user.id}`;
-  const [scenarioPresets, setScenarioPresets] = useState<{ id: string; label: string; title: string; datasets: string[] }[]>(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(scenarioStorageKey) || 'null');
-      if (Array.isArray(saved)) {
-        return saved.filter(s => s && !['payroll_bundle', 'risk_bundle', 'snapshot_bundle'].includes(s.id));
-      }
-    } catch {}
-    return [];
-  });
-  const saveScenarioPresetsToStorage = (next: { id: string; label: string; title: string; datasets: string[] }[]) => {
-    setScenarioPresets(next);
-    try { localStorage.setItem(scenarioStorageKey, JSON.stringify(next)); } catch {}
-  };
-
-  // 预设弹窗状态：支持创建、修改名称/内容及删除
+  // 城市片区预设弹窗状态：支持创建、修改名称/内容及删除
   interface PresetModalState {
     mode: 'create' | 'edit';
-    type: 'region' | 'scenario';
+    type: 'region';
     id?: string;
     label: string;
     cities?: string[];
-    datasets?: string[];
     syncWithCurrentSelection?: boolean;
   }
   const [presetModal, setPresetModal] = useState<PresetModalState | null>(null);
@@ -520,7 +471,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     }
   };
 
-  const [systemFilter, setSystemFilter] = useState<'all' | 'fengshen' | 'lanorange' | 'lanorange_mdr' | 'baize' | 'benlai' | 'xiaoxiang'>('all');
+  const [systemFilter, setSystemFilter] = useState<'all' | 'fengshen' | 'lanorange' | 'lanorange_mdr' | 'baize' | 'xiaoxiang'>('all');
   const [historyFocusId,setHistoryFocusId]=useState('');
   const [submittedTaskInfo, setSubmittedTaskInfo] = useState<{ id: string; name: string } | null>(null);
   useEffect(() => {
@@ -530,8 +481,12 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     }
   }, [focusTaskId, onFocusTaskHandled]);
 
-  const notifyTaskCreated = (id: string, name: string) => {
-    window.dispatchEvent(new CustomEvent('workbench:task-submitted', { detail: { id, name } }));
+  const notifyTaskCreated = (id: string, name: string, created?: DownloadRun[]) => {
+    window.dispatchEvent(
+      new CustomEvent('workbench:task-submitted', {
+        detail: { id, name, runs: created || [] },
+      }),
+    );
     if (onTaskSubmitted) {
       onTaskSubmitted({ id, name, autoJump: autoJumpTaskCenter });
     } else if (autoJumpTaskCenter) {
@@ -621,7 +576,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   }, [selectionScope, cities, start, end, selectedMonths, includeSeparation, excludeSeparation, xiaoxiangAllDates]);
   useEffect(() => {
     const previous = createAttempt.current?.payload;
-    if (previous) { setCities(previous.cities); setDatasets(previous.datasets); setStart(previous.start); setEnd(previous.end); setRefreshHistory(!!previous.refresh_history); setWaybillAllCitySend(!!previous.waybill_all_city_send); setXiaoxiangAllDates(!!previous.xiaoxiang_all_dates); const restoredMonths = Array.isArray(previous.lanorange_months) ? previous.lanorange_months : []; setLanorangeMonths(restoredMonths); if (restoredMonths.length) setSelectedMonths(restoredMonths); setBlueCities(previous.datasets?.every(isLanorange) && !previous.datasets.includes('abnormal_riders') ? (previous.cities || []).filter(city => city !== '全部城市') : []); setIncludeSeparation(!!previous.include_separation); setExcludeSeparation(previous.exclude_separation??true); }
+    if (previous) { setCities(previous.cities); setDatasets(previous.datasets); setStart(previous.start); setEnd(previous.end); setRefreshHistory(!!previous.refresh_history); setWaybillAllCitySend(!!previous.waybill_all_city_send); setXiaoxiangAllDates(!!previous.xiaoxiang_all_dates); const restoredMonths = Array.isArray(previous.lanorange_months) ? previous.lanorange_months : []; setLanorangeMonths(restoredMonths); if (restoredMonths.length) setSelectedMonths(restoredMonths); setIncludeSeparation(!!previous.include_separation); setExcludeSeparation(previous.exclude_separation??true); }
   }, []);
   const [uncertainRetry, setUncertainRetry] = useState(!!retryAttempt.current);
   const [retryPending, setRetryPending] = useState(false);
@@ -682,34 +637,6 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     return data;
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    void getJson('/api/workbench/binding-platforms')
-      .then(data => {
-        if (active) setBindingPlatforms(cleanBindingPlatforms(data?.platforms));
-      })
-      .catch(() => {});
-    return () => { active = false; };
-  }, [getJson, authSnapshot.anyLoggedIn]);
-
-  const updateBindingPlatforms = useCallback(async (next: Record<string, string>) => {
-    const clean = cleanBindingPlatforms(next);
-    setBindingPlatforms(clean);
-    setBindingPlatformsBusy(true);
-    try {
-      const data = await getJson('/api/workbench/binding-platforms', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ platforms: clean }),
-      });
-      setBindingPlatforms(cleanBindingPlatforms(data?.platforms));
-    } catch (error) {
-      setRequestError(error instanceof Error ? error.message : '绑定平台配置保存失败');
-    } finally {
-      setBindingPlatformsBusy(false);
-    }
-  }, [getJson]);
-
   const stationDirectory = useStationDirectory(
     platform === 'xiaoxiang'
       ? 'xiaoxiang'
@@ -717,7 +644,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
         ? 'lanorange_mdr'
         : 'fengshen',
     apiRef.current,
-    platform !== 'payout' && platform !== 'lanorange',
+    platform !== 'payout',
   );
 
   useEffect(() => {
@@ -738,7 +665,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     payoutFetchedWorkspaceRef.current = workspaceId;
     let cancelled = false;
     Promise.all(
-      (['baize', 'benlai'] as const).map(source =>
+      (['baize'] as const).map(source =>
         apiRef
           .current(`/api/fengshen-downloads/platform-auth/${source}`, { signal: AbortSignal.timeout(10000) })
           .then(res => (res.ok ? res.json() : null))
@@ -920,7 +847,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     : '本地配置';
   const activePlatform: DownloadPlatform = platform || 'fengshen';
   const groupedByPlatform = groupDatasetsByPlatform(datasets);
-  const activePlatformList = (['fengshen', 'lanorange', 'lanorange_mdr', 'payout', 'xiaoxiang'] as const).filter(
+  const activePlatformList = (['fengshen', 'lanorange_mdr', 'payout', 'xiaoxiang'] as const).filter(
     plat => groupedByPlatform[plat].length > 0,
   );
   const activePlatformCount = activePlatformList.length;
@@ -951,16 +878,13 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const rawSelectedDatasets = activeDatasets.filter(id => !isGenerator(id));
   const selectedGeneratorIds = activeDatasets.filter(isGenerator);
   const abnormalRidersOnly =
-    platform !== 'lanorange' &&
     activeDatasets.length > 0 &&
     activeDatasets.every(id => id === 'abnormal_riders');
   const hasAbnormalRiders = activeDatasets.includes('abnormal_riders');
   const payoutHasBaize = datasets.includes('baize_employees');
-  const payoutHasBenlai = datasets.includes('benlai_employees');
-  const payoutBoth = payoutHasBaize && payoutHasBenlai;
-  const baizeOnly: boolean = payoutHasBaize && !payoutHasBenlai && groupedByPlatform.payout.length === 1;
-  const benlaiOnly: boolean = payoutHasBenlai && !payoutHasBaize && groupedByPlatform.payout.length === 1;
-  const payoutOnly: boolean = platform === 'payout' || (!platform && (payoutBoth || baizeOnly || benlaiOnly));
+  const payoutBoth = false;
+  const baizeOnly: boolean = datasets.length > 0 && datasets.every(isBaize);
+  const payoutOnly: boolean = baizeOnly;
   const xiaoxiangOnly: boolean = platform ? platform === 'xiaoxiang' : activeDatasets.length > 0 && activeDatasets.every(isXiaoxiang);
   const archiveOnly: boolean = xiaoxiangOnly && activeDatasets.length > 0 && activeDatasets.every(isRiderArchive);
   const xiaoxiangDated: boolean = xiaoxiangOnly && !archiveOnly;
@@ -970,9 +894,6 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   }, [xiaoxiangDated, xiaoxiangAllDates]);
   const yesterday = new Date(shanghaiToday() + 'T00:00:00Z'); yesterday.setUTCDate(yesterday.getUTCDate() - 1);
   const dailyDate = yesterday.toISOString().slice(0, 10);
-  const blueOnly: boolean =
-    platform === 'lanorange' ||
-    (!platform && !payoutOnly && !xiaoxiangOnly && !abnormalRidersOnly && activeDatasets.length > 0 && activeDatasets.every(isGlobalDataset));
   const mdrOnly: boolean =
     platform === 'lanorange_mdr' ||
     (!platform && !payoutOnly && !xiaoxiangOnly && !abnormalRidersOnly && activeDatasets.length > 0 && activeDatasets.every(isMdr));
@@ -984,7 +905,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     rawSelectedDatasets.every(isMerchant);
   const merchantSnapshotOnly: boolean = merchantOnly && !rawSelectedDatasets.includes('attendance_detail');
   const hasAttendance = activeDatasets.includes('attendance_detail');
-  const noCity = blueOnly || payoutOnly || abnormalRidersOnly;
+  const noCity = payoutOnly || abnormalRidersOnly;
   const noDate = payoutOnly || abnormalRidersOnly;
   const attendanceDateMax = new Date(shanghaiToday() + 'T00:00:00Z'); attendanceDateMax.setUTCDate(attendanceDateMax.getUTCDate() - 1); const attendanceLast = attendanceDateMax.toISOString().slice(0, 10);
   const attendanceDateMin = new Date(shanghaiToday() + 'T00:00:00Z'); attendanceDateMin.setUTCDate(attendanceDateMin.getUTCDate() - 90); const attendanceFirst = attendanceDateMin.toISOString().slice(0, 10);
@@ -1012,7 +933,6 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     payoutBoth;
   const isMultiBatchMonthSubmit =
     !createAttempt.current &&
-    !blueOnly &&
     !payoutOnly &&
     !archiveOnly &&
     !xiaoxiangAllDatesActive &&
@@ -1072,30 +992,72 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const downloadWorkbenchRef = useRef<HTMLElement | null>(null);
   const merchantDateValid=merchantSnapshotOnly||(validDates&&start>=attendanceFirst&&end<=attendanceLast);
   const invalidBaizeMix = !platform && datasets.some(isPayoutPlatform) && !datasets.every(isPayoutPlatform);
-  const invalidBenlaiMix = false;
   const invalidXiaoxiangMix = !platform && datasets.some(isXiaoxiang) && !xiaoxiangOnly;
   const availableMdrProjects = React.useMemo<Array<{ code: string; name: string }>>(() => {
-    const allowedSet = new Set<string>(MDR_ALLOWED_PROJECTS);
     const raw = (stationDirectory.data?.projects as Array<{ code?: string; name?: string }> | undefined)
       ?? options?.mdr_projects
       ?? [];
-    const byName = new Map<string, string>();
+    const seen = new Set<string>();
+    const list: Array<{ code: string; name: string }> = [];
     for (const item of raw) {
       const name = String(item?.name || '').trim();
       const code = String(item?.code || '').trim();
-      if (name && allowedSet.has(name) && !byName.has(name)) {
-        byName.set(name, code || name);
+      if (name && !seen.has(name)) {
+        seen.add(name);
+        list.push({ code: code || name, name });
       }
     }
-    return MDR_ALLOWED_PROJECTS.map(name => ({ code: byName.get(name) || name, name }));
-  }, [stationDirectory.data?.projects, options?.mdr_projects]);
+    if (list.length === 0) {
+      const citySources = (stationDirectory.data?.cities as Array<any> | undefined) ?? options?.mdr_cities ?? [];
+      for (const city of citySources) {
+        const names: string[] = Array.isArray(city?.project_names) ? city.project_names : [];
+        for (const name of names) {
+          const clean = String(name || '').trim();
+          if (clean && !seen.has(clean)) {
+            seen.add(clean);
+            list.push({ code: clean, name: clean });
+          }
+        }
+      }
+    }
+    return list;
+  }, [stationDirectory.data?.projects, stationDirectory.data?.cities, options?.mdr_projects, options?.mdr_cities]);
+
+  const availableMdrProjectNamesKey = availableMdrProjects.map(item => item.name).join('\u0001');
+  useEffect(() => {
+    const allowedNames = availableMdrProjects.map(item => item.name);
+    if (allowedNames.length === 0) {
+      setMdrSelectedProjects(prev => (prev.length === 0 ? prev : []));
+      return;
+    }
+    const allowedSet = new Set(allowedNames);
+    setMdrSelectedProjects(prev => {
+      const kept = prev.filter(name => allowedSet.has(name));
+      if (kept.length > 0) {
+        return kept.length === prev.length ? prev : kept;
+      }
+      return allowedNames;
+    });
+  }, [availableMdrProjectNamesKey]);
+
+  const mdrActiveProjectFilter = React.useMemo(() => {
+    if (!(platform === 'lanorange_mdr' || mdrOnly)) return undefined;
+    if (mdrSelectedProjects.length === 0) return undefined;
+    const codeByName = new Map(availableMdrProjects.map(item => [item.name, item.code]));
+    const codes = mdrSelectedProjects
+      .map(name => codeByName.get(name))
+      .filter((code): code is string => Boolean(code));
+    return { codes, names: mdrSelectedProjects };
+  }, [platform, mdrOnly, mdrSelectedProjects, availableMdrProjects]);
 
   const displayedCities = React.useMemo<Array<{ id: string; name: string; disabled?: boolean; note?: string }>>(() => {
     const baseCities = options?.cities ?? [];
     if (platform === 'lanorange_mdr' || mdrOnly) {
       const activeProjectSet = new Set(mdrSelectedProjects);
+      const allAuthorizedSelected =
+        availableMdrProjects.length > 0 && activeProjectSet.size >= availableMdrProjects.length;
       const matchesProject = (city: any) => {
-        if (activeProjectSet.size === 0 || activeProjectSet.size >= MDR_ALLOWED_PROJECTS.length) return true;
+        if (activeProjectSet.size === 0 || allAuthorizedSelected) return true;
         const pNames: string[] = Array.isArray(city?.project_names) ? city.project_names : [];
         if (pNames.length === 0) return true;
         return pNames.some(name => activeProjectSet.has(name));
@@ -1156,7 +1118,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
 
   const fengshenNeedsCities =
     groupedByPlatform.fengshen.length > 0 &&
-    !groupedByPlatform.fengshen.every(id => id === 'abnormal_riders');
+    !groupedByPlatform.fengshen.every(id => id === 'abnormal_riders' || isBaize(id));
   const fengshenScopeCities = getPlatformScope('fengshen').cities;
   const fengshenMissingCities = fengshenNeedsCities && fengshenScopeCities.length === 0;
 
@@ -1177,19 +1139,18 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       ))
     : datasets.every(moduleDataset) &&
       !invalidBaizeMix &&
-      !invalidBenlaiMix &&
-      !invalidXiaoxiangMix &&
+        !invalidXiaoxiangMix &&
       !invalidMerchantMix &&
       datasets.length > 0 &&
       (merchantOnly
         ? cities.length > 0 && merchantDateValid
-        : archiveOnly || blueOnly || payoutOnly || abnormalRidersOnly ||
+        : archiveOnly || payoutOnly || abnormalRidersOnly ||
           (xiaoxiangDated && xiaoxiangDateValid) ||
           (cities.length > 0 && (activeSelectedMonths.length > 0 ? monthRunChunks.length > 0 : validDates))) &&
       (groupedByPlatform.lanorange_mdr.length === 0 || cities.length > 0);
 
   const monthlyDatasets = rawSelectedDatasets.filter(dataset => MONTHLY_DATASETS.has(dataset));
-  const periodDatasets = rawSelectedDatasets.filter(dataset => !isLanorange(dataset) && !MONTHLY_DATASETS.has(dataset) && !SNAPSHOT_DATASETS.has(dataset));
+  const periodDatasets = rawSelectedDatasets.filter(dataset => !isAbnormalRiders(dataset) && !isMdr(dataset) && !MONTHLY_DATASETS.has(dataset) && !SNAPSHOT_DATASETS.has(dataset));
   const followupDatasets = selectedGeneratorIds.filter(id => id !== 'abnormal_riders');
   const monthPreview = monthlyDatasets.length || followupDatasets.length
     ? (activeSelectedMonths.length > 0
@@ -1214,24 +1175,21 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   ).filter(m => /^\d{4}-\d{2}$/.test(m)).sort();
   const rawSelection: CreateSelection = {
     task_kind: 'download',
-    cities: blueOnly
-      ? (blueCities.length && !hasAbnormalRiders ? blueCities : ['全部城市'])
-      : mdrOnly
-        ? cities
-        : payoutOnly
+    cities: mdrOnly
+      ? cities
+      : payoutOnly
         ? ['全部城市']
         : xiaoxiangOnly
           ? (cities.length > 0 ? cities : ['全部城市'])
           : cities,
     datasets: rawSelectedDatasets,
-    ...(rawSelectedDatasets.some(isLanorange) || blueOnly ? { lanorange_full_delivery: true } : {}),
     start: archiveOnly
       ? shanghaiToday()
       : xiaoxiangAllDatesActive
         ? xiaoxiangFirst
         : xiaoxiangDated
           ? (monthRunChunks[0]?.start || start)
-          : blueOnly || mdrOnly || payoutOnly || merchantSnapshotOnly
+          : mdrOnly || payoutOnly || merchantSnapshotOnly
             ? shanghaiToday()
             : (monthRunChunks[0]?.start || start),
     end: archiveOnly
@@ -1240,13 +1198,12 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
         ? dailyDate
         : xiaoxiangDated
           ? (monthRunChunks[monthRunChunks.length - 1]?.end || end)
-          : blueOnly || mdrOnly || payoutOnly || merchantSnapshotOnly
+          : mdrOnly || payoutOnly || merchantSnapshotOnly
             ? shanghaiToday()
             : (monthRunChunks[monthRunChunks.length - 1]?.end || end),
     ...(xiaoxiangAllDatesActive ? { xiaoxiang_all_dates: true } : {}),
     ...(refreshHistory && rawSelectedDatasets.some(dataset => ['fraud', 'problem'].includes(dataset)) ? { refresh_history: true } : {}),
     ...(waybillAllCitySend && rawSelectedDatasets.includes('delivery_waybill') ? { waybill_all_city_send: true } : {}),
-    ...(blueOnly && rawSelectedDatasets.includes('lanorange_part_price') ? { lanorange_months: resolvedLanorangeMonths } : {}),
     ...(mdrNeedsMonths ? { lanorange_months: resolvedLanorangeMonths } : {}),
     ...(mdrOnly && mdrSelectedProjects.length > 0 ? { mdr_projects: mdrSelectedProjects } : {}),
     ...(rawSelectedDatasets.some(isMerchant) ? { merchant_by_city: true } : {}),
@@ -1270,7 +1227,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const buildCrossPlatformPayloads = (): CreateSelection[] => {
     const allPayloads: CreateSelection[] = [];
     const today = shanghaiToday();
-    for (const plat of ['fengshen', 'lanorange', 'lanorange_mdr', 'payout', 'xiaoxiang'] as const) {
+    for (const plat of ['fengshen', 'lanorange_mdr', 'payout', 'xiaoxiang'] as const) {
       const platDatasets = groupedByPlatform[plat];
       if (!platDatasets.length) continue;
       const pScope = getPlatformScope(plat);
@@ -1300,19 +1257,6 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
             end: today,
           });
         }
-        continue;
-      }
-
-      if (plat === 'lanorange') {
-        allPayloads.push({
-          task_kind: 'download',
-          cities: blueCities.length > 0 ? blueCities : ['全部城市'],
-          datasets: platDatasets,
-          lanorange_full_delivery: true,
-          start: today,
-          end: today,
-          ...(platDatasets.includes('lanorange_part_price') ? { lanorange_months: resolvedLanorangeMonths } : {}),
-        });
         continue;
       }
 
@@ -1353,15 +1297,27 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
         continue;
       }
 
-      // fengshen
-      const fRawDatasets = platDatasets.filter(id => !isGenerator(id));
-      const fAbnormalOnly = platDatasets.every(id => id === 'abnormal_riders');
+      // fengshen (含已迁入的「天津商翼」baize_employees)
+      const fBaizeDatasets = platDatasets.filter(isBaize);
+      for (const datasetId of fBaizeDatasets) {
+        allPayloads.push({
+          task_kind: 'download',
+          cities: ['全部城市'],
+          datasets: [datasetId],
+          start: today,
+          end: today,
+        });
+      }
+      const fNonBaize = platDatasets.filter(id => !isBaize(id));
+      if (!fNonBaize.length) continue;
+      const fRawDatasets = fNonBaize.filter(id => !isGenerator(id));
+      const fAbnormalOnly = fNonBaize.every(id => id === 'abnormal_riders');
       const fMerchantSnap =
         fRawDatasets.length > 0 &&
-        platDatasets.filter(isGenerator).length === 0 &&
+        fNonBaize.filter(isGenerator).length === 0 &&
         fRawDatasets.every(isMerchant) &&
         !fRawDatasets.includes('attendance_detail');
-      const fHasAtt = platDatasets.includes('attendance_detail');
+      const fHasAtt = fNonBaize.includes('attendance_detail');
       const fMonths = pScope.selectedMonths.filter(m => priceMonthOptions.includes(m));
       const fChunks = !fAbnormalOnly && fMonths.length > 0
         ? buildMultiMonthRunRanges(fMonths, today, {
@@ -1382,7 +1338,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
         ...(!fAbnormalOnly && !fRawDatasets.every(isMerchant) ? { exclude_separation: pScope.excludeSeparation } : {}),
       };
       const fPayloads = buildUnifiedSubmissionPayloads({
-        selectedDatasets: platDatasets,
+        selectedDatasets: fNonBaize,
         availableGenerators: options?.generators || [],
         rawSelection: fRaw,
         rawMonthChunks: fChunks,
@@ -1410,7 +1366,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const matchingRun = (isUnifiedMultiBatchSubmit || isPayoutMultiBatchSubmit || activePlatformCount > 1)
     ? undefined
     : (runs.find(run => !TERMINAL_STATUSES.has(run.status) && selectionKey(run) === currentSelectionKey)
-      || (!followupDatasets.length && !datasets.some(isLanorange) && !merchantOnly ? runs.find(run => selectionKey(run) === currentSelectionKey && !!run.files?.length) : undefined));
+      || (!followupDatasets.length && !datasets.some(isAbnormalRiders) && !merchantOnly ? runs.find(run => selectionKey(run) === currentSelectionKey && !!run.files?.length) : undefined));
   const completedMatch = matchingRun && TERMINAL_STATUSES.has(matchingRun.status) && !!matchingRun.files?.length;
   const formLocked = creating || uncertainCreate;
 
@@ -1448,16 +1404,6 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     const next = presets.filter(preset => preset.name !== name);
     setPresets(next);
     try { localStorage.setItem(presetsKey, JSON.stringify(next)); } catch { /* 同上 */ }
-  };
-  const applyBuiltinScenario = (scenario: BuiltinScenarioPreset) => {
-    if (formLocked) return;
-    const validIds = scenario.datasets.filter(id => !options || options.datasets.some(item => item.id === id));
-    categorySelections.current[selectionScope] = datasets;
-    categorySelections.current.download = validIds;
-    onTaskKindChange?.('download');
-    setDatasets(validIds);
-    setDuplicateApproval('');
-    setRequestError('');
   };
   const applyBillingPeriod = (preset: BillingPeriodPreset) => {
     if (formLocked) return;
@@ -1517,7 +1463,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     categorySelections.current[selectionScope] = datasets;
     const runMonths = Array.isArray(run.lanorange_months) && run.lanorange_months.length > 0
       ? run.lanorange_months
-      : (!run.datasets.every(isLanorange) && DATE_PATTERN.test(run.start) && DATE_PATTERN.test(run.end)
+      : (!run.datasets.every(isAbnormalRiders) && DATE_PATTERN.test(run.start) && DATE_PATTERN.test(run.end)
           ? deriveSelectedMonthsFromRange(run.start, run.end, recentReportMonthCodes)
           : []);
     if (inferTaskKind(run.datasets) === 'generate') {
@@ -1529,8 +1475,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       setDatasets(run.datasets.filter(id => !isGenerator(id) && (!options || options.datasets.some(item => item.id === id))));
     }
     setCities(run.cities.filter(city => city !== '全部城市' && (!options || options.cities.some(item => item.name === city && !item.disabled))));
-    setBlueCities(run.lanorange_by_city && Array.isArray(run.cities) ? run.cities.filter(city => city !== '全部城市') : []);
-    if (!run.datasets.every(isLanorange) && DATE_PATTERN.test(run.start) && DATE_PATTERN.test(run.end)) { setStart(run.start); setEnd(run.end); }
+    if (!run.datasets.every(isAbnormalRiders) && DATE_PATTERN.test(run.start) && DATE_PATTERN.test(run.end)) { setStart(run.start); setEnd(run.end); }
     setRefreshHistory(false);
     setWaybillAllCitySend(run.waybill_all_city_send === true);
     setLanorangeMonths(Array.isArray(run.lanorange_months) ? run.lanorange_months : []);
@@ -1578,7 +1523,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
         setSelectedRun(lastRun);
         const taskName = `${createdRuns.flatMap(r => r.datasets).map(datasetLabel).join('、')}（共 ${createdRuns.length} 批）`;
         setSubmittedTaskInfo({ id: lastRun.id, name: taskName });
-        notifyTaskCreated(lastRun.id, taskName);
+        notifyTaskCreated(lastRun.id, taskName, createdRuns);
         void refreshRef.current();
       } catch (error) {
         setRequestError(error instanceof Error ? error.message : '部分发薪平台提交失败，请刷新记录查看后再重试');
@@ -1611,7 +1556,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
         setSelectedRun(lastRun);
         const taskName = `${[...new Set(createdRuns.flatMap(r => r.datasets))].map(datasetLabel).join('、')}（共 ${createdRuns.length} 批）`;
         setSubmittedTaskInfo({ id: lastRun.id, name: taskName });
-        notifyTaskCreated(lastRun.id, taskName);
+        notifyTaskCreated(lastRun.id, taskName, createdRuns);
         void refreshRef.current();
       } catch (error) {
         setRequestError(error instanceof Error ? error.message : '部分任务提交失败，请刷新记录查看后再重试');
@@ -1641,7 +1586,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       setSelectedRun(run);
       const taskName = run.datasets.map(datasetLabel).join('、');
       setSubmittedTaskInfo({ id: run.id, name: taskName });
-      notifyTaskCreated(run.id, taskName);
+      notifyTaskCreated(run.id, taskName, [run]);
       void refreshRef.current();
     } catch (error) {
       const rejected = error instanceof DownloadRequestError && [400, 401, 403, 404, 409, 415, 422].includes(error.status);
@@ -1669,7 +1614,6 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
             activeReport.scope === 'city_month' && reportActiveMonths.length > 0
               ? reportActiveMonths
               : undefined,
-          bindingPlatforms: effectiveBindingPlatforms,
         },
       )
     : [];
@@ -1726,7 +1670,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
         setSelectedId(lastRun.id);
         setSelectedRun(lastRun);
         setSubmittedTaskInfo({ id: lastRun.id, name: taskName });
-        notifyTaskCreated(lastRun.id, taskName);
+        notifyTaskCreated(lastRun.id, taskName, createdRuns);
         void refreshRef.current();
       } catch (error) {
         setRequestError(error instanceof Error ? error.message : '业务报表提交失败，请刷新记录查看后再重试');
@@ -1760,7 +1704,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       setSelectedId(run.id);
       setSelectedRun(run);
       setSubmittedTaskInfo({ id: run.id, name: activeReport.label });
-      notifyTaskCreated(run.id, activeReport.label);
+      notifyTaskCreated(run.id, activeReport.label, [run]);
       void refreshRef.current();
     } catch (error) {
       const rejected = error instanceof DownloadRequestError && [400, 401, 403, 404, 409, 415, 422].includes(error.status);
@@ -1907,22 +1851,20 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const activeRun = selectedRun && !TERMINAL_STATUSES.has(selectedRun.status.toLowerCase());
   const waitingLogin = selectedRun && (selectedRun.phase === 'waiting_login' || ['waiting_login', 'waiting_for_login', 'login_required', 'waiting_auth'].includes(selectedRun.status.toLowerCase()));
   const selectedRecoverable = selectedRun?.items?.filter(recoverable) || [];
-  const blueCityScoped = blueOnly && !datasets.includes('abnormal_riders');
   const effectiveChunkCount = isMultiBatchMonthSubmit ? monthRunChunks.length : 1;
   const subitemCount = merchantOnly
     ? cities.length * datasets.length
     : payoutBoth
       ? 2
-      : baizeOnly || benlaiOnly
+      : baizeOnly
         ? 1
         : xiaoxiangOnly
           ? datasets.length * effectiveChunkCount
-          : blueOnly
-            ? (datasets.filter(value => isLanorange(value) && value !== 'abnormal_riders').length * Math.max(1, blueCityScoped ? blueCities.length : 1)) + (hasAbnormalRiders ? 1 : 0)
+          : mdrOnly
+            ? datasets.filter(isMdr).length * Math.max(1, cities.length)
             : abnormalRidersOnly
               ? 1
-              : rawSelectedDatasets.filter(isLanorange).length +
-                cities.length * (
+              : cities.length * (
                   periodDatasets.length * effectiveChunkCount +
                   followupDatasets.length * Math.max(1, monthPreview.length) +
                   rawSelectedDatasets.filter(value => SNAPSHOT_DATASETS.has(value)).length +
@@ -1933,8 +1875,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     platform && activeDatasets.length === 0 && activePlatformCount === 1 && activePlatformList[0]
       ? activePlatformList[0]
       : platform;
-  const railPayoutOnly =
-    effectiveRailPlatform === 'payout' || (!effectiveRailPlatform && (payoutBoth || baizeOnly || benlaiOnly));
+  const railPayoutOnly = baizeOnly;
   const railXiaoxiangOnly =
     effectiveRailPlatform
       ? effectiveRailPlatform === 'xiaoxiang'
@@ -1942,16 +1883,16 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const railArchiveOnly =
     railXiaoxiangOnly && datasets.length > 0 && datasets.every(isRiderArchive);
   const railXiaoxiangDated = railXiaoxiangOnly && !railArchiveOnly;
-  const railBlueOnly =
-    effectiveRailPlatform === 'lanorange' || effectiveRailPlatform === 'lanorange_mdr' ||
-    (!effectiveRailPlatform && !railPayoutOnly && !railXiaoxiangOnly && !abnormalRidersOnly && datasets.length > 0 && datasets.every(isGlobalDataset));
-  const railNoCity = railBlueOnly || railPayoutOnly || abnormalRidersOnly;
+  const railMdrOnly =
+    effectiveRailPlatform === 'lanorange_mdr' ||
+    (!effectiveRailPlatform && !railPayoutOnly && !railXiaoxiangOnly && !abnormalRidersOnly && datasets.length > 0 && datasets.every(isMdr));
+  const railNoCity = railPayoutOnly || abnormalRidersOnly;
   const railNoDate = railPayoutOnly || abnormalRidersOnly;
 
   const submitReady = !!uncertainCreate || canSubmit;
   const railSummary = buildExecutionRailSummary({
     datasetsCount: datasets.length,
-    cities: railPayoutOnly || abnormalRidersOnly ? [] : (railBlueOnly && !mdrOnly) ? (hasAbnormalRiders ? [] : blueCities) : cities,
+    cities: railPayoutOnly || abnormalRidersOnly ? [] : cities,
     start,
     end,
     selectedMonths: activeSelectedMonths,
@@ -1960,9 +1901,8 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     archiveOnly: railArchiveOnly,
     xiaoxiangDated: railXiaoxiangDated,
     xiaoxiangOnly: railXiaoxiangOnly,
-    blueOnly: railBlueOnly,
+    blueOnly: railMdrOnly,
     baizeOnly,
-    benlaiOnly,
     payoutOnly: railPayoutOnly,
     payoutBoth,
     abnormalRidersOnly,
@@ -2005,7 +1945,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const railHint: {text: string; tone: 'guide' | 'warn'; title?: string; run?: () => void} | null = (() => {
     if (!canSubmit && !uncertainCreate && !creating && !platform && groupedByPlatform.lanorange_mdr.length > 0 && cities.length === 0) {
       return {
-        text: '请为新蓝橙资料选择至少 1 个城市',
+        text: '请为蓝橙资料选择至少 1 个城市',
         tone: 'guide',
         title: '点击定位至城市选择',
         run: goToCitiesStep,
@@ -2013,7 +1953,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     }
     if (!canSubmit && !uncertainCreate && !creating && mdrOnly && cities.length === 0) {
       return {
-        text: '请为新蓝橙资料选择至少 1 个城市',
+        text: '请为蓝橙资料选择至少 1 个城市',
         tone: 'guide',
         title: '点击定位至城市选择',
         run: goToCitiesStep,
@@ -2077,7 +2017,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       {!embedded && <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="flex items-center gap-2.5 text-xl font-semibold"><CloudDownload size={23} className="text-[var(--wbx-primary)]" />下载中心</h1>
-          <p className="mt-1.5 text-sm text-[var(--wbx-text-muted)]">新建下载、跟踪进度、浏览产出文件；风神资料按城市和日期，蓝橙资料统一交付。</p>
+          <p className="mt-1.5 text-sm text-[var(--wbx-text-muted)]">新建下载、跟踪进度、浏览产出文件；风神资料按城市与日期，新蓝橙按授权城市导出。</p>
         </div>
       </header>}
 
@@ -2168,11 +2108,10 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                   orderWindowDays={activeReport?.id === 'problem' ? problemWindowDays : orderWindowDays}
                   platformStatuses={(() => {
                     const sysSet = new Set(activeReport?.systems || []);
-                    const mapping: Array<{ label: string; id: 'fengshen' | 'lanorange' | 'baize' | 'benlai' }> = [
+                    const mapping: Array<{ label: string; id: 'fengshen' | 'lanorange_mdr' | 'baize' }> = [
                       { label: '风神', id: 'fengshen' },
-                      { label: '蓝橙', id: 'lanorange' },
+                      { label: '新蓝橙', id: 'lanorange_mdr' },
                       { label: '商翼', id: 'baize' },
-                      { label: '本来人力', id: 'benlai' },
                     ];
                     return mapping
                       .filter(item => sysSet.has(item.label))
@@ -2256,9 +2195,6 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                   onOpenTaskCenter={() => setView('history')}
                   refreshing={optionsLoading}
                   onRefreshCities={() => setOptionVersion(version => version + 1)}
-                  bindingPlatforms={effectiveBindingPlatforms}
-                  onBindingPlatformsChange={next => void updateBindingPlatforms(next)}
-                  bindingPlatformsSaving={bindingPlatformsBusy}
                   autoJumpTaskCenter={autoJumpTaskCenter}
                   onAutoJumpTaskCenterChange={onAutoJumpTaskCenterChange}
                 />
@@ -2281,8 +2217,8 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                         const PlatIcon =
                           p.id === 'fengshen'
                             ? Compass
-                            : p.id === 'lanorange'
-                              ? Layers
+                            : p.id === 'lanorange_mdr'
+                              ? Building2
                               : p.id === 'payout'
                                 ? UsersRound
                                 : Radar;
@@ -2322,7 +2258,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                         全部系统
                       </button>
                       {SYSTEM_META.map(sys => {
-                        const isSelectableGroup = sys.key === 'fengshen' || sys.key === 'lanorange' || sys.key === 'lanorange_mdr' || sys.key === 'baize' || sys.key === 'benlai' || sys.key === 'xiaoxiang';
+                        const isSelectableGroup = sys.key === 'fengshen' || sys.key === 'lanorange_mdr' || sys.key === 'baize' || sys.key === 'xiaoxiang';
                         const count = isSelectableGroup
                           ? datasets.filter(id => datasetGroup(id) === sys.key).length
                           : 0;
@@ -2333,7 +2269,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                               type="button"
                               aria-pressed={systemFilter === sys.key}
                               title={`${sys.label}（${sys.businessLine}）：${sys.description}`}
-                              onClick={() => setSystemFilter(prev => prev === sys.key ? 'all' : sys.key as 'fengshen' | 'lanorange' | 'lanorange_mdr' | 'baize' | 'benlai' | 'xiaoxiang')}
+                              onClick={() => setSystemFilter(prev => prev === sys.key ? 'all' : sys.key as 'fengshen' | 'lanorange_mdr' | 'baize' | 'xiaoxiang')}
                               className={`wb-system-filter-btn ${systemFilter === sys.key ? 'is-active' : ''}`}
                             >
                               <span>{sys.label}</span>
@@ -2364,57 +2300,35 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                         <span className="wb-step-number">01</span>
                         {!platform && <span className="wb-sys-badge is-baize">发薪</span>}
                         <span id="download-datasets-label" className="wb-step-title">选择资料</span>
-                        <span className="wb-step-count-pill tabular-nums">已选 {groupedByPlatform.payout.length} / 2 平台</span>
+                        <span className="wb-step-count-pill tabular-nums">已选 {groupedByPlatform.payout.length} / 1 平台</span>
                       </div>
-                      <div className="wb-city-preset-group" role="group" aria-label="发薪平台快捷选择">
-                        <button
-                          type="button"
-                          disabled={formLocked}
-                          onClick={() => setDatasets(prev => [...prev.filter(id => !isPayoutPlatform(id)), 'baize_employees', 'benlai_employees'])}
-                          className={`wb-city-preset-btn ${payoutBoth ? 'is-active' : ''}`}
-                        >
-                          双平台全选
-                        </button>
-                        <button
-                          type="button"
-                          disabled={formLocked}
-                          onClick={() => setDatasets(prev => [...prev.filter(id => !isPayoutPlatform(id)), 'baize_employees'])}
-                          className={`wb-city-preset-btn ${baizeOnly ? 'is-active' : ''}`}
-                        >
-                          仅白泽商翼
-                        </button>
-                        <button
-                          type="button"
-                          disabled={formLocked}
-                          onClick={() => setDatasets(prev => [...prev.filter(id => !isPayoutPlatform(id)), 'benlai_employees'])}
-                          className={`wb-city-preset-btn ${benlaiOnly ? 'is-active' : ''}`}
-                        >
-                          仅本来人力
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        disabled={formLocked}
+                        onClick={() =>
+                          setDatasets(prev =>
+                            prev.includes('baize_employees')
+                              ? prev.filter(id => id !== 'baize_employees')
+                              : [...prev.filter(id => !isPayoutPlatform(id)), 'baize_employees'],
+                          )
+                        }
+                        className={`wb-city-preset-btn ${baizeOnly ? 'is-active' : ''}`}
+                      >
+                        {baizeOnly ? '取消选择' : '选择白泽商翼'}
+                      </button>
                     </div>
 
-                    <div className="wb-payout-cards-grid" role="group" aria-label="发薪数据源卡片">
+                    <div className="wb-payout-cards-grid wb-payout-cards-grid--single" role="group" aria-label="发薪数据源卡片">
                       {([
                         {
                           datasetId: 'baize_employees',
                           authKey: 'baize',
                           title: '白泽商翼 · 员工原表',
-                          systemName: '商翼系统',
+                          systemName: '商翼系统（全城市统一发薪平台）',
                           scopeText: '全部授权站点（在职 + 离职全量）',
                           fieldsText: '工号、姓名、身份证号、所属站点、入离职日期与状态',
-                          usageText: '独立归档员工原始总表，不参与兼职核算自动补齐',
+                          usageText: '独立归档员工原始总表，全城市支付绑定与异常跟进均统一关联白泽商翼',
                           Icon: UsersRound,
-                        },
-                        {
-                          datasetId: 'benlai_employees',
-                          authKey: 'benlai',
-                          title: '本来人力 · 灵工档案',
-                          systemName: '本来人力商户端',
-                          scopeText: '全部授权城市与签约商户（实时读取）',
-                          fieldsText: '姓名、证件号、手机号、签约城市与当前在签状态',
-                          usageText: '用于核验发薪平台绑定关系及实时签约城市归属',
-                          Icon: Building2,
                         },
                       ] as const).map(source => {
                         const selected = datasets.includes(source.datasetId);
@@ -2502,17 +2416,13 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                       </div>
                     )}
 
-                    {(['fengshen', 'lanorange', 'lanorange_mdr', 'baize', 'benlai', 'xiaoxiang'] as const).filter(group => platform ? group === platform : systemFilter === 'all' || systemFilter === group).map(group => {
+                    {(['fengshen', 'lanorange', 'lanorange_mdr', 'baize', 'xiaoxiang'] as const).filter(group => platform ? group === platform : systemFilter === 'all' || systemFilter === group).map(group => {
                       const filteredDatasets = visibleDatasets.filter(value =>
                         group === 'fengshen'
                           ? moduleAcceptsDataset(value.id, 'fengshen')
                           : !isGenerator(value.id) && datasetGroup(value.id) === group,
                       );
-                      const displayedDatasets = group === 'fengshen'
-                        ? (onlySelectedShown
-                          ? filterFengshenDatasetsByCategory(filteredDatasets, fengshenCategory).filter(item => datasets.includes(item.id))
-                          : filterFengshenDatasetsByCategory(filteredDatasets, fengshenCategory))
-                        : filteredDatasets;
+                      const displayedDatasets = filteredDatasets;
                       const ids = displayedDatasets.map(value => value.id);
                       const allSelected = ids.length > 0 && ids.every(id => datasets.includes(id));
                       const selectedCount = datasets.filter(id =>
@@ -2524,105 +2434,23 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                             <div className={platform ? 'wb-step-badge' : 'wb-source-title'}>
                               {platform && <span className="wb-step-number">01</span>}
                               {!platform && (
-                                <span className={`wb-sys-badge is-${group}`}>{group === 'baize' ? '商翼' : group === 'benlai' ? '本来人力' : group === 'xiaoxiang' ? '灯塔' : group === 'lanorange' ? '蓝橙' : group === 'lanorange_mdr' ? '新蓝橙' : '风神'}</span>
+                                <span className={`wb-sys-badge is-${group}`}>{group === 'baize' ? '商翼' : group === 'xiaoxiang' ? '灯塔' : group === 'lanorange_mdr' ? '蓝橙' : '风神'}</span>
                               )}
                               <span id={platform ? 'download-datasets-label' : undefined} className={platform ? 'wb-step-title' : ''}>
                                 {platform
                                   ? '选择资料'
                                   : group === 'baize'
                                     ? '选择资料 · 商翼员工资料'
-                                    : group === 'benlai'
-                                      ? '选择资料 · 本来人力灵工资料'
-                                      : group === 'xiaoxiang'
-                                        ? '选择资料 · 灯塔资料'
-                                        : group === 'lanorange'
-                                          ? '选择资料 · 蓝橙资料'
-                                          : group === 'lanorange_mdr'
-                                            ? '选择资料 · 新蓝橙资料'
-                                            : '选择资料 · 风神资料'}
+                                    : group === 'xiaoxiang'
+                                      ? '选择资料 · 灯塔资料'
+                                      : group === 'lanorange_mdr'
+                                        ? '选择资料 · 蓝橙资料'
+                                        : '选择资料 · 风神资料'}
                               </span>
                               <span className="wb-step-count-pill tabular-nums">已选 {selectedCount} / {filteredDatasets.length}</span>
                             </div>
-                            {group !== 'baize' && group !== 'benlai' && (
+                            {group !== 'baize' && (
                               <div className="wbx-step-header-actions">
-                                {group === 'fengshen' && (!platform || platform === 'fengshen') && (
-                                  <div className="wb-category-scenario-actions" role="toolbar" aria-label="常用业务场景推荐包">
-                                    {scenarioPresets.map(bundle => {
-                                      const allBundleSelected = bundle.datasets.length > 0 && bundle.datasets.every(id => datasets.includes(id));
-                                      return (
-                                        <div key={bundle.id} className="wb-preset-pill-item">
-                                          <button
-                                            type="button"
-                                            className={`wb-scenario-btn ${allBundleSelected ? 'is-active' : ''}`}
-                                            disabled={formLocked}
-                                            title={bundle.title || bundle.label}
-                                            onClick={() => {
-                                              if (allBundleSelected) {
-                                                setDatasets(datasets.filter(id => !bundle.datasets.includes(id)));
-                                              } else {
-                                                setDatasets(
-                                                  platform
-                                                    ? [...new Set([...datasets, ...bundle.datasets])]
-                                                    : [...new Set([...datasets.filter(id => !isPayoutPlatform(id) && !isXiaoxiang(id)), ...bundle.datasets])],
-                                                );
-                                              }
-                                            }}
-                                          >
-                                            <span>{bundle.label}</span>
-                                          </button>
-                                          <div className="wb-preset-actions">
-                                            <button
-                                              type="button"
-                                              className="wb-preset-edit-btn"
-                                              title={`修改场景包「${bundle.label}」`}
-                                              onClick={e => {
-                                                e.stopPropagation();
-                                                setPresetModal({
-                                                  mode: 'edit',
-                                                  type: 'scenario',
-                                                  id: bundle.id,
-                                                  label: bundle.label,
-                                                  datasets: [...bundle.datasets],
-                                                  syncWithCurrentSelection: false,
-                                                });
-                                              }}
-                                            >
-                                              <Pencil size={11} />
-                                            </button>
-                                            <button
-                                              type="button"
-                                              className="wb-preset-remove-btn"
-                                              title={`删除场景包「${bundle.label}」`}
-                                              onClick={e => {
-                                                e.stopPropagation();
-                                                saveScenarioPresetsToStorage(scenarioPresets.filter(s => s.id !== bundle.id));
-                                              }}
-                                            >
-                                              <X size={11} />
-                                            </button>
-                                          </div>
-                                        </div>
-                                      );
-                                    })}
-                                    <button
-                                      type="button"
-                                      className="wb-scenario-btn wbx-preset-trigger"
-                                      disabled={formLocked || !activeDatasets.length}
-                                      title={activeDatasets.length ? `将当前已勾选的 ${activeDatasets.length} 类资料保存为常用场景包` : '请先勾选资料再保存为新场景包'}
-                                      onClick={() => {
-                                        setPresetModal({
-                                          mode: 'create',
-                                          type: 'scenario',
-                                          label: '',
-                                          datasets: [...activeDatasets],
-                                        });
-                                      }}
-                                    >
-                                      <Plus size={12} />
-                                      <span>存为场景包</span>
-                                    </button>
-                                  </div>
-                                )}
                                 <button
                                   type="button"
                                   disabled={formLocked || !ids.length}
@@ -2644,46 +2472,11 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                                     }
                                   }}
                                 >
-                                  {group === 'fengshen' ? (allSelected ? '清空所显资料' : '全选所显资料') : (allSelected ? '清空本组' : '全选本组')}
+                                  {allSelected ? '清空本组' : '全选本组'}
                                 </button>
                               </div>
                             )}
                           </div>
-                          {group === 'fengshen' && (
-                            <div className="wbx-dc-catbar" role="tablist" aria-label="风神资料分类筛选">
-                              {FENGSHEN_DATASET_CATEGORIES.map(cat => {
-                                const catCount = countFengshenDatasetsByCategory(filteredDatasets, cat.id);
-                                const active = fengshenCategory === cat.id;
-                                return (
-                                  <button
-                                    key={cat.id}
-                                    type="button"
-                                    role="tab"
-                                    aria-selected={active}
-                                    disabled={formLocked}
-                                    onClick={() => setFengshenCategory(cat.id)}
-                                    className={`wbx-dc-cat${active ? ' is-active' : ''}`}
-                                  >
-                                    <span>{cat.label}</span>
-                                    <span className="wbx-dc-cat__count tabular-nums">{catCount}</span>
-                                  </button>
-                                );
-                              })}
-                              {(datasets.length > 0 || onlySelectedShown) && (
-                                <button
-                                  type="button"
-                                  aria-pressed={onlySelectedShown}
-                                  disabled={formLocked}
-                                  title={onlySelectedShown ? '点击关闭「只看已选」恢复显示全部资料' : '点击只显示已勾选的资料'}
-                                  onClick={() => setOnlySelectedShown(value => !value)}
-                                  className={`wbx-dc-cat wbx-dc-cat--selected${onlySelectedShown ? ' is-active' : ''}`}
-                                >
-                                  <span>{onlySelectedShown ? '只看已选 ×' : '只看已选'}</span>
-                                  <span className="wbx-dc-cat__count tabular-nums">{datasets.length}</span>
-                                </button>
-                              )}
-                            </div>
-                          )}
                           {(() => {
                             const renderDatasetCard = (dataset: { id: string; label: string }) => {
                               const selected = datasets.includes(dataset.id);
@@ -2694,9 +2487,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                                 ? cardMeta.desc
                                 : group === 'baize'
                                   ? '含员工工号、姓名、身份证号、所属站点、入离职日期及当前在职状态，导出全站原始档案并独立归档'
-                                  : group === 'benlai'
-                                    ? '含姓名、证件号、手机号、城市与签约状态；导出全站原始档案，签约城市在每次任务开始时实时读取'
-                                    : cardMeta.desc;
+                                  : cardMeta.desc;
                               const handleToggle = () => {
                                 setDatasets(values =>
                                   platform ? toggleCrossPlatformDataset(values, dataset.id) : toggleDownloadDataset(values, dataset.id),
@@ -2708,31 +2499,34 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                                 }
                               };
 
+                              const badgeTone =
+                                cardMeta.tone === 'monthly'
+                                  ? 'month'
+                                  : cardMeta.tone === 'snapshot'
+                                    ? 'snapshot'
+                                    : 'primary';
                               return (
-                                <label
+                                <HoverDetailCard
                                   key={dataset.id}
-                                  title={`${cardMeta.title}：${descText}`}
-                                  className={`wbx-dc-card is-tone-${cardMeta.tone}${selected ? ' is-selected' : ''}${formLocked ? ' is-disabled' : ''}`}
+                                  title={cardMeta.title}
+                                  badge={showExceptionTag ? cardMeta.scopeTag : undefined}
+                                  badgeTone={badgeTone}
+                                  body={descText}
+                                  maxWidth={300}
                                 >
-                                  <input
-                                    type="checkbox"
-                                    checked={selected}
-                                    disabled={formLocked}
-                                    onChange={handleToggle}
-                                    className="wbx-dc-card__checkbox"
-                                  />
-                                  <div className="wbx-dc-card__body">
-                                    <div className="wbx-dc-card__head">
-                                      <span className="wbx-dc-card__title">{cardMeta.title}</span>
-                                      {showExceptionTag && (
-                                        <span className={`wbx-dc-card__scope is-${cardMeta.tone}`}>
-                                          {cardMeta.scopeTag}
-                                        </span>
-                                      )}
-                                    </div>
-                                    <p className="wbx-dc-card__desc" title={descText}>{descText}</p>
-                                  </div>
-                                </label>
+                                  <label
+                                    className={`wbx-dc-card is-compact is-tone-${cardMeta.tone}${selected ? ' is-selected' : ''}${formLocked ? ' is-disabled' : ''}`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={selected}
+                                      disabled={formLocked}
+                                      onChange={handleToggle}
+                                      className="wbx-dc-card__checkbox"
+                                    />
+                                    <span className="wbx-dc-card__title">{cardMeta.title}</span>
+                                  </label>
+                                </HoverDetailCard>
                               );
                             };
 
@@ -2768,25 +2562,11 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                             return (
                               <div
                                 className={
-                                  group === 'baize' || group === 'benlai'
+                                  group === 'baize'
                                     ? 'wb-baize-single-grid gap-2.5'
-                                    : `wbx-dc-grid${group === 'lanorange' || group === 'xiaoxiang' ? ' is-two-col' : ''}`
+                                    : `wbx-dc-grid${group === 'xiaoxiang' ? ' is-two-col' : ''}`
                                 }
                               >
-                                {displayedDatasets.length === 0 && onlySelectedShown && (
-                                  <div className="col-span-full flex items-center justify-between gap-3 rounded-lg border border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)] px-3.5 py-2.5 text-xs text-[var(--wbx-text-secondary)]">
-                                    <span>当前分类下没有已勾选的资料。</span>
-                                    <button
-                                      type="button"
-                                      className="wbx-btn wbx-btn--secondary wbx-btn--sm"
-                                      onClick={() => setOnlySelectedShown(false)}
-                                    >
-                                      <X size={12} />
-                                      <span>关闭「只看已选」恢复全览</span>
-                                    </button>
-                                  </div>
-                                )}
-
                                 {displayedDatasets.map(renderDatasetCard)}
                               </div>
                             );
@@ -2797,159 +2577,32 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                   </fieldset>
                 )}
 
-                {/* STEP 02: 动态范围与账期配置（发薪平台全量实时快照，无需多余 Step 02 空卡） */}
-                {platform === 'payout' ? null : !dynamicScopeReq.needsCity && !dynamicScopeReq.needsDate ? (
-                  <section className="wbx-card wbx-step" aria-label="动态范围与账期配置">
-                    <div className="wb-step-card-header">
-                      <div className="wb-step-badge">
-                        <span className="wb-step-number">02</span>
-                        <span className="wb-step-title">范围与账期配置</span>
-                        {dynamicScopeReq.autoScopeBadge && (
-                          <span className="wb-step-count-pill">{dynamicScopeReq.autoScopeBadge}</span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="wb-baize-inline-banner" role="status">
-                      <div className="wb-baize-banner-pill">
-                        <span className="wb-city-check-box shrink-0" aria-hidden="true">
-                          {dynamicScopeReq.hasSelection ? '✓' : 'i'}
-                        </span>
-                        <span className="wb-baize-banner-title">
-                          {dynamicScopeReq.autoScopeBadge || '智能范围适配'}
-                        </span>
-                      </div>
-                      <span className="wb-baize-banner-desc">
-                        {dynamicScopeReq.autoScopeDesc}
-                      </span>
-                    </div>
-                  </section>
-                ) : (
+                {/* STEP 02 & 03: 处理城市与站点 + 处理月份与账期（默认常驻展开，不隐藏折叠） */}
+                {platform === 'payout' ? null : (() => {
+                  const showCityStep = dynamicScopeReq.needsCity || !dynamicScopeReq.hasSelection;
+                  const showDateStep = dynamicScopeReq.needsDate || !dynamicScopeReq.hasSelection;
+                  return (
                   <>
                     {/* @wbx:steps2-start 02 组：城市 + 账期同排（≥1280 两列） */}
-                    <div className={`wbx-steps2${dynamicScopeReq.needsCity && dynamicScopeReq.needsDate ? ' is-pair' : ''}`}>
-                    {dynamicScopeReq.needsCity && (
+                    <div className={`wbx-steps2${showCityStep && showDateStep ? ' is-pair' : ''}`}>
+                    {showCityStep && (
                       <fieldset id="step-01-cities" aria-labelledby="download-cities-label" className={`wbx-card wbx-step transition-all duration-300 ${pulsingStep === 'cities' ? 'wb-field-pulse-highlight' : ''}`}>
                         <div className="wb-step-card-header">
                           <div className="wb-step-badge">
                             <span className="wb-step-number">02</span>
                             <span id="download-cities-label" className="wb-step-title">处理城市与站点</span>
-                            {blueOnly ? (
-                              <span className="wb-step-count-pill tabular-nums">
-                                {blueCities.length > 0
-                                  ? `已选 ${blueCities.length} / ${LANORANGE_CITIES.length}`
-                                  : `默认全部城市（已选 0 / ${LANORANGE_CITIES.length}）`}
-                              </span>
-                            ) : (
-                              <>
-                                <span className="wb-step-count-pill tabular-nums">
-                                  {xiaoxiangOnly && cities.length === 0
-                                    ? `默认账号全量（已选 0 / ${selectableCities.length}）`
-                                    : `已选 ${cities.length} / ${selectableCities.length}`}
-                                </span>
-                                {(optionsLoading || ((platform === 'lanorange_mdr' || mdrOnly) && stationDirectory.data?.status === 'loading')) && (
-                                  <span className="text-xs text-[var(--wbx-primary)] flex items-center gap-1"><Loader2 size={12} className="animate-spin" />同步中</span>
-                                )}
-                              </>
+                            <span className="wb-step-count-pill tabular-nums">
+                              {xiaoxiangOnly && cities.length === 0
+                                ? `默认账号全量（已选 0 / ${selectableCities.length}）`
+                                : `已选 ${cities.length} / ${selectableCities.length}`}
+                            </span>
+                            {(optionsLoading || ((platform === 'lanorange_mdr' || mdrOnly) && stationDirectory.data?.status === 'loading')) && (
+                              <span className="text-xs text-[var(--wbx-primary)] flex items-center gap-1"><Loader2 size={12} className="animate-spin" />同步中</span>
                             )}
                           </div>
 
                           <div className="wb-inline-city-toolbar flex-wrap">
-                            {blueOnly ? (
-                              <>
-                                <button
-                                  type="button"
-                                  className="wb-city-preset-btn"
-                                  disabled={formLocked}
-                                  onClick={() => setBlueCities(blueCities.length === LANORANGE_CITIES.length ? [] : [...LANORANGE_CITIES])}
-                                >
-                                  {blueCities.length === LANORANGE_CITIES.length ? '清空城市' : '全选城市'}
-                                </button>
-                                    <span className="wbx-toolbar-sep" aria-hidden="true" />
-                                {regionPresets.map(preset => {
-                                  const matched = LANORANGE_CITIES.filter(city => preset.cities.includes(city));
-                                  if (!matched.length) return null;
-                                  const isActive = matched.length > 0 && matched.every(c => blueCities.includes(c));
-                                  return (
-                                    <div key={preset.id} className="wb-preset-pill-item">
-                                      <button
-                                        type="button"
-                                        className={`wb-city-preset-btn ${isActive ? 'is-active' : ''}`}
-                                        disabled={formLocked}
-                                        title={`快捷勾选：${matched.join('、')}`}
-                                        onClick={() => {
-                                          if (isActive) {
-                                            setBlueCities(blueCities.filter(c => !matched.includes(c)));
-                                          } else {
-                                            setBlueCities([...new Set([...blueCities, ...matched])]);
-                                          }
-                                        }}
-                                      >
-                                        {preset.label}
-                                      </button>
-                                      <div className="wb-preset-actions">
-                                        <button
-                                          type="button"
-                                          className="wb-preset-edit-btn"
-                                          title={`修改预设「${preset.label}」`}
-                                          onClick={e => {
-                                            e.stopPropagation();
-                                            setPresetModal({
-                                              mode: 'edit',
-                                              type: 'region',
-                                              id: preset.id,
-                                              label: preset.label,
-                                              cities: [...preset.cities],
-                                              syncWithCurrentSelection: false,
-                                            });
-                                          }}
-                                        >
-                                          <Pencil size={11} />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          className="wb-preset-remove-btn"
-                                          title={`删除预设「${preset.label}」`}
-                                          onClick={e => {
-                                            e.stopPropagation();
-                                            saveRegionPresetsToStorage(regionPresets.filter(r => r.id !== preset.id));
-                                          }}
-                                        >
-                                          <X size={11} />
-                                        </button>
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                                <button
-                                  type="button"
-                                  className="wb-city-preset-btn wbx-preset-trigger"
-                                  disabled={formLocked || !blueCities.length}
-                                  title={blueCities.length ? `将当前已勾选的 ${blueCities.length} 个城市保存为新片区预设` : '请先勾选城市再保存为新预设'}
-                                  onClick={() => {
-                                    setPresetModal({
-                                      mode: 'create',
-                                      type: 'region',
-                                      label: '',
-                                      cities: [...blueCities],
-                                    });
-                                  }}
-                                >
-                                  <Plus size={13} />
-                                  <span>存为预设</span>
-                                </button>
-                                {blueCities.length > 0 && blueCities.length < LANORANGE_CITIES.length && (
-                                  <button
-                                    type="button"
-                                    className="wb-city-preset-btn"
-                                    disabled={formLocked}
-                                    onClick={() => setBlueCities([])}
-                                  >
-                                    清空城市
-                                  </button>
-                                )}
-                              </>
-                            ) : (
-                              <>
+                            <>
                                 <button
                                   type="button"
                                   className="wb-city-preset-btn"
@@ -3075,34 +2728,11 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                                   </button>
                                 )}
                               </>
-                            )}
                           </div>
                         </div>
 
-                        {blueOnly ? (
-                          <div className="wb-inline-city-grid" role="group" aria-label="处理城市列表">
-                            {LANORANGE_CITIES.map(city => {
-                              const selected = blueCities.includes(city);
-                              return (
-                                <button
-                                  key={city}
-                                  type="button"
-                                  disabled={formLocked}
-                                  aria-pressed={selected}
-                                  onClick={() => toggle(city, blueCities, setBlueCities)}
-                                  className={`wb-inline-city-chip ${selected ? 'is-selected' : ''} ${formLocked ? 'is-disabled' : ''}`}
-                                >
-                                  <span className="wb-city-check-box" aria-hidden="true">
-                                    {selected && '✓'}
-                                  </span>
-                                  <span className="wb-city-chip-name">{city}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        ) : (
-                          <>
-                            {(platform === 'lanorange_mdr' || mdrOnly) && (
+                        <>
+                            {(platform === 'lanorange_mdr' || mdrOnly) && availableMdrProjects.length > 0 && (
                               <div className="wb-station-scope-bar mb-3" role="group" aria-label="项目名称筛选">
                                 <span className="wb-station-scope-label">项目名称：</span>
                                 <div className="wb-station-radio-group flex-wrap">
@@ -3135,28 +2765,46 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                             <div className="wb-inline-city-grid" role="group" aria-label="处理城市列表">
                               {displayedCities.map(city => {
                                 const selected = !city.disabled && cities.includes(city.name);
+                                const lookupKey = platform === 'xiaoxiang' ? city.name : city.id;
+                                const cityStations = !city.disabled
+                                  ? getCityStations(stationDirectory.data, lookupKey, mdrActiveProjectFilter)
+                                  : [];
+                                const stationNamesText = cityStations.map(item => item.shortName).join('，');
                                 return (
-                                  <button
+                                  <HoverDetailCard
                                     key={city.id}
-                                    type="button"
-                                    disabled={formLocked || city.disabled}
-                                    title={city.disabled ? city.note : undefined}
-                                    aria-pressed={selected}
-                                    onClick={() => toggle(city.name, cities, setCities)}
-                                    className={`wb-inline-city-chip ${selected ? 'is-selected' : ''} ${city.disabled ? 'is-disabled' : ''}`}
+                                    title={city.name}
+                                    badge={cityStations.length > 0 ? `${cityStations.length} 站` : undefined}
+                                    badgeTone="primary"
+                                    body={cityStations.length > 0 ? stationNamesText : undefined}
+                                    disabled={cityStations.length === 0}
+                                    maxWidth={340}
                                   >
-                                    <span className="wb-city-check-box" aria-hidden="true">
-                                      {selected && '✓'}
-                                    </span>
-                                    <span className="wb-city-chip-name">{city.name}</span>
-                                    <span className="wb-city-status">
-                                      {city.disabled ? (
-                                        <span className="wb-city-disabled-badge">{city.note || '下架'}</span>
-                                      ) : (
-                                        <CityStationCount directory={stationDirectory.data} city={platform === 'xiaoxiang' ? city.name : city.id} />
-                                      )}
-                                    </span>
-                                  </button>
+                                    <button
+                                      type="button"
+                                      disabled={formLocked || city.disabled}
+                                      title={city.disabled ? city.note : undefined}
+                                      aria-pressed={selected}
+                                      onClick={() => toggle(city.name, cities, setCities)}
+                                      className={`wb-inline-city-chip ${selected ? 'is-selected' : ''} ${city.disabled ? 'is-disabled' : ''}`}
+                                    >
+                                      <span className="wb-city-check-box" aria-hidden="true">
+                                        {selected && '✓'}
+                                      </span>
+                                      <span className="wb-city-chip-name">{city.name}</span>
+                                      <span className="wb-city-status">
+                                        {city.disabled ? (
+                                          <span className="wb-city-disabled-badge">{city.note || '下架'}</span>
+                                        ) : (
+                                          <CityStationCount
+                                            directory={stationDirectory.data}
+                                            city={lookupKey}
+                                            projectFilter={mdrActiveProjectFilter}
+                                          />
+                                        )}
+                                      </span>
+                                    </button>
+                                  </HoverDetailCard>
                                 );
                               })}
                             </div>
@@ -3173,9 +2821,13 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                             {!selectableCities.length && (
                               <p className="wb-notice mt-3">
                                 {platform === 'lanorange_mdr' || mdrOnly
-                                  ? (stationDirectory.data?.status === 'loading'
+                                  ? (stationDirectory.data?.status === 'loading' || stationDirectory.data?.status === 'syncing'
                                       ? '正在同步新蓝橙授权城市与站点数量…'
-                                      : '请先登录新蓝橙账号，登录后将自动加载当前账号真实授权城市与站点数量。')
+                                      : (((stationDirectory.data?.cities?.length ?? 0) > 0 || (options?.mdr_cities?.length ?? 0) > 0)
+                                          ? '当前所选项目无授权城市，请切换项目筛选。'
+                                          : stationDirectory.data?.status === 'ready'
+                                            ? '当前新蓝橙账号暂无已授权城市，请确认平台权限或切换账号。'
+                                            : '请先登录新蓝橙账号，登录后将自动加载当前账号真实授权城市与站点数量。'))
                                   : `暂无可下载城市，请检查${platform === 'xiaoxiang' ? '灯塔' : '风神'}权限或网络连接。`}
                               </p>
                             )}
@@ -3185,7 +2837,6 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                               </div>
                             )}
                           </>
-                        )}
 
                         {dynamicScopeReq.needsSeparationRule && (
                           <div className="wb-station-scope-bar" role="group" aria-label="站点范围规则">
@@ -3225,7 +2876,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                           </div>
                         )}
 
-                        {!dynamicScopeReq.needsDate && dynamicScopeReq.autoScopeBadge && (
+                        {!showDateStep && dynamicScopeReq.autoScopeBadge && (
                           <div className="wb-baize-inline-banner mt-3" role="status">
                             <div className="wb-baize-banner-pill">
                               <span className="wb-city-check-box shrink-0" aria-hidden="true">✓</span>
@@ -3237,7 +2888,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                       </fieldset>
                     )}
 
-                    {dynamicScopeReq.needsDate && (
+                    {showDateStep && (
                       <fieldset id="step-02-period" aria-labelledby="download-dates-label" className={`wbx-card wbx-step transition-all duration-300 ${pulsingStep === 'period' ? 'wb-field-pulse-highlight' : ''}`}>
                         <legend className="sr-only">下载日期</legend>
                         {(() => {
@@ -3246,7 +2897,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                             <>
                               <div className="wb-step-card-header">
                                 <div className="wb-step-badge">
-                                  <span className="wb-step-number">{dynamicScopeReq.needsCity ? '03' : '02'}</span>
+                                  <span className="wb-step-number">{showCityStep ? '03' : '02'}</span>
                                   <p id="download-dates-label" className="wb-step-title m-0">
                                     处理月份与账期
                                   </p>
@@ -3279,7 +2930,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                                   </div>
                                 )}
                               </div>
-                              {!blueOnly && !mdrOnly && !xiaoxiangAllDatesActive && (
+                              {!mdrOnly && !xiaoxiangAllDatesActive && (
                                 <div className="wbx-period-rangebar">
                                   <span className="wbx-period-rangebar__label">自定义区间</span>
                                   <WorkbenchDatePicker
@@ -3329,25 +2980,33 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                             const expectedStart = hasAttendance && monthRange.start < attendanceFirst ? attendanceFirst : monthRange.start;
                             const expectedEnd = hasAttendance && monthRange.end > attendanceLast ? attendanceLast : monthRange.end;
                             const selected = !monthDisabled && activeSelectedMonths.includes(month);
+                            const spanDays = !invalidSpan ? (computeDateRangeSpanDays(expectedStart, expectedEnd) ?? 0) : 0;
+                            const tipBody = invalidSpan
+                              ? '本月暂无昨日及更早的可采集数据'
+                              : monthDisabled && hasAttendance
+                                ? '骑手出勤明细仅支持近 90 天且早于今天的日期'
+                                : `日期范围：${expectedStart} 至 ${expectedEnd}`;
                             return (
-                              <button
+                              <HoverDetailCard
                                 key={month}
-                                type="button"
-                                role="radio"
-                                disabled={monthDisabled}
-                                aria-checked={selected}
-                                title={invalidSpan ? '本月暂无昨日及更早的数据' : monthDisabled && hasAttendance ? '骑手出勤明细仅支持近90天且早于今天的日期' : `${expectedStart} 至 ${expectedEnd}（单选）`}
-                                onClick={() => applyMonthSelection(month)}
-                                className={`wb-month-card-3 tabular-nums ${selected ? 'is-selected' : ''} ${monthDisabled ? 'is-disabled' : ''}`}
+                                title={month}
+                                badge={spanDays > 0 ? `共 ${spanDays} 天` : '不可选'}
+                                badgeTone={monthDisabled ? 'neutral' : 'primary'}
+                                body={tipBody}
+                                maxWidth={260}
                               >
-                                <span className="wb-month-chip-left">
+                                <button
+                                  type="button"
+                                  role="radio"
+                                  disabled={monthDisabled}
+                                  aria-checked={selected}
+                                  onClick={() => applyMonthSelection(month)}
+                                  className={`wb-month-card-3 is-compact-pill tabular-nums ${selected ? 'is-selected' : ''} ${monthDisabled ? 'is-disabled' : ''}`}
+                                >
                                   <span className="wb-month-check-box is-radio" aria-hidden="true" />
                                   <span className="wb-month-card-title">{month}</span>
-                                </span>
-                                <span className="wb-month-chip-range">
-                                  {expectedStart.slice(5)} ~ {expectedEnd.slice(5)}
-                                </span>
-                              </button>
+                                </button>
+                              </HoverDetailCard>
                             );
                           })}
                           </div>
@@ -3362,11 +3021,6 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                               {xiaoxiangFirst} 至 {dailyDate}，系统自动逐日抓取并合并，每类资料输出一个文件。
                             </span>
                           </div>
-                        )}
-                        {blueOnly && (
-                          <p className="mt-2.5 text-xs leading-relaxed text-[var(--wbx-text-muted)]">
-                            已选月份：{resolvedLanorangeMonths.join('、')}；勾选「价格档案」时按所选月份导出，其余人事表导出全量最新档案。
-                          </p>
                         )}
                         {isMultiBatchMonthSubmit && (
                           <p className="mt-2.5 text-xs leading-relaxed text-[var(--wbx-primary)]">
@@ -3415,7 +3069,8 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                     </div>
                     {/* @wbx:steps2-end */}
                   </>
-                )}
+                  );
+                })()}
 
                 {platform === 'payout' && (() => {
                   const payoutRuns = runs.filter(run => run.datasets.some(isPayoutPlatform)).slice(0, 5);
@@ -3563,7 +3218,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                     )}
                     <div className="wbx-rail__fact">
                       <dt>处理城市</dt>
-                      <dd title={(railBlueOnly && !mdrOnly ? blueCities : cities).join('、')}>
+                      <dd title={cities.join('、')}>
                         {datasets.length === 0 ? (
                           <span className="wbx-rail__pending-hint">待选资料后配置</span>
                         ) : railSummary.cityLabel === '未选择城市' ? (
@@ -3812,12 +3467,12 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                     onSelectReport?.(genId);
                     onTaskKindChange?.('generate');
                   } else {
-                    if (nextDatasets.some(isBaize) || nextDatasets.some(isBenlai)) {
+                    if (nextDatasets.some(isBaize)) {
                       onSelectPlatform?.('payout');
                     } else if (nextDatasets.some(isXiaoxiang)) {
                       onSelectPlatform?.('xiaoxiang');
-                    } else if (nextDatasets.some(isLanorange)) {
-                      onSelectPlatform?.('lanorange');
+                    } else if (nextDatasets.some(isMdr)) {
+                      onSelectPlatform?.('lanorange_mdr');
                     } else {
                       onSelectPlatform?.('fengshen');
                     }
@@ -3839,7 +3494,6 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                   setRequestError('');
                   setView('create');
                 }}
-                onOpenPrice={onOpenPrice}
         onOpenAttempt={id => {
           setRequestError('');
           attemptOpenController.current?.abort();
@@ -3895,9 +3549,9 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     )}
     {waitingLogin && (
       <div className="rounded-lg bg-[var(--wbx-warn-soft)] border border-[var(--wbx-warn-border)] p-2.5 text-[var(--wbx-warn)] flex items-center justify-between gap-2">
-        <span>{selectedRun.datasets.some(id => isLanorange(id) || isBaize(id) || isBenlai(id) || isXiaoxiang(id)) ? '此任务需要来源认证。' : '完成风神登录后，任务将继续。'}</span>
-        {selectedRun.datasets.some(id => isLanorange(id) || isBaize(id) || isBenlai(id) || isXiaoxiang(id)) ? (
-          <button className={smallButton} onClick={() => window.dispatchEvent(new CustomEvent('workbench:connections', { detail: selectedRun.datasets.some(isBaize) ? 'baize' : selectedRun.datasets.some(isBenlai) ? 'benlai' : selectedRun.datasets.some(isXiaoxiang) ? 'xiaoxiang' : 'lanorange' }))}>完成验证</button>
+        <span>{selectedRun.datasets.some(id => isMdr(id) || isAbnormalRiders(id) || isBaize(id) || isXiaoxiang(id)) ? '此任务需要来源认证。' : '完成风神登录后，任务将继续。'}</span>
+        {selectedRun.datasets.some(id => isMdr(id) || isAbnormalRiders(id) || isBaize(id) || isXiaoxiang(id)) ? (
+          <button className={smallButton} onClick={() => window.dispatchEvent(new CustomEvent('workbench:connections', { detail: selectedRun.datasets.some(isBaize) ? 'baize' : selectedRun.datasets.some(isXiaoxiang) ? 'xiaoxiang' : 'lanorange_mdr' }))}>完成验证</button>
         ) : onOpenFengshenLogin ? (
           <button type="button" onClick={() => onOpenFengshenLogin(user.id)} className={smallButton}><KeyRound size={12} />打开风神登录</button>
         ) : null}
@@ -4051,9 +3705,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
         <div className="wb-preset-modal-content" onClick={e => e.stopPropagation()}>
           <div className="wb-preset-modal-header">
             <h3 id="custom-preset-title" className="wb-preset-modal-title">
-              {presetModal.mode === 'create'
-                ? (presetModal.type === 'region' ? '存为自定义城市片区' : '存为自定义场景包')
-                : (presetModal.type === 'region' ? '修改城市片区预设' : '修改业务场景包')}
+              {presetModal.mode === 'create' ? '存为自定义城市片区' : '修改城市片区预设'}
             </h3>
             <button
               type="button"
@@ -4066,49 +3718,26 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
           </div>
 
           <div className="wb-preset-modal-summary">
-            {presetModal.type === 'region' ? (
-              <div>
-                <div className="font-medium text-[var(--wbx-text-secondary)] mb-1">
-                  {presetModal.mode === 'create' ? '将包含以下已选城市：' : '当前预设所含城市：'}
-                </div>
-                <div className="text-xs text-[var(--wbx-text-secondary)] break-words leading-relaxed">
-                  {(presetModal.mode === 'create' ? (blueOnly ? blueCities : cities) : (presetModal.cities || [])).join('、') || '（未选城市）'}
-                </div>
-                {presetModal.mode === 'edit' && (
-                  <label className="flex items-center gap-2 mt-2 pt-2 border-t border-[var(--wbx-border)] text-xs text-[var(--wbx-primary)] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={!!presetModal.syncWithCurrentSelection}
-                      disabled={!(blueOnly ? blueCities : cities).length}
-                      onChange={e => setPresetModal(prev => prev ? { ...prev, syncWithCurrentSelection: e.target.checked } : null)}
-                      className="rounded text-[var(--wbx-primary)] focus:ring-[var(--wbx-primary-soft)]"
-                    />
-                    <span>以当前已勾选的 {(blueOnly ? blueCities : cities).length} 个城市覆盖更新此预设</span>
-                  </label>
-                )}
+            <div>
+              <div className="font-medium text-[var(--wbx-text-secondary)] mb-1">
+                {presetModal.mode === 'create' ? '将包含以下已选城市：' : '当前预设所含城市：'}
               </div>
-            ) : (
-              <div>
-                <div className="font-medium text-[var(--wbx-text-secondary)] mb-1">
-                  {presetModal.mode === 'create' ? '将包含以下已选资料：' : '当前预设所含资料：'}
-                </div>
-                <div className="text-xs text-[var(--wbx-text-secondary)] break-words leading-relaxed">
-                  {(presetModal.mode === 'create' ? datasets : (presetModal.datasets || [])).map(datasetLabel).join('、') || '（未选资料）'}
-                </div>
-                {presetModal.mode === 'edit' && (
-                  <label className="flex items-center gap-2 mt-2 pt-2 border-t border-[var(--wbx-border)] text-xs text-[var(--wbx-primary)] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={!!presetModal.syncWithCurrentSelection}
-                      disabled={!datasets.length}
-                      onChange={e => setPresetModal(prev => prev ? { ...prev, syncWithCurrentSelection: e.target.checked } : null)}
-                      className="rounded text-[var(--wbx-primary)] focus:ring-[var(--wbx-primary-soft)]"
-                    />
-                    <span>以当前已勾选的 {datasets.length} 类资料覆盖更新此预设</span>
-                  </label>
-                )}
+              <div className="text-xs text-[var(--wbx-text-secondary)] break-words leading-relaxed">
+                {(presetModal.mode === 'create' ? cities : (presetModal.cities || [])).join('、') || '（未选城市）'}
               </div>
-            )}
+              {presetModal.mode === 'edit' && (
+                <label className="flex items-center gap-2 mt-2 pt-2 border-t border-[var(--wbx-border)] text-xs text-[var(--wbx-primary)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={!!presetModal.syncWithCurrentSelection}
+                    disabled={!cities.length}
+                    onChange={e => setPresetModal(prev => prev ? { ...prev, syncWithCurrentSelection: e.target.checked } : null)}
+                    className="rounded text-[var(--wbx-primary)] focus:ring-[var(--wbx-primary-soft)]"
+                  />
+                  <span>以当前已勾选的 {cities.length} 个城市覆盖更新此预设</span>
+                </label>
+              )}
+            </div>
           </div>
 
           <div className="space-y-1.5">
@@ -4120,7 +3749,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
               type="text"
               autoFocus
               maxLength={15}
-              placeholder={presetModal.type === 'region' ? '例如：大湾区核心、包邮区三城' : '例如：阿信日常对账、离职清算包'}
+              placeholder="例如：大湾区核心、包邮区三城"
               value={presetModal.label}
               onChange={e => setPresetModal(prev => prev ? { ...prev, label: e.target.value } : null)}
               onKeyDown={e => {
@@ -4128,29 +3757,14 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                   const trimmed = presetModal.label.trim();
                   if (!trimmed) return;
                   if (presetModal.mode === 'create') {
-                    if (presetModal.type === 'region') {
-                      const cur = blueOnly ? blueCities : cities;
-                      const next = [...regionPresets, { id: `custom_reg_${Date.now()}`, label: trimmed, cities: [...cur] }];
-                      saveRegionPresetsToStorage(next);
-                    } else {
-                      const next = [...scenarioPresets, { id: `custom_scen_${Date.now()}`, label: trimmed, title: datasets.map(datasetLabel).join(' + '), datasets: [...datasets] }];
-                      saveScenarioPresetsToStorage(next);
-                    }
+                    const next = [...regionPresets, { id: `custom_reg_${Date.now()}`, label: trimmed, cities: [...cities] }];
+                    saveRegionPresetsToStorage(next);
                   } else if (presetModal.id) {
-                    if (presetModal.type === 'region') {
-                      const cur = blueOnly ? blueCities : cities;
-                      const targetCities = presetModal.syncWithCurrentSelection && cur.length > 0
-                        ? [...cur]
-                        : (presetModal.cities || []);
-                      const next = regionPresets.map(p => p.id === presetModal.id ? { ...p, label: trimmed, cities: targetCities } : p);
-                      saveRegionPresetsToStorage(next);
-                    } else {
-                      const targetDatasets = presetModal.syncWithCurrentSelection && datasets.length > 0
-                        ? [...datasets]
-                        : (presetModal.datasets || []);
-                      const next = scenarioPresets.map(s => s.id === presetModal.id ? { ...s, label: trimmed, datasets: targetDatasets, title: targetDatasets.map(datasetLabel).join(' + ') } : s);
-                      saveScenarioPresetsToStorage(next);
-                    }
+                    const targetCities = presetModal.syncWithCurrentSelection && cities.length > 0
+                      ? [...cities]
+                      : (presetModal.cities || []);
+                    const next = regionPresets.map(p => p.id === presetModal.id ? { ...p, label: trimmed, cities: targetCities } : p);
+                    saveRegionPresetsToStorage(next);
                   }
                   setPresetModal(null);
                 } else if (e.key === 'Escape') {
@@ -4167,11 +3781,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                 type="button"
                 className="mr-auto inline-flex items-center gap-1 text-xs text-[var(--wbx-danger)] hover:text-[var(--wbx-danger)] hover:bg-[var(--wbx-danger-soft)] px-2.5 py-1.5 rounded transition-colors"
                 onClick={() => {
-                  if (presetModal.type === 'region') {
-                    saveRegionPresetsToStorage(regionPresets.filter(r => r.id !== presetModal.id));
-                  } else {
-                    saveScenarioPresetsToStorage(scenarioPresets.filter(s => s.id !== presetModal.id));
-                  }
+                  saveRegionPresetsToStorage(regionPresets.filter(r => r.id !== presetModal.id));
                   setPresetModal(null);
                 }}
               >
@@ -4194,29 +3804,14 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                 const trimmed = presetModal.label.trim();
                 if (!trimmed) return;
                 if (presetModal.mode === 'create') {
-                  if (presetModal.type === 'region') {
-                    const cur = blueOnly ? blueCities : cities;
-                    const next = [...regionPresets, { id: `custom_reg_${Date.now()}`, label: trimmed, cities: [...cur] }];
-                    saveRegionPresetsToStorage(next);
-                  } else {
-                    const next = [...scenarioPresets, { id: `custom_scen_${Date.now()}`, label: trimmed, title: datasets.map(datasetLabel).join(' + '), datasets: [...datasets] }];
-                    saveScenarioPresetsToStorage(next);
-                  }
+                  const next = [...regionPresets, { id: `custom_reg_${Date.now()}`, label: trimmed, cities: [...cities] }];
+                  saveRegionPresetsToStorage(next);
                 } else if (presetModal.id) {
-                  if (presetModal.type === 'region') {
-                    const cur = blueOnly ? blueCities : cities;
-                    const targetCities = presetModal.syncWithCurrentSelection && cur.length > 0
-                      ? [...cur]
-                      : (presetModal.cities || []);
-                    const next = regionPresets.map(p => p.id === presetModal.id ? { ...p, label: trimmed, cities: targetCities } : p);
-                    saveRegionPresetsToStorage(next);
-                  } else {
-                    const targetDatasets = presetModal.syncWithCurrentSelection && datasets.length > 0
-                      ? [...datasets]
-                      : (presetModal.datasets || []);
-                    const next = scenarioPresets.map(s => s.id === presetModal.id ? { ...s, label: trimmed, datasets: targetDatasets, title: targetDatasets.map(datasetLabel).join(' + ') } : s);
-                    saveScenarioPresetsToStorage(next);
-                  }
+                  const targetCities = presetModal.syncWithCurrentSelection && cities.length > 0
+                    ? [...cities]
+                    : (presetModal.cities || []);
+                  const next = regionPresets.map(p => p.id === presetModal.id ? { ...p, label: trimmed, cities: targetCities } : p);
+                  saveRegionPresetsToStorage(next);
                 }
                 setPresetModal(null);
               }}

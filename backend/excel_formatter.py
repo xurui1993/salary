@@ -19,7 +19,7 @@ HEADER_FILL_ARGB = 'FFF8CBAD'
 MIN_COL_WIDTH = 10.0
 MAX_COL_WIDTH = 48.0
 WIDTH_SAMPLE_ROWS = 500
-STREAM_THRESHOLD_BYTES = 5 * 1024 * 1024  # 5 MB 以上走流式写盘，保证大表速度
+STREAM_THRESHOLD_BYTES = 1536 * 1024  # 1.5 MB 以上走流式写盘，保证大表速度与低内存
 
 DEFAULT_FONT = Font(name=FONT_NAME, size=FONT_SIZE, bold=False, color='FF000000')
 HEADER_FONT = Font(name=FONT_NAME, size=FONT_SIZE, bold=False, color='FF000000')
@@ -55,6 +55,7 @@ def _apply_column_widths(ws, widths: dict[int, float]) -> None:
 
 def _format_standard_xlsx(path: Path) -> None:
     wb = load_workbook(path)
+    tmp_path = None
     try:
         for ws in wb.worksheets:
             if ws.sheet_state != 'visible':
@@ -81,19 +82,26 @@ def _format_standard_xlsx(path: Path) -> None:
         handle, tmp_name = tempfile.mkstemp(prefix='.fmt_', suffix='.xlsx', dir=path.parent)
         os.close(handle)
         tmp_path = Path(tmp_name)
-        try:
-            wb.save(tmp_path)
-            os.replace(tmp_path, path)
-        except BaseException:
+        wb.save(tmp_path)
+    except BaseException:
+        if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
-            raise
+        raise
     finally:
         wb.close()
+    # Windows 上必须先关闭源工作簿句柄，再原子替换目标文件，避免 WinError 5
+    try:
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def _format_streaming_xlsx(path: Path) -> None:
     src = load_workbook(path, read_only=True, data_only=False)
     dst = Workbook(write_only=True)
+    tmp_path = None
+    has_sheets = False
     try:
         for sheet in src.worksheets:
             if sheet.sheet_state != 'visible':
@@ -135,20 +143,26 @@ def _format_streaming_xlsx(path: Path) -> None:
                 _emit(vals, is_header=(idx == 0))
             for row in rows_iter:
                 _emit([(c.value, c.number_format, c.data_type) for c in row], is_header=False)
-        if not dst.worksheets:
-            return
-        handle, tmp_name = tempfile.mkstemp(prefix='.fmt_', suffix='.xlsx', dir=path.parent)
-        os.close(handle)
-        tmp_path = Path(tmp_name)
-        try:
+        has_sheets = bool(dst.worksheets)
+        if has_sheets:
+            handle, tmp_name = tempfile.mkstemp(prefix='.fmt_', suffix='.xlsx', dir=path.parent)
+            os.close(handle)
+            tmp_path = Path(tmp_name)
             dst.save(tmp_path)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+    finally:
+        src.close()
+        dst.close()
+    if has_sheets and tmp_path is not None:
+        # Windows 上必须等 src.close() 释放只读 zip 句柄后再原子替换目标文件
+        try:
             os.replace(tmp_path, path)
         except BaseException:
             tmp_path.unlink(missing_ok=True)
             raise
-    finally:
-        src.close()
-        dst.close()
 
 
 def _convert_csv_to_xlsx(src_path: Path, dst_path: Path) -> Path:

@@ -81,10 +81,6 @@ def export_once(session, source, path, params, output, cancelled):
     try:
         url = 'https://' + SOURCES[source]['host'] + '/prod-api/' + path
         data = params
-        if source == 'lanorange':
-            # Match the official cI() form serializer, including its final '&'.
-            data = urlencode(params, doseq=True)
-            if data: data += '&'
         with session.post(url, data=data, stream=True, timeout=(20, 180), allow_redirects=False,
                           headers={'Content-Type': 'application/x-www-form-urlencoded',
                                    'Accept': 'application/json, text/plain, */*'}) as response:
@@ -196,35 +192,31 @@ class BindingSources:
             self.results['baize'] = file
             return file
 
-    def benlai(self):
-        """全量本来人力灵工资料与实时签约城市；按运行缓存，避免逐城市重复导出。"""
-        if 'benlai' in self.results: return self.results['benlai']
-        from benlai_sources import BenlaiSources
-        file = BenlaiSources(self.root / 'benlai', self.log, self.cancelled).employees()
-        cities = json.loads((Path(file).parent / 'signing_cities.json').read_text(encoding='utf-8'))['cities']
-        self.results['benlai'] = (file, cities)
-        return self.results['benlai']
-
     def proxies(self, month):
-        key = 'lanorange:' + month
+        key = 'lanorange_mdr:' + month
         if key in self.results: return self.results[key]
-        with authenticated('lanorange', self.log, self.cancelled) as session:
-            params = {'replaceMonth': month, 'pageNum': 1, 'pageSize': 10}
-            before = query(session, 'lanorange', 'info/riderSalaryReplace/list', params)
-            total = before.get('total')
-            if type(total) is not int or total < 0: raise BillCollectionError('蓝橙代领查询总数无效')
-            self.log('[下载] 正在通过蓝橙 HTTP 接口导出对应月份代领原始资料')
-            file = export_once(session, 'lanorange', 'info/riderSalaryReplace/export', params,
-                               self.root / 'lanorange' / month / '薪资代领.xlsx', self.cancelled)
+        from lanorange_mdr_download import _json as mdr_json, _export as mdr_export, _extract_total as mdr_total
+        with authenticated('lanorange_mdr', self.log, self.cancelled) as session:
+            params = [('proxyMonth', month)]
+            page = mdr_json(session, '/admin/rider/commission-proxy/page',
+                            params + [('pageNum', '1'), ('pageSize', '10')], self.log)
+            total = mdr_total(page)
+            if type(total) is not int or total < 0: raise BillCollectionError('新蓝橙佣金代领查询总数无效')
+            self.log('[下载] 正在通过新蓝橙 HTTP 接口导出对应月份佣金代领原始资料')
+            target_dir = self.root / 'lanorange_mdr' / month
+            target_dir.mkdir(parents=True, exist_ok=True)
+            file = mdr_export(session, '/admin/rider/commission-proxy/export', params,
+                              target_dir / '薪资代领.xlsx', self.cancelled)
             from salary_bind_processor import _read_file_fast
             frame = _read_file_fast(str(file))
-            required = {'城市名称', '代领月份', '流程状态', '启停用', '代领人身份证'}
-            if not required.issubset(frame.columns) or len(frame) != total:
-                raise BillCollectionError('蓝橙原始导出表头或行数与当月查询不一致，未生成绑定')
-            if not frame['代领月份'].astype(str).str[:7].eq(month).all():
-                raise BillCollectionError('蓝橙导出包含非目标月份资料，未生成绑定')
-            atomic_json(file.parent / 'manifest.json', {'status': 'success', 'month': month, 'rows': len(frame),
-                         'transport': 'http', 'scope': 'all_cities_month',
+            cols = {str(c).strip() for c in frame.columns}
+            required = {'城市名称', '代领月份', '流程状态', '启停用', '骑手身份证号', '代领人身份证号'}
+            if not required.issubset(cols) or len(frame) != total:
+                raise BillCollectionError('新蓝橙佣金代领原始导出表头或行数与当月查询不一致，未生成绑定')
+            if total > 0 and not frame['代领月份'].astype(str).str[:7].eq(month).all():
+                raise BillCollectionError('新蓝橙佣金代领导出包含非目标月份资料，未生成绑定')
+            atomic_json(file.parent / 'manifest.json', {'status': 'success', 'source': 'lanorange_mdr',
+                         'month': month, 'rows': len(frame), 'transport': 'http', 'scope': 'all_cities_month',
                          'approval_filter': 'local_enabled_approved_or_pending_approved_first'})
             self.results[key] = file
             return file

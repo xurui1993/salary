@@ -1,8 +1,8 @@
-import { isBaize, isBenlai, datasetGroup } from './downloadCenterLogic';
+import { isBaize, datasetGroup } from './downloadCenterLogic';
 import { inferTaskKind, isGenerator } from './taskCatalog';
 import { downloadModuleLabels, type DownloadModuleId } from './platformCatalog';
 
-export type DownloadPlatform = 'fengshen' | 'lanorange' | 'lanorange_mdr' | 'payout' | 'xiaoxiang';
+export type DownloadPlatform = 'fengshen' | 'lanorange_mdr' | 'payout' | 'xiaoxiang';
 export type RecordModule = DownloadPlatform | 'generate';
 
 /**
@@ -28,30 +28,16 @@ export const DOWNLOAD_PLATFORMS: Array<{
   {
     id: 'fengshen',
     ...moduleLabels('fengshen'),
-    badgeLabel: '闪购账单与考勤明细',
-    desc: '配送费、违规扣款、UB账单、风控运单与考勤源表采集',
+    badgeLabel: '闪购账单、考勤与天津商翼',
+    desc: '配送费、违规扣款、UB账单、风控运单、考勤源表及天津商翼员工档案采集',
     iconKey: 'compass',
-  },
-  {
-    id: 'lanorange',
-    ...moduleLabels('lanorange'),
-    badgeLabel: '原雷神人事与价格',
-    desc: '骑手人事档案、兼职价格、离职/批量离职与请假全量表',
-    iconKey: 'layers',
   },
   {
     id: 'lanorange_mdr',
     ...moduleLabels('lanorange_mdr'),
-    badgeLabel: '蓝橙新系统',
+    badgeLabel: '蓝橙系统',
     desc: '骑手档案、离职请假、兼全职变更、佣金代领与兼职价格档案原始导出',
     iconKey: 'building-2',
-  },
-  {
-    id: 'payout',
-    ...moduleLabels('payout'),
-    badgeLabel: '白泽商翼 + 本来人力',
-    desc: '商翼员工档案与本来人力灵工签约档案全站直采',
-    iconKey: 'users-round',
   },
   {
     id: 'xiaoxiang',
@@ -64,15 +50,15 @@ export const DOWNLOAD_PLATFORMS: Array<{
 
 export function moduleAcceptsDataset(id: string, platform: DownloadPlatform): boolean {
   if (inferTaskKind([id]) !== 'download') return false;
-  if (platform === 'payout') return isBaize(id) || isBenlai(id);
+  if (platform === 'fengshen') return datasetGroup(id) === 'fengshen' || isBaize(id);
+  if (platform === 'payout') return isBaize(id);
   return datasetGroup(id) === platform;
 }
 
 export function inferDatasetPlatform(id: string): DownloadPlatform {
-  if (isBaize(id) || isBenlai(id)) return 'payout';
+  if (isBaize(id)) return 'fengshen';
   if (datasetGroup(id) === 'xiaoxiang') return 'xiaoxiang';
   if (!isGenerator(id) && datasetGroup(id) === 'lanorange_mdr') return 'lanorange_mdr';
-  if (!isGenerator(id) && datasetGroup(id) === 'lanorange') return 'lanorange';
   return 'fengshen';
 }
 
@@ -86,7 +72,6 @@ export function toggleCrossPlatformDataset(currentIds: string[], targetId: strin
 export function groupDatasetsByPlatform(datasetIds: string[]): Record<DownloadPlatform, string[]> {
   const grouped: Record<DownloadPlatform, string[]> = {
     fengshen: [],
-    lanorange: [],
     lanorange_mdr: [],
     payout: [],
     xiaoxiang: [],
@@ -112,6 +97,7 @@ const FENGSHEN_NO_DATE_DATASETS = new Set([
   'invitation_records',
   'rider_info',
   'goods_rent',
+  'baize_employees',
 ]);
 
 export function computeDynamicScopeRequirements(
@@ -138,7 +124,7 @@ export function computeDynamicScopeRequirements(
       needsDate: false,
       needsSeparationRule: false,
       autoScopeBadge: '全站全城 · 实时全量快照',
-      autoScopeDesc: '白泽商翼与本来人力均按账号授权范围全量直采最新档案，无需配置城市或月份账期。',
+      autoScopeDesc: '白泽商翼按账号授权范围全量直采最新员工档案，无需配置城市或月份账期。',
     };
   }
 
@@ -153,22 +139,7 @@ export function computeDynamicScopeRequirements(
       autoScopeBadge: needsDate ? null : '账号授权范围 · 城市必选',
       autoScopeDesc: needsDate
         ? null
-        : '新蓝橙所选资料按账号授权范围导出：请选择城市；价格档案与佣金代领按月份筛选，其余资料导出最新全量。',
-    };
-  }
-
-  if (platform === 'lanorange') {
-    const needsDate = platformDatasets.includes('lanorange_part_price');
-    return {
-      hasSelection: true,
-      needsCity: true,
-      cityOptional: true,
-      needsDate,
-      needsSeparationRule: false,
-      autoScopeBadge: needsDate ? null : '全量最新人事档案 · 免选月份',
-      autoScopeDesc: needsDate
-        ? null
-        : '当前所选蓝橙人事表均按最新全量状态导出，无需选择月份；可按需筛选合作城市或直接默认全城导出。',
+        : '蓝橙所选资料按账号授权范围导出：请选择城市；价格档案与佣金代领按月份筛选，其余资料导出最新全量。',
     };
   }
 
@@ -191,10 +162,23 @@ export function computeDynamicScopeRequirements(
     };
   }
 
-  // fengshen (raw collection datasets only; business reports live in dedicated 业务报表 module)
+  // fengshen (raw collection datasets + 天津商翼 baize_employees)
+  const baizeOnly = platformDatasets.every(id => isBaize(id));
+  if (baizeOnly) {
+    return {
+      hasSelection: true,
+      needsCity: false,
+      cityOptional: false,
+      needsDate: false,
+      needsSeparationRule: false,
+      autoScopeBadge: '天津商翼 · 全站实时全量快照',
+      autoScopeDesc: '「天津商翼」按白泽商翼账号授权范围全量直采最新员工档案，无需配置城市或月份账期。',
+    };
+  }
 
-  const needsDate = platformDatasets.some(id => !FENGSHEN_NO_DATE_DATASETS.has(id));
-  const merchantOnly = platformDatasets.every(id => id === 'invitation_records' || id === 'attendance_detail');
+  const nonBaize = platformDatasets.filter(id => !isBaize(id));
+  const needsDate = nonBaize.some(id => !FENGSHEN_NO_DATE_DATASETS.has(id));
+  const merchantOnly = nonBaize.every(id => id === 'invitation_records' || id === 'attendance_detail');
 
   return {
     hasSelection: true,
@@ -204,7 +188,7 @@ export function computeDynamicScopeRequirements(
     needsSeparationRule: !merchantOnly,
     autoScopeBadge: !needsDate ? '当前快照资料 · 免选月份账期' : null,
     autoScopeDesc: !needsDate
-      ? '当前所选资料（如骑手信息导出、物资租用登记、邀请记录）均为实时全量快照，仅需选择目标城市即可提交。'
+      ? '当前所选资料（如骑手信息导出、物资租用登记、邀请记录、天津商翼）均为实时全量快照，仅需选择目标城市即可提交。'
       : null,
   };
 }

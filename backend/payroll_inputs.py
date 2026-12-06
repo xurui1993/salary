@@ -217,9 +217,9 @@ def validate_upload(path, kind, readability_only=False):
         return
     def matches(row):
         columns = {re.sub(r'\s+', '', str(v or '')).lower() for v in row}
-        ids = {'骑手id', '风神id', '风神骑手id', '身份证', '身份证号', '骑手姓名'}
+        ids = {'骑手id', '风神id', '风神骑手id', '身份证', '身份证号', '骑手姓名', '姓名'}
         if kind == 'lanorange_part_price':
-            return bool(columns & ids) and bool(columns & {'价格', '单价', '蓝橙单价'})
+            return bool(columns & {'骑手id', '身份证号', '姓名'}) and ('兼职价格' in columns)
         if kind == 'payment_binding':
             return bool(columns & ids) and bool(columns & {'绑定情况', '绑定状态', '商翼绑定', '白泽绑定'})
         if kind in ('delivery_fee', 'penalty'):
@@ -430,7 +430,7 @@ def _xiaoxiang_date_chunks(start, end, max_days=31):
 def start_xiaoxiang_download(folder, state, manager):
     from datetime import date, datetime, timedelta
     from fengshen_orders import SHANGHAI
-    from lanorange_catalog import ALL_CITIES
+    from lanorange_mdr_catalog import ALL_CITIES
     from download_service import validate_request, covered_months, ValidationError
     plan = state['plan']
     owner = state.get('download_owner')
@@ -477,9 +477,9 @@ def start_xiaoxiang_download(folder, state, manager):
     configs.append(('rider_archive', {'cities': [ALL_CITIES], 'datasets': ['rider_archive'],
                                       'start': datetime.now(SHANGHAI).date().isoformat(),
                                       'end': datetime.now(SHANGHAI).date().isoformat()}))
-    configs.append(('lanorange_part_price', {'cities': [ALL_CITIES], 'datasets': ['lanorange_part_price'],
-                                             'start': first.isoformat(), 'end': last.isoformat(),
-                                             'lanorange_months': months}))
+    configs.append(('lcmdr_part_price', {'cities': [ALL_CITIES], 'datasets': ['lcmdr_part_price'],
+                                         'start': first.isoformat(), 'end': last.isoformat(),
+                                         'lanorange_months': months, 'task_kind': 'payroll_source'}))
     configs.append(('baize_employees', {'cities': [ALL_CITIES], 'datasets': ['baize_employees'],
                                         'start': datetime.now(SHANGHAI).date().isoformat(),
                                         'end': datetime.now(SHANGHAI).date().isoformat()}))
@@ -528,7 +528,10 @@ def start_download(folder, state, manager):
                                'datasets': ['delivery_fee'], 'refresh_history': True})
     # Optional order-window restrictions are evaluated per item by the executor;
     # they must not prevent collection of the mandatory delivery bill.
-    config['datasets'] = [kind for kind in LABELS if state['items'][kind]['status'] == 'pending']
+    config['datasets'] = [
+        'lcmdr_part_price' if kind == 'lanorange_part_price' else kind
+        for kind in LABELS if state['items'][kind]['status'] == 'pending'
+    ]
     if not config['datasets']:
         readiness(state)
         save(folder, state)
@@ -552,7 +555,7 @@ def start_download(folder, state, manager):
     if state.get('include_separation'):
         state.setdefault('job_scopes', {})[run['id']] = 'normal'
         for agency in state.get('separation_agencies', []):
-            extra = {**config, 'datasets': [k for k in config['datasets'] if k != 'lanorange_part_price'],
+            extra = {**config, 'datasets': [k for k in config['datasets'] if k not in ('lanorange_part_price', 'lcmdr_part_price')],
                      'include_separation': True, 'payroll_agencies': {plan['city']: agency}}
             separate = manager.create(state['download_owner'], extra, request_id='payroll_' + state['id'] + '_split_' + agency)
             if separate['id'] not in state['jobs']: state['jobs'].append(separate['id'])
@@ -579,6 +582,7 @@ XIAOXIANG_JOB_ITEMS = {
     'rider_order_detail': 'rider_orders',
     'rider_archive': 'rider_archive',
     'lanorange_part_price': 'lanorange_part_price',
+    'lcmdr_part_price': 'lanorange_part_price',
     'baize_employees': 'baize_source',
 }
 
@@ -658,7 +662,8 @@ def collect_finished(folder, state, manager):
     for job_id in state['jobs']:
         run = manager.get_run(state['download_owner'], job_id)
         for item in run['items']:
-            kind = item['dataset']
+            raw_dataset = item['dataset']
+            kind = 'lanorange_part_price' if raw_dataset == 'lcmdr_part_price' else raw_dataset
             if kind not in state['items'] or state['items'][kind]['status'] in ('ready', 'omitted'):
                 continue
             if item['status'] != 'success':
@@ -668,7 +673,7 @@ def collect_finished(folder, state, manager):
                     recovery_allowed=item.get('recovery', {}).get('mode') in ('resume_existing', 'retry_unsubmitted'),
                     run_id=job_id, recovery_reason=item.get('recovery', {}).get('reason', ''))
                 continue
-            candidates = [f for f in run['files'] if f['dataset'] == kind and not f.get('artifact_role')]
+            candidates = [f for f in run['files'] if f['dataset'] in (kind, raw_dataset) and not f.get('artifact_role')]
             if len(candidates) != 1:
                 state['items'][kind].update(status='failed', error='已完成任务缺少唯一成品')
                 continue
@@ -692,13 +697,14 @@ def collect_scoped(folder, state, manager):
         run = manager.get_run(state['download_owner'], job_id)
         scope = state['job_scopes'].get(job_id, 'normal')
         for item in run['items']:
-            if item['dataset'] in LABELS:
-                latest[(scope, item['dataset'])] = (job_id, run, item)
+            mapped = 'lanorange_part_price' if item['dataset'] == 'lcmdr_part_price' else item['dataset']
+            if mapped in LABELS:
+                latest[(scope, mapped)] = (job_id, run, item)
     for kind, value in state['items'].items():
         entries = []; errors = []
         for (scope, dataset), (job_id, run, item) in latest.items():
             if dataset != kind: continue
-            candidates = [f for f in run['files'] if f['dataset'] == kind and not f.get('artifact_role')]
+            candidates = [f for f in run['files'] if f['dataset'] in (kind, item['dataset']) and not f.get('artifact_role')]
             if item['status'] != 'success' or len(candidates) != 1:
                 errors.append((job_id, item));continue
             path, _ = manager.get_file(state['download_owner'], job_id, candidates[0]['id'])

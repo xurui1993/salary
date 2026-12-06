@@ -89,9 +89,9 @@ test('workbench writes preserve browser origin through the authenticated proxy',
 test('source metadata separates Xiaoxiang online download from manual payroll and keeps Baize standalone', () => {
   assert.deepEqual(
     SYSTEM_META.map(item => item.label),
-    ['风神', '蓝橙', '新蓝橙', '商翼', '灯塔', '本来人力', '灯塔手动'],
+    ['风神', '新蓝橙', '商翼', '灯塔', '本来人力', '灯塔手动'],
   );
-  assert.equal(SYSTEM_META.find(item => item.key === 'lanorange')?.businessLine, '原雷神');
+  assert.equal(SYSTEM_META.find(item => item.key === 'lanorange_mdr')?.businessLine, '新蓝橙人事管理系统');
   assert.match(SYSTEM_META.find(item => item.key === 'dengta')!.description, /手动上传/);
   assert.match(SYSTEM_META.find(item => item.key === 'baize')!.description, /独立下载/);
 });
@@ -378,15 +378,15 @@ const SAMPLE_NOTIFICATIONS: NotificationTaskItem[] = [
   },
   {
     id: 'n_lanorange_failed',
-    title: '蓝橙骑手档案 · 导出异常',
-    scopeText: '全部站点 · 蓝橙全量骑手原始档案',
+    title: '新蓝橙骑手档案 · 导出异常',
+    scopeText: '授权城市 · 新蓝橙骑手原始档案',
     periodText: '全量快照',
-    systemTag: '蓝橙',
+    systemTag: '新蓝橙',
     kind: 'download',
     status: 'failed',
     availableFiles: 0,
     claimed: false,
-    platformKey: 'lanorange',
+    platformKey: 'lanorange_mdr',
     createdAt: '30 分钟前',
     phaseText: '导出请求超时，请在任务中心重试或检查配置',
   },
@@ -614,8 +614,7 @@ test('buildExecutionRailSummary formats scope rows without duplicate date hints 
     xiaoxiangDated: false,
     xiaoxiangOnly: false,
     blueOnly: false,
-    baizeOnly: false,
-    benlaiOnly: true,
+    baizeOnly: true,
     merchantOnly: false,
     merchantSnapshotOnly: false,
     merchantDateValid: true,
@@ -923,7 +922,6 @@ test('payout module multi-selects baize and benlai together and computes dual-ba
     xiaoxiangOnly: false,
     blueOnly: false,
     baizeOnly: false,
-    benlaiOnly: false,
     payoutOnly: true,
     payoutBoth: true,
     merchantOnly: false,
@@ -950,7 +948,6 @@ test('payout module multi-selects baize and benlai together and computes dual-ba
     xiaoxiangOnly: false,
     blueOnly: false,
     baizeOnly: false,
-    benlaiOnly: false,
     payoutOnly: true,
     payoutBoth: false,
     merchantOnly: false,
@@ -975,7 +972,6 @@ test('payout module multi-selects baize and benlai together and computes dual-ba
     xiaoxiangOnly: false,
     blueOnly: false,
     baizeOnly: false,
-    benlaiOnly: false,
     abnormalRidersOnly: true,
     generatedCount: 1,
     rawCount: 0,
@@ -1059,8 +1055,8 @@ test('flat 2-module primary navigation and embedded sub-view headers reflect upd
     '标准模板中心',
   );
   assert.equal(
-    getPrimaryHeaderContext({ workspaceView: 'approval', taskKind: 'payroll', downloadPlatform: 'fengshen' }).title,
-    '价格审批',
+    getPrimaryHeaderContext({ workspaceView: 'history', taskKind: 'download', downloadPlatform: 'fengshen' }).title,
+    '任务中心',
   );
 });
 

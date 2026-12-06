@@ -160,36 +160,19 @@ export const PLATFORM_AUTH_REGISTRY: PlatformRegistryEntry[] = [
     ],
   },
   {
-    key: 'lanorange',
-    displayName: systemLabel('lanorange'),
-    shortName: '蓝橙',
-    businessLine: '原雷神人事审批系统',
-    scope: 'personal',
-    scopeLabel: '个人独立',
-    authMethodLabel: '钉钉扫码认证',
-    accent: 'amber',
-    usedByModules: ['蓝橙数据', '异常名单', '支付绑定', '价格审批'],
-    description: '骑手人事档案、兼职价格表、离职报备、请假记录及价格审批流转核心通道。',
-    probeDefs: [
-      { id: 'session', label: '钉钉会话', description: '蓝橙后台钉钉扫码绑定与令牌有效性' },
-      { id: 'archive', label: '人事档案', description: '全城骑手档案、离职请假及兼职价格读取权限' },
-      { id: 'approval', label: '价格审批', description: '本人待审单据同步与跨页批量审批接口' },
-    ],
-  },
-  {
     key: 'lanorange_mdr',
     displayName: systemLabel('lanorange_mdr'),
-    shortName: '新蓝橙',
-    businessLine: '新蓝橙人事管理系统',
+    shortName: '蓝橙',
+    businessLine: '蓝橙人事管理系统',
     scope: 'personal',
     scopeLabel: '个人独立',
     authMethodLabel: '账号密码 / 钉钉扫码',
     accent: 'cyan',
-    usedByModules: ['新蓝橙数据', '骑手档案', '兼全职变更', '佣金代领'],
-    description: '新蓝橙系统骑手档案、离职请假、兼全职变更、佣金代领与兼职价格档案采集通道。',
+    usedByModules: ['蓝橙数据', '业务报表', '兼职核算', '佣金代领'],
+    description: '蓝橙系统骑手档案、离职请假、兼全职变更、佣金代领与兼职价格档案采集通道。',
     probeDefs: [
-      { id: 'session', label: '系统会话', description: '新蓝橙后台登录凭证与会话有效性' },
-      { id: 'archive', label: '骑手档案', description: '新蓝橙骑手人事、离职请假与变更记录导出' },
+      { id: 'session', label: '系统会话', description: '蓝橙后台登录凭证与会话有效性' },
+      { id: 'archive', label: '骑手档案', description: '蓝橙骑手人事、离职请假与变更记录导出' },
       { id: 'price', label: '价格与佣金', description: '兼职价格档案与佣金代领数据拉取权限' },
     ],
   },
@@ -202,7 +185,7 @@ export const PLATFORM_AUTH_REGISTRY: PlatformRegistryEntry[] = [
     scopeLabel: '个人独立',
     authMethodLabel: '企业账号 + 算式验证码',
     accent: 'emerald',
-    usedByModules: ['发薪平台', '支付绑定', '兼职核算'],
+    usedByModules: ['风神数据（天津商翼）', '支付绑定', '兼职核算'],
     description: '白泽商翼全量员工档案实时采集，支持同时登录闪购与小象多套企业账户并秒级切换。',
     probeDefs: [
       { id: 'session', label: '企业会话', description: '白泽商翼企业账号登录与算式认证状态' },
@@ -225,23 +208,6 @@ export const PLATFORM_AUTH_REGISTRY: PlatformRegistryEntry[] = [
       { id: 'lighthouse', label: '灯塔主站', description: '美团 App 扫码认证与灯塔基础会话状态' },
       { id: 'stations', label: '站点目录', description: '灯塔配送站点目录与城市归属校验' },
       { id: 'board', label: '知了看板', description: '大象扫码连接知了看板与日维度骑手分析权限' },
-    ],
-  },
-  {
-    key: 'benlai',
-    displayName: systemLabel('benlai'),
-    shortName: '本来',
-    businessLine: '本来人力灵工发薪商户端',
-    scope: 'shared',
-    scopeLabel: '全局共享',
-    authMethodLabel: '手机号 + 短信验证码',
-    accent: 'indigo',
-    usedByModules: ['发薪平台', '支付绑定', '异常跟进'],
-    description: '全局共享发薪档案通道，实时拉取企业全量灵工签约档案与签约城市归属。',
-    probeDefs: [
-      { id: 'session', label: '商户会话', description: '本来人力商户端手机号与短信验证码登录态' },
-      { id: 'roster', label: '灵工名册', description: '企业全量灵工档案与签约状态拉取校验' },
-      { id: 'city_bind', label: '城市映射', description: '发薪平台绑定判定所需的签约城市字段读取' },
     ],
   },
 ];
@@ -518,25 +484,18 @@ export function resolveDynamicUsedByModules(
       resolveSubmoduleLabel('payroll:batches', '兼职核算', cfg),
     ];
   }
-  if (key === 'lanorange') {
-    return [
-      resolveSubmoduleLabel('platform:lanorange', '蓝橙数据', cfg),
-      resolveSubmoduleLabel('report:abnormal_riders', '异常名单', cfg),
-      resolveSubmoduleLabel('report:payment_binding', '支付绑定', cfg),
-      resolveSubmoduleLabel('workspace:approval', '价格审批', cfg),
-    ];
-  }
   if (key === 'lanorange_mdr') {
     return [
-      resolveSubmoduleLabel('platform:lanorange_mdr', '新蓝橙数据', cfg),
-      '骑手档案',
-      '兼全职变更',
-      '佣金代领',
+      resolveSubmoduleLabel('platform:lanorange_mdr', '蓝橙数据', cfg),
+      resolveSubmoduleLabel('report:payment_binding', '支付绑定', cfg),
+      resolveSubmoduleLabel('report:abnormal_followup', '异常跟进', cfg),
+      resolveSubmoduleLabel('report:abnormal_riders', '异常名单', cfg),
+      resolveSubmoduleLabel('payroll:batches', '兼职核算', cfg),
     ];
   }
   if (key === 'baize') {
     return [
-      resolveSubmoduleLabel('platform:payout', '发薪平台', cfg),
+      resolveSubmoduleLabel('platform:fengshen', '风神数据', cfg),
       resolveSubmoduleLabel('report:payment_binding', '支付绑定', cfg),
       resolveSubmoduleLabel('payroll:batches', '兼职核算', cfg),
     ];
@@ -549,7 +508,7 @@ export function resolveDynamicUsedByModules(
     ];
   }
   return [
-    resolveSubmoduleLabel('platform:payout', '发薪平台', cfg),
+    resolveSubmoduleLabel('platform:fengshen', '风神数据', cfg),
     resolveSubmoduleLabel('report:payment_binding', '支付绑定', cfg),
     resolveSubmoduleLabel('report:abnormal_followup', '异常跟进', cfg),
   ];

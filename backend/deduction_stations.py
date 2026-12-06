@@ -268,7 +268,7 @@ def _xiaoxiang(city, version):
                          'poi_id': _id(row['poiId']) if row.get('poiId') is not None else '',
                          'management_city': _text(row['managementCityName']) if row.get('managementCityName') else '',
                          'management_city_id': _id(row['managementCityId']) if row.get('managementCityId') is not None else ''})
-    from lanorange_catalog import SELECTABLE_CITIES
+    from lanorange_mdr_catalog import SELECTABLE_CITIES
     cities = sorted(
         [{'id': code, 'name': name} for code, name in cities.items()],
         key=lambda item: (0 if item['name'].rstrip('市') in SELECTABLE_CITIES else 1, item['name'], item['id']),

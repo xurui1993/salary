@@ -193,12 +193,10 @@ def _public(run):
 
 
 def _initial_items(config):
-    from lanorange_catalog import DATASETS as blue, ALL_CITIES, city_scoped
-    from download_service import expand_followup_datasets, GENERATOR_DEPENDENCIES
+    from lanorange_mdr_catalog import ALL_CITIES
+    from download_service import expand_followup_datasets
     datasets = expand_followup_datasets(config['datasets'])
-    items = [{'city': ALL_CITIES, 'dataset': kind, 'start': config['start'], 'end': config['end'],
-              'status': 'queued', 'phase': 'queued', 'error': '', 'submission_state': 'not_submitted'}
-             for kind in datasets if kind in blue and not city_scoped(config, kind)]
+    items = []
     if 'abnormal_riders' in datasets:
         # 异常骑手整理按「全部城市」生成一份工作簿，不进入按城市子项。
         items.append({'city': ALL_CITIES, 'dataset': 'abnormal_riders',
@@ -207,7 +205,6 @@ def _initial_items(config):
                       'submission_state': 'not_submitted'})
     for city in config["cities"]:
         for dataset in datasets:
-            if dataset in blue and not city_scoped(config, dataset): continue
             if dataset == 'abnormal_riders': continue
             periods = [(config["start"], config["end"])]
             if dataset in ("rider_monthly", "receive_account"):
@@ -239,18 +236,13 @@ def _initial_items(config):
 def delivery_scope_error(info, config, suffix):
     # 发布（download_service.publish）与注册校验（_file_entry）共用的范围/周期口径；
     # 新增伪城市或汇总件只需改这里，两侧同步生效。
-    from lanorange_catalog import DATASETS as blue, ALL_CITIES
+    from lanorange_mdr_catalog import DATASETS as mdr_datasets, ALL_CITIES
     from download_service import expand_followup_datasets
     is_summary = info.get('artifact_role') == 'summary'
     suffix = suffix.lower()
     summary_scope = (is_summary and info.get('city') == '多城市汇总' and info.get('dataset') == 'payment_binding'
                      and 'payment_binding' in config['datasets'] and len(config['cities']) > 1
                      and suffix == '.xlsx'
-                     and any(item['dataset'] == 'payment_binding' and item['start'] == info.get('start')
-                             and item['end'] == info.get('end') for item in _initial_items(config)))
-    summary_scope = summary_scope or (is_summary and info.get('city') in ('天津商翼', '本来人力')
-                     and info.get('dataset') == 'payment_binding'
-                     and 'payment_binding' in config['datasets'] and suffix == '.xlsx'
                      and any(item['dataset'] == 'payment_binding' and item['start'] == info.get('start')
                              and item['end'] == info.get('end') for item in _initial_items(config)))
     summary_scope = summary_scope or (is_summary and info.get('city') == '多城市汇总'
@@ -265,16 +257,21 @@ def delivery_scope_error(info, config, suffix):
                      and suffix == '.xlsx'
                      and any(item['dataset'] == 'rider_monthly' and item['start'] == info.get('start')
                              and item['end'] == info.get('end') for item in _initial_items(config)))
-    summary_scope = summary_scope or (is_summary and info.get('city') == '多城市汇总'
-                     and config.get('lanorange_by_city') and info.get('dataset') == 'lanorange_summary'
-                     and any(kind in blue for kind in config['datasets']) and len(config['cities']) > 1
-                     and suffix == '.xlsx' and info.get('start') == config['start'] and info.get('end') == config['end'])
     summary_scope = summary_scope or (is_summary and info.get('city') == '多城市'
                      and info.get('dataset') == 'invitation_summary'
                      and 'invitation_records' in config['datasets'] and len(config['cities']) > 1
                      and suffix == '.xlsx' and info.get('start') == config['start'] and info.get('end') == config['end'])
     allowed_datasets = set(expand_followup_datasets(config['datasets']))
-    global_scope = not is_summary and info.get('city') == ALL_CITIES and info.get('dataset') in blue and info.get('dataset') in allowed_datasets
+    summary_scope = summary_scope or (is_summary and info.get('city') == '多城市汇总'
+                     and info.get('dataset') in allowed_datasets and len(config['cities']) > 1
+                     and suffix == '.xlsx'
+                     and any(item['dataset'] == info.get('dataset')
+                             and item['start'] == info.get('start')
+                             and item['end'] == info.get('end')
+                             for item in _initial_items(config)))
+    global_scope = (not is_summary and info.get('city') == ALL_CITIES
+                    and info.get('dataset') in mdr_datasets
+                    and info.get('dataset') in allowed_datasets)
     merged_scope = (not is_summary and info.get('city') == '多城市' and info.get('dataset') == 'rider_detail'
                     and 'rider_detail' in allowed_datasets and len(config['cities']) > 1
                     and suffix == '.csv'
@@ -415,7 +412,7 @@ class DownloadManager:
         if config.get('payroll_agencies'): business_intent['payroll_agencies'] = config['payroll_agencies']
         if config.get('task_kind')=='payroll_source' and config.get('payroll_unified'):
             business_intent.update(payroll_unified=True,payroll_scope_mode=config.get('payroll_scope_mode','legacy'),payroll_scope_agencies=config.get('payroll_scope_agencies',[]))
-        config = json.loads(json.dumps({key: config[key] for key in ("cities", "datasets", "start", "end", "months", "lanorange_months", "order_export_concurrency")
+        config = json.loads(json.dumps({key: config[key] for key in ("cities", "datasets", "start", "end", "months", "lanorange_months", "mdr_projects", "order_export_concurrency")
                                        if key in config}, ensure_ascii=False))
         config.update(business_intent)
         if refresh_history:
@@ -517,6 +514,10 @@ class DownloadManager:
                 if request_id is not None:
                     connection.execute("INSERT INTO download_requests VALUES(?,?,?,?)", (owner, request_id, fingerprint, run_id))
                 self._record_recovery_heads(connection, run, config)
+            import sys
+            tc = sys.modules.get("task_center")
+            if tc is not None and hasattr(tc, "_invalidate_cache"):
+                tc._invalidate_cache()
             self._events[run_id] = threading.Event()
             self._queue.put(run_id)
         return _public(run)
@@ -694,38 +695,20 @@ class DownloadManager:
 
     def _lanorange_source(self, run, item, config=None):
         from binding_recovery import verified_file
-        from lanorange_catalog import source_directory, platform_months, source_filters
+        from lanorange_mdr_catalog import source_directory
         raw = source_directory(self._archive_directory(run), item['city'], item['dataset'])
         try:
             info = json.loads((raw / 'source_receipt.json').read_text(encoding='utf-8'))
-            months = platform_months(config or run, item['dataset'])
-            expected = source_filters(item['city'], months)
-            legacy = source_filters(item['city'])
-            if (info.get('dataset') != item['dataset'] or info.get('status') != 'validated'
-                    or info.get('filters') not in (expected, legacy)):
+            if info.get('dataset') != item['dataset'] or info.get('status') not in ('validated', 'empty'):
                 raise ValueError()
-            verified_file(raw, info)
+            if info.get('status') == 'validated':
+                verified_file(raw, info)
             return raw
         except (OSError, ValueError, KeyError, TypeError, RuntimeError):
-            raise DownloadResumeError('蓝橙原始资料未完整校验，不能恢复文件') from None
+            raise DownloadResumeError('新蓝橙原始资料未完整校验，不能恢复文件') from None
 
     def _lanorange_recovery_source(self, run, config, item):
-        try: return self._lanorange_source(run,item,config)
-        except DownloadResumeError:
-            if not config.get('lanorange_full_delivery'): raise
-        from lanorange_catalog import source_directory
-        raw=source_directory(self._archive_directory(run),item['city'],item['dataset'])
-        try:
-            if not raw.resolve().is_relative_to(self._archive_directory(run).resolve()):raise ValueError()
-            path=raw/'full_strategy.json'
-            if path.is_symlink() or path.stat().st_size>1024*1024: raise ValueError()
-            state=json.loads(path.read_text(encoding='utf-8'))
-            complete_original=state.get('phase')=='full' and (raw/'全量原表/source_receipt.json').is_file()
-            if state.get('version')!=1 or state.get('dataset')!=item['dataset'] or not (state.get('fallback_allowed') or complete_original):
-                raise ValueError()
-            return raw
-        except (OSError,ValueError,TypeError):
-            raise DownloadResumeError('蓝橙全量请求或分批回执未确认，不能自动重新提交') from None
+        return self._lanorange_source(run, item, config)
 
     def _binding_has_progress(self, run, item):
         root = self._archive_directory(run)
@@ -785,7 +768,7 @@ class DownloadManager:
             return {"mode": "blocked", "reason": "该项已有恢复任务正在执行，请查看下载记录"}
         if item.get("status") == "success":
             return {"mode": "blocked", "reason": "该项已在后续恢复任务完成，请领取已有成品"}
-        from lanorange_catalog import DATASETS as blue
+        from lanorange_mdr_catalog import DATASETS as mdr_datasets, source_directory as mdr_source_directory
         from fengshen_merchant_protocol import KINDS as merchant_kinds
         if item['dataset'] in merchant_kinds:
             try:
@@ -794,23 +777,20 @@ class DownloadManager:
             except DownloadResumeError as error:
                 if item.get('submission_state')=='not_submitted':return {'mode':'retry_unsubmitted','reason':'尚未提交导出，可重新读取当前商家资料'}
                 return {'mode':'blocked','reason':str(error)}
-        if item['dataset'] in blue:
+        if item['dataset'] in mdr_datasets:
             try:
                 self._lanorange_recovery_source(run, config, item)
-                return {'mode': 'resume_existing', 'reason': '复用已完成文件和分批回执，只补失败或未提交批次' if config.get('lanorange_full_delivery') else '已有完整原始文件，仅恢复归档，不重新导出'}
+                return {'mode': 'resume_existing', 'reason': '已有完整新蓝橙原始文件，仅恢复归档，不重新导出'}
             except DownloadResumeError:
                 try:
-                    from lanorange_catalog import source_directory
-                    raw = source_directory(self._archive_directory(run), item['city'], item['dataset'])
-                    if config.get('lanorange_full_delivery') and (raw/'full_strategy.json').exists():
-                        return {'mode':'blocked','reason':'全量请求状态或分批覆盖尚未确认，请查看后台回执；不会重复提交未知请求'}
+                    raw = mdr_source_directory(self._archive_directory(run), item['city'], item['dataset'])
                     if not (raw / 'http_submission.json').exists():
                         return {'mode': 'retry_unsubmitted', 'reason': '确认没有导出提交记录，可重新执行'}
-                    return {'mode': 'blocked', 'reason': '蓝橙导出已提交或结果未确认，请核对原始回执，避免重复导出'}
+                    return {'mode': 'blocked', 'reason': '新蓝橙导出已提交或结果未确认，请核对原始回执，避免重复导出'}
                 except Exception:
-                    return {'mode': 'blocked', 'reason': '蓝橙原始文件或归档暂不可访问'}
+                    return {'mode': 'blocked', 'reason': '新蓝橙原始文件或归档暂不可访问'}
             except Exception:
-                return {'mode': 'blocked', 'reason': '蓝橙原始文件或归档暂不可访问'}
+                return {'mode': 'blocked', 'reason': '新蓝橙原始文件或归档暂不可访问'}
         if item['dataset'] == 'payment_binding':
             try:
                 self._binding_materials(run, item)
@@ -1177,7 +1157,7 @@ class DownloadManager:
                 raise DownloadResumeError("子项不属于原任务")
             selected_cities = [city for city in config["cities"] if any(key[0] == city for key in keys)]
             if not selected_cities:
-                from lanorange_catalog import ALL_CITIES
+                from lanorange_mdr_catalog import ALL_CITIES
                 selected_cities = [ALL_CITIES]
             selected_datasets = [kind for kind in config["datasets"] if any(key[1] == kind for key in keys)]
             requested_config = {key: config[key] for key in ("cities", "datasets", "start", "end", "months")}
@@ -1186,15 +1166,10 @@ class DownloadManager:
             if config.get('lanorange_full_delivery'): requested_config['lanorange_full_delivery'] = True
             if config.get('xiaoxiang_all_dates'): requested_config['xiaoxiang_all_dates'] = True
             if config.get('merchant_by_city'): requested_config['merchant_by_city'] = True
-            for option in ('include_separation', 'exclude_separation', 'payroll_agencies', 'task_kind', 'generation_target', 'parent_batch_id', 'parent_workspace', 'order_export_concurrency', 'binding_platforms'):
+            for option in ('include_separation', 'exclude_separation', 'payroll_agencies', 'task_kind', 'generation_target', 'parent_batch_id', 'parent_workspace', 'order_export_concurrency'):
                 if option in config: requested_config[option] = config[option]
             requested_config.update(cities=selected_cities, datasets=selected_datasets,
                                     retry_of=run_id, retry_items=sorted(items, key=_key))
-            if requested_config.get('binding_platforms'):
-                selected = set(selected_cities)
-                requested_config['binding_platforms'] = {
-                    city: platform for city, platform in requested_config['binding_platforms'].items()
-                    if city in selected}
             if config.get("refresh_history"):
                 requested_config["refresh_history"] = True
             fingerprint = _fingerprint(requested_config)
@@ -1231,14 +1206,13 @@ class DownloadManager:
                 if existing_only and recovery["mode"] != "resume_existing":
                     raise DownloadResumeError("此入口仅恢复已提交的原平台任务，不会重新提交导出")
                 if recovery["mode"] == "resume_existing":
-                    from lanorange_catalog import DATASETS as blue
+                    from lanorange_mdr_catalog import DATASETS as mdr_datasets, source_key as mdr_source_key
                     from fengshen_merchant_protocol import KINDS as merchant_kinds
                     if item['dataset'] in merchant_kinds:
                         from fengshen_merchant_exports import source_key
                         merchant_sources[source_key(item['city'],item['dataset'])]=self._merchant_source(latest,latest_config,item)
-                    elif item['dataset'] in blue:
-                        from lanorange_catalog import source_key
-                        blue_sources[source_key(item['city'], item['dataset'])] = self._lanorange_recovery_source(latest, config, item)
+                    elif item['dataset'] in mdr_datasets:
+                        blue_sources[mdr_source_key(item['city'], item['dataset'])] = self._lanorange_recovery_source(latest, config, item)
                     elif item['dataset'] == 'payment_binding':
                         binding_materials[item['city'] + '|' + item['start'][:7]] = self._binding_materials(latest, item)
                     elif item["dataset"] == "rider_detail":
@@ -1593,7 +1567,6 @@ class DownloadManager:
                 "city": info["city"], "dataset": info["dataset"], "start": info.get("start", ""),
                 "end": info.get("end", ""), "bytes": path.stat().st_size,
                 **({'delivery_kind': info['delivery_kind']} if info.get('delivery_kind') in ('platform_original','system_merged') else {}),
-                **({'delivery_group': info['delivery_group']} if info.get('delivery_group') in ('天津商翼','本来人力') else {}),
                 **({'artifact_role': info['artifact_role']}
                    if info.get('artifact_role') in ('summary', 'problem_summary', 'problem_detail') else {}),
                 **({'record_hidden': True} if info.get('record_hidden') is True else {})}
@@ -1651,8 +1624,8 @@ class DownloadManager:
             return record_bundle(self,owner,run_id,city)
         with self._lock, self._connection() as connection:
             _, run = self._find(connection, owner, run_id)
-            from lanorange_catalog import ALL_CITIES, DATASETS as blue
-            blue_bundle = city == ALL_CITIES and any(entry['city'] == ALL_CITIES and entry['dataset'] in blue for entry in run['files'])
+            from lanorange_mdr_catalog import ALL_CITIES, DATASETS as mdr_datasets
+            blue_bundle = city == ALL_CITIES and any(entry['city'] == ALL_CITIES and entry['dataset'] in mdr_datasets for entry in run['files'])
             if city is not None and city not in run["cities"] and not blue_bundle:
                 raise DownloadNotFound("城市不属于本任务")
             entries = [entry for entry in run["files"] if city is None or entry["city"] == city]
@@ -1763,9 +1736,9 @@ class DownloadManager:
             run_dir = self._archive_directory(run, create=True, exclusive=True)
             # Mixed generators may return to platform collection later, so they
             # keep the serial lane and reserve the heavy-task slot up front.
-            from download_service import GENERATOR_DEPENDENCIES, LANORANGE_DATASETS
+            from download_service import GENERATOR_DEPENDENCIES, MDR_DATASETS
             selected = set(config['datasets'])
-            if selected.intersection(GENERATOR_DEPENDENCIES) and not selected.issubset(set(LANORANGE_DATASETS) | {'abnormal_riders'}):
+            if selected.intersection(GENERATOR_DEPENDENCIES) and not selected.issubset(set(MDR_DATASETS) | {'abnormal_riders'}):
                 from download_pipeline import reserve_local_work
                 reserve_local_work()
             result = self.executor_fn({**config, "owner": owner, "archive_created_at": run["created_at"], 'result_layout': run.get('result_layout', 1)},
@@ -1798,9 +1771,11 @@ class DownloadManager:
                 with compression(6):
                     from binding_summary import build_binding_summaries
                     summary_active = 'payment_binding' in summary_config['datasets'] and len(summary_config['cities']) > 1
-                    groups = sorted({file.get('delivery_group') for file in files
-                                     if file.get('dataset') == 'payment_binding'
-                                     and file.get('delivery_group') in ('天津商翼', '本来人力')})
+                    has_payment_binding = any(
+                        file.get('dataset') == 'payment_binding' and file.get('artifact_role') != 'summary'
+                        for file in files
+                    )
+                    want_binding_summary = summary_active and has_payment_binding
                     want_followup_summary = (
                         'abnormal_followup' in summary_config.get('datasets', ())
                         and len(summary_config.get('cities', ())) > 1
@@ -1810,9 +1785,7 @@ class DownloadManager:
                         and len(summary_config.get('cities', ())) > 1
                     )
                     platform_summaries = []
-                    if groups:
-                        platforms = {'天津商翼': ('商翼', '商翼绑定表'),
-                                     '本来人力': ('本来人力', '本来人力绑定表')}
+                    if want_binding_summary:
                         full_dir = run_dir / '原始资料' / '支付绑定平台表'
                         import multiprocessing
                         from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
@@ -1821,7 +1794,7 @@ class DownloadManager:
                             build_platform_summary,
                             build_rider_monthly_summary_process,
                         )
-                        # 多平台绑定汇总、异常跟进汇总与月度UB账单汇总均 CPU 密集且互不依赖，
+                        # 多城市绑定汇总、异常跟进汇总与月度UB账单汇总均 CPU 密集且互不依赖，
                         # 统一投入独立进程池并发执行，消除串行尾部等待。
                         process_context = multiprocessing.get_context('spawn')
                         cancel_fd, cancel_path = tempfile.mkstemp(prefix='summary-cancel-', suffix='.flag')
@@ -1831,18 +1804,17 @@ class DownloadManager:
                         base_files = list(files)
                         base_items = list(current['items'])
                         specs = []
-                        for group in groups:
-                            platform, sheet = platforms[group]
-                            source = full_dir / (sheet + '.xlsx')
-                            if not source.is_file():
-                                raise ValueError('缺少全量平台绑定表：' + sheet)
-                            specs.append({
-                                'root': str(run_dir), 'config': summary_config,
-                                'files': base_files, 'items': base_items,
-                                'platform': platform, 'summary_city': group,
-                                'shared_sheets': (sheet,), 'proof_suffix': '_' + group,
-                                'shared_sources': {sheet: str(source)}, 'cancel_file': cancel_path})
-                        log(f'[汇总] 正在并行生成 {len(specs)} 个平台汇总：' + '、'.join(groups))
+                        sheet = '商翼绑定表'
+                        source = full_dir / (sheet + '.xlsx')
+                        if not source.is_file():
+                            raise ValueError('缺少全量平台绑定表：' + sheet)
+                        specs.append({
+                            'root': str(run_dir), 'config': summary_config,
+                            'files': base_files, 'items': base_items,
+                            'platform': '商翼', 'summary_city': '多城市汇总',
+                            'shared_sheets': (sheet,), 'proof_suffix': '',
+                            'shared_sources': {sheet: str(source)}, 'cancel_file': cancel_path})
+                        log('[汇总] 正在生成多城市骑手支付绑定汇总成品')
                         if want_followup_summary:
                             log("[汇总] 正在合并异常骑手跟进成品")
                         if want_monthly_summary:

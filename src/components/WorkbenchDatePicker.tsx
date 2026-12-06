@@ -347,7 +347,7 @@ export function WorkbenchDatePicker({
           aria-expanded={open}
           disabled={disabled}
           onClick={() => !disabled && setOpen(prev => !prev)}
-          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-all cursor-pointer select-none whitespace-nowrap ${
+          className={`inline-flex h-[34px] items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-all cursor-pointer select-none whitespace-nowrap ${
             open || activeHighlight
               ? 'border-[var(--wbx-primary)] bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] font-semibold shadow-2xs'
               : 'border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] text-[var(--wbx-text-secondary)] font-medium hover:border-[var(--wbx-primary-border)] hover:bg-[var(--wbx-primary-soft-hover)] hover:text-[var(--wbx-primary)]'
@@ -369,7 +369,7 @@ export function WorkbenchDatePicker({
             </>
           )}
           <span className="tabular-nums tracking-tight">{compactRangeText}</span>
-          {triggerMeta.badgeText && (
+          {mode !== 'month' && triggerMeta.badgeText && (
             <span
               className={`rounded px-1.5 py-0.2 text-[11px] font-medium tabular-nums ${
                 open || activeHighlight

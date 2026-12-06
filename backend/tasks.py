@@ -266,7 +266,27 @@ async def run_raise_price_gen(salary_file, price_file):
         yield create_progress_event(0.3)
         yield create_log_event(f"-> 最新价格档案解析成功 (新主键: {len(price_mapping_idcard)} | ID规则数: {len(price_mapping_id)} | 姓名规则数: {len(price_mapping_name)})", "INFO")
         yield create_log_event(">>> 正在打开【工资表工作薄】进行单价替换...", "INFO")
-        await asyncio.sleep(0.1)
+        await asyncio.sleep(0.05)
+
+        from fast_price_refresh import apply_fast_price_refresh, can_use_fast_ooxml_refresh
+        if can_use_fast_ooxml_refresh(salary_file):
+            ok_fast, fast_msg, _fast_stats = await asyncio.to_thread(
+                apply_fast_price_refresh,
+                salary_file,
+                price_mapping_idcard,
+                price_mapping_id,
+                price_mapping_name,
+            )
+            if not ok_fast:
+                yield create_log_event(f">>> [错误] {fast_msg}", "ERROR")
+                yield create_finish_event("error", fast_msg)
+                return
+            yield create_progress_event(0.95)
+            yield create_log_event(f">>> 🎯 {fast_msg}", "SUCCESS")
+            yield create_progress_event(1.0)
+            yield create_log_event(f">>> 🎉 蓝橙单价重刷全部完成！新文件已覆盖: {os.path.basename(salary_file)}", "SUCCESS")
+            yield create_finish_event("success", "提审重刷完毕", salary_file)
+            return
 
         wb = openpyxl.load_workbook(salary_file)
         if "日单量" not in wb.sheetnames or "配送所得表" not in wb.sheetnames:
@@ -275,6 +295,59 @@ async def run_raise_price_gen(salary_file, price_file):
             return
 
         ws_daily = wb["日单量"]
+        from copy import copy as _copy_style
+        from openpyxl.styles import Font as _Font, PatternFill
+
+        def _norm_single_val(s):
+            s = s.strip()
+            if not s or s.lower() in ("none", "nan"):
+                return ""
+            try:
+                f = float(s)
+                if f.is_integer():
+                    return str(int(f))
+                return f"{f:.6f}".rstrip("0").rstrip(".")
+            except ValueError:
+                return s
+
+        def _norm_compare(val):
+            if val is None:
+                return ""
+            s = str(val).strip()
+            if not s or s.lower() in ("none", "nan"):
+                return ""
+            if ";" in s or "；" in s:
+                return ";".join(_norm_single_val(p) for p in re.split(r"[;；]", s) if p.strip())
+            return _norm_single_val(s)
+
+        def _fmt_price_label(val):
+            norm = _norm_compare(val)
+            return norm if norm else "无单价"
+
+        def _values_changed(old_val, new_val):
+            return _norm_compare(old_val) != _norm_compare(new_val)
+
+        def _is_summary_row(col1_val, col2_val, col3_val):
+            for v in (col1_val, col2_val, col3_val):
+                s = str(v or "").strip()
+                if any(k in s for k in ("合计", "总计", "小计")):
+                    return True
+            return False
+
+        def _is_red_cell_fill(cell):
+            fill = cell.fill
+            if fill is None or fill.fill_type in (None, "none"):
+                return False
+            for c in (fill.start_color, fill.fgColor):
+                rgb = str(getattr(c, "rgb", "") or "").upper()
+                if rgb in ("FFFF0000", "00FF0000", "FF0000"):
+                    return True
+            return False
+
+        def _mark_red_font(cell):
+            base_font = _copy_style(cell.font) if cell.font is not None else _Font()
+            base_font.color = "FFFF0000"
+            cell.font = base_font
         
         # 寻找列索引
         header_vals = [str(ws_daily.cell(row=1, column=c).value or "").strip() for c in range(1, ws_daily.max_column + 1)]
@@ -288,6 +361,7 @@ async def run_raise_price_gen(salary_file, price_file):
         rider_prices_dict = defaultdict(set)
         rider_price_dates_dict = defaultdict(lambda: defaultdict(list))
         no_price_records = []
+        daily_changed = 0
 
         for r_idx in range(2, ws_daily.max_row + 1):
             b_date_raw = str(ws_daily.cell(row=r_idx, column=date_col).value or "").strip()
@@ -317,7 +391,12 @@ async def run_raise_price_gen(salary_file, price_file):
 
             if not price or str(price).strip() == "" or str(price).lower() == "nan": price = "无单价"
 
-            ws_daily.cell(row=r_idx, column=price_col, value=price)
+            price_cell = ws_daily.cell(row=r_idx, column=price_col)
+            old_daily_price = price_cell.value
+            price_cell.value = price
+            if _values_changed(old_daily_price, price):
+                _mark_red_font(price_cell)
+                daily_changed += 1
             rider_key = f"{team_name}_{r_id}"
             rider_prices_dict[rider_key].add(str(price))
             rider_price_dates_dict[rider_key][str(price)].append(b_date)
@@ -372,49 +451,9 @@ async def run_raise_price_gen(salary_file, price_file):
                 elif "蓝橙单价" in cell_val: leishen_price_col_idx = c
 
         yield create_progress_event(0.5)
-        for r_idx in range(4, ws_income.max_row + 1):
-            team_val = str(ws_income.cell(row=r_idx, column=2).value or "").strip()
-            id_val = str(ws_income.cell(row=r_idx, column=3).value or "").replace('.0', '').strip()
-
-            if team_val or id_val:
-                lookup_key = f"{team_val}_{id_val}"
-                remark_parts = []
-
-                if lookup_key in noprice_lookup: remark_parts.append(noprice_lookup[lookup_key])
-
-                if lookup_key in rider_prices_dict:
-                    prices_set = rider_prices_dict[lookup_key]
-                    if len(prices_set) > 1:
-                        multi_price_remarks = []
-                        for p, d_list in rider_price_dates_dict[lookup_key].items():
-                            if p == "无单价": continue
-                            streak_str = format_dates_streak(d_list)
-                            multi_price_remarks.append(f"{streak_str}单价{p}元")
-                        if multi_price_remarks: remark_parts.append("；".join(multi_price_remarks))
-
-                    if "无单价" in prices_set: prices_set.remove("无单价")
-
-                    if leishen_price_col_idx != -1:
-                        if not prices_set: final_leishen_price = "无单价"
-                        else:
-                            prices_list = sorted(list(prices_set))
-                            if len(prices_list) == 1: final_leishen_price = to_numeric_if_possible(prices_list[0])
-                            else: final_leishen_price = ";".join([str(x) for x in prices_list])
-                        ws_income.cell(row=r_idx, column=leishen_price_col_idx, value=final_leishen_price)
-                else:
-                    if leishen_price_col_idx != -1: ws_income.cell(row=r_idx, column=leishen_price_col_idx, value="无单价")
-
-                if remark_col_idx != -1:
-                    if remark_parts: ws_income.cell(row=r_idx, column=remark_col_idx, value="；".join(remark_parts))
-                    else: ws_income.cell(row=r_idx, column=remark_col_idx, value="")
-
-        yield create_progress_event(0.7)
-        yield create_log_event(">>> 正在执行薪资方案比对及精准标红...", "SYSTEM")
-
-        from openpyxl.styles import PatternFill
-        red_fill = PatternFill(start_color="FFFF0000", end_color="FFFF0000", fill_type="solid")
+        income_price_changed = 0
+        income_remark_changed = 0
         no_fill = PatternFill(fill_type=None)
-        
         plan_col_idx = -1
         for r in range(1, min(6, ws_income.max_row + 1)):
             for c in range(1, ws_income.max_column + 1):
@@ -423,29 +462,58 @@ async def run_raise_price_gen(salary_file, price_file):
                     break
             if plan_col_idx != -1: break
 
-        if leishen_price_col_idx != -1 and plan_col_idx != -1:
-            def is_equal(v1, v2):
-                # 处理逻辑：is_equal 的主要执行逻辑
-                s1 = str(v1).strip() if v1 is not None else ""
-                s2 = str(v2).strip() if v2 is not None else ""
-                if s1 == s2: return True
-                try: return float(s1) == float(s2)
-                except: return False
+        for r_idx in range(4, ws_income.max_row + 1):
+            col1_val = ws_income.cell(row=r_idx, column=1).value
+            team_val = str(ws_income.cell(row=r_idx, column=2).value or "").strip()
+            id_val = str(ws_income.cell(row=r_idx, column=3).value or "").replace('.0', '').strip()
 
-            for r_idx in range(4, ws_income.max_row + 1):
-                cell_plan = ws_income.cell(row=r_idx, column=plan_col_idx)
-                cell_plan.fill = no_fill
-                
-                val_lei = ws_income.cell(row=r_idx, column=leishen_price_col_idx).value
-                val_plan = cell_plan.value
-                
-                s_lei = str(val_lei).strip() if val_lei is not None else ""
-                s_plan = str(val_plan).strip() if val_plan is not None else ""
-                
-                if s_lei and s_plan and s_lei != "无单价" and not is_equal(val_lei, val_plan):
-                    cell_plan.fill = red_fill
+            if _is_summary_row(col1_val, team_val, id_val) or not id_val:
+                continue
 
-        yield create_log_event(">>> 🎯 薪资方案比对完成，差异项已无情标红！", "SUCCESS")
+            if plan_col_idx != -1:
+                plan_cell = ws_income.cell(row=r_idx, column=plan_col_idx)
+                if _is_red_cell_fill(plan_cell):
+                    plan_cell.fill = no_fill
+
+            lookup_key = f"{team_val}_{id_val}"
+            price_changed = False
+            old_inc_price = None
+            final_leishen_price = "无单价"
+
+            if lookup_key in rider_prices_dict:
+                prices_set = set(rider_prices_dict[lookup_key])
+                prices_set.discard("无单价")
+                if not prices_set:
+                    final_leishen_price = "无单价"
+                else:
+                    prices_list = sorted(list(prices_set))
+                    if len(prices_list) == 1:
+                        final_leishen_price = to_numeric_if_possible(prices_list[0])
+                    else:
+                        final_leishen_price = ";".join([str(to_numeric_if_possible(str(x))) for x in prices_list])
+
+            if leishen_price_col_idx != -1:
+                inc_price_cell = ws_income.cell(row=r_idx, column=leishen_price_col_idx)
+                old_inc_price = inc_price_cell.value
+                if _values_changed(old_inc_price, final_leishen_price):
+                    inc_price_cell.value = final_leishen_price
+                    _mark_red_font(inc_price_cell)
+                    income_price_changed += 1
+                    price_changed = True
+
+            if price_changed and remark_col_idx != -1:
+                old_label = _fmt_price_label(old_inc_price)
+                new_label = _fmt_price_label(final_leishen_price)
+                remark_cell = ws_income.cell(row=r_idx, column=remark_col_idx)
+                remark_cell.value = f"价格变动原单价{old_label}，变更单价{new_label}"
+                _mark_red_font(remark_cell)
+                income_remark_changed += 1
+
+        yield create_progress_event(0.7)
+        yield create_log_event(
+            f">>> 🎯 单价更新完成：日单量变动 {daily_changed} 处、配送所得表蓝橙单价变动 {income_price_changed} 处、备注变动 {income_remark_changed} 处（仅单价变动行标红字并备注变动详情，未填充红色背景）",
+            "SUCCESS",
+        )
         
         wb.save(salary_file)
 

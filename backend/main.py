@@ -19,8 +19,6 @@ from fengshen_auth_routes import router as fengshen_auth_router
 from download_routes import router as download_router
 from binding_source_auth import AUTH as source_auth, router as binding_source_auth_router
 from platform_auth_control import router as platform_auth_router
-from lanorange_approvals import router as lanorange_approvals_router
-from lanorange_price_export import router as lanorange_prices_router
 from payroll_inputs import router as payroll_inputs_router
 from workbench import router as workbench_router
 from download_jobs import shutdown_manager
@@ -75,10 +73,6 @@ async def lifespan(app):
     finally:
         from scheduled_downloads import stop_scheduler
         stop_scheduler()
-        from lanorange_approvals import shutdown as shutdown_approvals
-        shutdown_approvals()
-        from lanorange_price_export import shutdown as shutdown_prices
-        shutdown_prices()
         from payroll_queue import shutdown_queue
         shutdown_queue()
         shutdown_manager()
@@ -122,12 +116,12 @@ app.include_router(fengshen_auth_router)
 app.include_router(download_router)
 app.include_router(binding_source_auth_router)
 app.include_router(platform_auth_router)
-app.include_router(lanorange_approvals_router)
-app.include_router(lanorange_prices_router)
 app.include_router(payroll_inputs_router)
 app.include_router(workbench_router)
 from payroll_queue import router as payroll_queue_router
 app.include_router(payroll_queue_router)
+from lanorange_price_archive import router as lanorange_price_archive_router
+app.include_router(lanorange_price_archive_router)
 from task_center import router as task_center_router
 app.include_router(task_center_router)
 from file_pickup import router as file_pickup_router
@@ -142,6 +136,10 @@ app.include_router(workspace_admin_router)
 app.include_router(workbench_config_router)
 from scheduled_downloads import router as scheduled_downloads_router
 app.include_router(scheduled_downloads_router)
+from lanorange_overdue_review import router as overdue_review_router
+app.include_router(overdue_review_router)
+from payroll_post_actions import router as payroll_post_actions_router
+app.include_router(payroll_post_actions_router)
 
 
 class ConfigRequest(BaseModel):
@@ -720,9 +718,9 @@ async def run_calculation(config: ConfigRequest, request: Request):
     else:
         # 手动资料不需要平台登录；闪购自动与小象自动分别校验各自平台。
         if config.payrollSourceMode == 'fengshen':
-            required = {'fengshen', 'lanorange', 'baize'}
+            required = {'fengshen', 'lanorange_mdr', 'baize'}
         elif config.payrollSourceMode == 'xiaoxiang':
-            required = {'xiaoxiang', 'lanorange', 'baize'}
+            required = {'xiaoxiang', 'lanorange_mdr', 'baize'}
         else:
             required = set()
     if required:

@@ -38,7 +38,6 @@ export interface CommandPaletteModalProps {
 function CommandIcon({ item }: { item: ShellCommandItem }) {
   const { action } = item;
   if (action.type === 'platform') {
-    if (action.platform === 'lanorange') return <Layers size={15} />;
     if (action.platform === 'lanorange_mdr') return <Building2 size={15} />;
     if (action.platform === 'payout') return <UsersRound size={15} />;
     if (action.platform === 'xiaoxiang') return <Radar size={15} />;

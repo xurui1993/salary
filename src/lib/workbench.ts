@@ -294,7 +294,7 @@ export function buildMultiMonthRunRanges(
 export interface BuiltinScenarioPreset {
   id: string;
   name: string;
-  systemTag: '风神' | '蓝橙';
+  systemTag: '风神' | '新蓝橙';
   description: string;
   datasets: string[];
 }
@@ -315,28 +315,27 @@ export const BUILTIN_DOWNLOAD_SCENARIOS: BuiltinScenarioPreset[] = [
     datasets: ['rider_detail', 'fraud'],
   },
   {
-    id: 'lanorange_hr_full',
-    name: '蓝橙人事全量包',
-    systemTag: '蓝橙',
-    description: '骑手档案 + 价格档案 + 离职/批量离职 + 请假全量表',
+    id: 'lanorange_mdr_hr_full',
+    name: '新蓝橙人事全量包',
+    systemTag: '新蓝橙',
+    description: '骑手档案 + 兼职价格档案 + 离职/批量离职 + 请假全量表',
     datasets: [
-      'lanorange_rider_archive',
-      'lanorange_part_price',
-      'lanorange_rider_quit',
-      'lanorange_batch_quit',
-      'lanorange_rider_leave',
+      'lcmdr_archive',
+      'lcmdr_part_price',
+      'lcmdr_exit',
+      'lcmdr_batch_exit',
+      'lcmdr_leave',
     ],
   },
 ];
 
-export function inferDatasetSystemTag(datasetId: string, mode?: string): '风神' | '蓝橙' | '商翼' | '小象灯塔' | '灯塔' | '本来人力' {
+export function inferDatasetSystemTag(datasetId: string, mode?: string): '风神' | '新蓝橙' | '商翼' | '小象灯塔' | '灯塔' {
   if (mode === 'xiaoxiang') return '灯塔';
   const normalized = (datasetId || '').toLowerCase();
   if (normalized === 'rider_daily' || normalized === 'rider_archive' || normalized === 'detail_orders' || normalized === 'detail_kesu' || normalized === 'detail_reviews' || normalized === 'rider_order_detail' || normalized === 'xiaoxiang_attendance_detail' || normalized === 'xiaoxiang_activity_site' || normalized === 'xiaoxiang_activity_person') return '灯塔';
-  if (normalized.includes('benlai')) return '本来人力';
   if (normalized.includes('shangyi') || normalized.includes('baize')) return '商翼';
-  if (normalized.startsWith('lanorange') || normalized === 'abnormal_riders' || normalized === 'part_price' || normalized === 'rider_profile') {
-    return '蓝橙';
+  if (normalized.startsWith('lcmdr_') || normalized === 'abnormal_riders' || normalized === 'part_price' || normalized === 'rider_profile') {
+    return '新蓝橙';
   }
   return '风神';
 }
@@ -344,7 +343,7 @@ export function inferDatasetSystemTag(datasetId: string, mode?: string): '风神
 export interface GenerationReportCardMeta {
   id: 'payment_binding' | 'abnormal_followup' | 'abnormal_riders' | 'problem';
   title: string;
-  systems: ('风神' | '蓝橙')[];
+  systems: ('风神' | '新蓝橙')[];
   granularity: string;
   summary: string;
   requiresCityAndDate: boolean;
@@ -354,25 +353,25 @@ export const GENERATION_REPORT_CARDS: GenerationReportCardMeta[] = [
   {
     id: 'payment_binding',
     title: '支付绑定',
-    systems: ['风神', '蓝橙'],
+    systems: ['风神', '新蓝橙'],
     granularity: '按城市 · 按月拆分',
-    summary: '自动关联风神收薪绑定与原雷神人事档案，输出周期内有单支付绑定表及多城汇总。',
+    summary: '自动关联风神收薪绑定与新蓝橙、发薪人事档案，输出周期内有单支付绑定表及多城汇总。',
     requiresCityAndDate: true,
   },
   {
     id: 'abnormal_followup',
     title: '异常跟进',
-    systems: ['风神', '蓝橙'],
+    systems: ['风神', '新蓝橙'],
     granularity: '按城市 · 按月拆分',
-    summary: '以支付绑定为基准，关联物资租用、月度UB账单、价格与骑手档案，定位异常待跟进名单。',
+    summary: '以支付绑定为基准，关联物资租用、月度UB账单、新蓝橙价格与骑手档案，定位异常待跟进名单。',
     requiresCityAndDate: true,
   },
   {
     id: 'abnormal_riders',
     title: '异常名单',
-    systems: ['蓝橙'],
+    systems: ['新蓝橙'],
     granularity: '全部城市 · 全量交付',
-    summary: '自动汇总原雷神 5 类离职、请假与骑手档案，无需风神登录即可生成全城异常名单工作簿。',
+    summary: '自动汇总新蓝橙 5 类离职、请假与骑手档案，无需风神登录即可生成全城异常名单工作簿。',
     requiresCityAndDate: false,
   },
   {
@@ -388,7 +387,7 @@ export const GENERATION_REPORT_CARDS: GenerationReportCardMeta[] = [
 export interface PayrollModeCardMeta {
   id: 'fengshen' | 'manual' | 'xiaoxiang';
   title: string;
-  systems: ('风神' | '蓝橙' | '灯塔')[];
+  systems: ('风神' | '新蓝橙' | '灯塔')[];
   subtitle: string;
   badge?: string;
 }
@@ -397,15 +396,15 @@ export const PAYROLL_MODE_CARDS: PayrollModeCardMeta[] = [
   {
     id: 'fengshen',
     title: '淘宝闪购 · 自动齐套',
-    systems: ['风神', '蓝橙'],
-    subtitle: '上传薪资申请表后，自动拉取风神账单与原雷神人事档案',
+    systems: ['风神', '新蓝橙'],
+    subtitle: '上传薪资申请表后，自动拉取风神账单与新蓝橙人事价格档案',
     badge: '推荐',
   },
   {
     id: 'manual',
     title: '淘宝闪购 · 手动上传',
-    systems: ['风神', '蓝橙'],
-    subtitle: '随薪资申请表一并上传或逐项补传风神与原雷神原始资料',
+    systems: ['风神', '新蓝橙'],
+    subtitle: '随薪资申请表一并上传或逐项补传风神与新蓝橙原始资料',
   },
   {
     id: 'xiaoxiang',
@@ -449,10 +448,9 @@ export function classifyTemplateCategory(filename: string): {
 }
 
 export function getWorkbenchBreadcrumb(
-  workspaceView: 'create' | 'history' | 'approval' | 'price-export' | 'pickup',
+  workspaceView: 'create' | 'history' | 'pickup',
   taskKind: 'download' | 'generate' | 'payroll',
 ): { section: string; title: string; subtitle: string } {
-  if (workspaceView === 'approval' || workspaceView === 'price-export') return {section:'薪资核算',title:'价格审批',subtitle:'筛选本人价格提审，跨页勾选后预览并批量同意当前节点'};
   if (workspaceView === 'pickup') return {section:'任务与归档',title:'文件领取',subtitle:'领取已完成任务的成品文件，或浏览局域网共享电脑文件'};
   if (workspaceView === 'history') {
     return {
@@ -465,7 +463,7 @@ export function getWorkbenchBreadcrumb(
     return {
       section: '新建业务',
       title: '业务报表生成',
-      subtitle: '选择目标业务报表，系统自动关联风神与蓝橙底层资料生成成品表',
+      subtitle: '选择目标业务报表，系统自动关联风神与新蓝橙底层资料生成成品表',
     };
   }
   if (taskKind === 'payroll') {
@@ -478,7 +476,7 @@ export function getWorkbenchBreadcrumb(
   return {
     section: '新建业务',
     title: '资料下载采集',
-    subtitle: '风神按城市与账期采集，蓝橙全量交付，商翼员工原表独立下载；灯塔手动上传',
+    subtitle: '风神按城市与账期采集，新蓝橙按授权城市导出，白泽商翼全量直采；灯塔手动上传',
   };
 }
 
@@ -516,7 +514,8 @@ export interface SidebarNavItemSpec {
     | 'badge-dollar-sign'
     | 'folder-check'
     | 'sliders-horizontal'
-    | 'file-spreadsheet';
+    | 'file-spreadsheet'
+    | 'calendar-clock';
 }
 
 export interface SidebarNavGroupSpec {
@@ -531,7 +530,7 @@ export const PRIMARY_NAV_ITEMS: SidebarNavItemSpec[] = [
 ];
 
 export type CollectionSubView = 'create' | 'history';
-export type PayrollSubView = 'batches' | 'deductions' | 'templates';
+export type PayrollSubView = 'batches' | 'deductions' | 'templates' | 'overdue' | 'price-archive';
 
 export const COLLECTION_SUB_VIEWS: { id: CollectionSubView; label: string; iconKey: SidebarNavItemSpec['iconKey'] }[] = [
   { id: 'create', label: '新建采集', iconKey: 'compass' },
@@ -542,6 +541,8 @@ export const PAYROLL_SUB_VIEWS: { id: PayrollSubView; label: string; iconKey: Si
   { id: 'batches', label: '兼职核算', iconKey: 'wallet-cards' },
   { id: 'deductions', label: '扣款配置', iconKey: 'sliders-horizontal' },
   { id: 'templates', label: '模板中心', iconKey: 'file-spreadsheet' },
+  { id: 'overdue', label: '超期提审', iconKey: 'calendar-clock' },
+  { id: 'price-archive', label: '价格档案', iconKey: 'file-spreadsheet' },
 ];
 
 export const SIDEBAR_NAV_GROUPS: SidebarNavGroupSpec[] = [
@@ -550,9 +551,7 @@ export const SIDEBAR_NAV_GROUPS: SidebarNavGroupSpec[] = [
     title: '数据采集',
     items: [
       { id: 'fengshen', label: '风神数据', iconKey: 'compass' },
-      { id: 'lanorange', label: '蓝橙数据', iconKey: 'layers' },
-      { id: 'lanorange_mdr', label: '新蓝橙', subLabel: '新蓝橙数据', iconKey: 'building-2' },
-      { id: 'payout', label: '发薪平台', iconKey: 'users-round' },
+      { id: 'lanorange_mdr', label: '蓝橙', subLabel: '蓝橙数据', iconKey: 'building-2' },
       { id: 'xiaoxiang', label: '小象灯塔', iconKey: 'radar' },
     ],
   },
@@ -561,7 +560,6 @@ export const SIDEBAR_NAV_GROUPS: SidebarNavGroupSpec[] = [
     title: '核算与业务',
     items: [
       { id: 'payroll', label: '兼职核算', iconKey: 'wallet-cards' },
-      { id: 'approval', label: '价格审批', iconKey: 'badge-dollar-sign' },
       { id: 'deductions', label: '扣款配置', iconKey: 'sliders-horizontal' },
       { id: 'templates', label: '模板中心', iconKey: 'file-spreadsheet' },
     ],
@@ -583,9 +581,9 @@ export interface HeaderModuleContext {
 }
 
 export function getPrimaryHeaderContext(options: {
-  workspaceView: 'create' | 'history' | 'approval' | 'price-export' | 'pickup';
+  workspaceView: 'create' | 'history' | 'pickup';
   taskKind: 'download' | 'generate' | 'payroll';
-  downloadPlatform: 'fengshen' | 'lanorange' | 'payout' | 'xiaoxiang';
+  downloadPlatform: 'fengshen' | 'lanorange_mdr' | 'payout' | 'xiaoxiang';
   payrollSubView?: PayrollSubView;
 }): HeaderModuleContext {
   const { workspaceView, taskKind, downloadPlatform, payrollSubView = 'batches' } = options;
@@ -596,15 +594,6 @@ export function getPrimaryHeaderContext(options: {
       title: '文件领取',
       subtitle: '按任务领取本机成品，或浏览局域网共享电脑的成品文件',
       iconKey: 'folder-check',
-    };
-  }
-
-  if (workspaceView === 'approval' || workspaceView === 'price-export') {
-    return {
-      groupLabel: '薪资核算',
-      title: '价格审批',
-      subtitle: '筛选本人价格审批，跨页勾选后预览并批量审批',
-      iconKey: 'badge-dollar-sign',
     };
   }
 
@@ -622,6 +611,22 @@ export function getPrimaryHeaderContext(options: {
         groupLabel: '薪资核算',
         title: '标准模板中心',
         subtitle: '下载与更新淘宝闪购、美团小象等兼职薪资核算标准 Excel 模板',
+        iconKey: 'file-spreadsheet',
+      };
+    }
+    if (payrollSubView === 'overdue') {
+      return {
+        groupLabel: '薪资核算',
+        title: '超期提审',
+        subtitle: '查看新蓝橙超期提审骑手每日单价，一键横向转纵向导出便于公式匹配',
+        iconKey: 'calendar-clock',
+      };
+    }
+    if (payrollSubView === 'price-archive') {
+      return {
+        groupLabel: '薪资核算',
+        title: '价格档案',
+        subtitle: '查询新蓝橙兼职骑手每日单价，支持按月份筛选与全量 Excel 导出',
         iconKey: 'file-spreadsheet',
       };
     }
@@ -651,10 +656,10 @@ export function getPrimaryHeaderContext(options: {
     };
   }
 
-  const platformNames: Record<'fengshen' | 'lanorange' | 'payout' | 'xiaoxiang', string> = {
+  const platformNames: Record<'fengshen' | 'lanorange_mdr' | 'payout' | 'xiaoxiang', string> = {
     fengshen: '风神数据',
-    lanorange: '蓝橙数据',
-    payout: '发薪平台（白泽商翼 + 本来人力）',
+    lanorange_mdr: '蓝橙数据',
+    payout: '发薪平台（白泽商翼）',
     xiaoxiang: systemLabel('xiaoxiang'),
   };
 
@@ -667,9 +672,9 @@ export function getPrimaryHeaderContext(options: {
 }
 
 export function getHeaderModuleContext(
-  workspaceView: 'create' | 'history' | 'approval' | 'price-export' | 'pickup',
+  workspaceView: 'create' | 'history' | 'pickup',
   taskKind: 'download' | 'generate' | 'payroll',
-  downloadPlatform: 'fengshen' | 'lanorange' | 'lanorange_mdr' | 'payout' | 'xiaoxiang',
+  downloadPlatform: 'fengshen' | 'lanorange_mdr' | 'payout' | 'xiaoxiang',
   historyAll: boolean,
   cfg: GlobalWorkbenchConfig = getGlobalWorkbenchConfig(),
 ): HeaderModuleContext {
@@ -682,14 +687,6 @@ export function getHeaderModuleContext(
       title: resolveSubmoduleLabel('workspace:pickup', '文件领取', cfg),
       subtitle: '按任务领取本机成品，或浏览局域网共享电脑的成品文件',
       iconKey: 'folder-check',
-    };
-  }
-  if (workspaceView === 'approval' || workspaceView === 'price-export') {
-    return {
-      groupLabel: payrollGroupLabel,
-      title: resolveSubmoduleLabel('workspace:approval', '价格审批', cfg),
-      subtitle: '筛选本人价格提审，跨页勾选后预览并批量审批',
-      iconKey: 'badge-dollar-sign',
     };
   }
   if (workspaceView === 'history' && historyAll) {
@@ -719,24 +716,16 @@ export function getHeaderModuleContext(
   if (downloadPlatform === 'lanorange_mdr') {
     return {
       groupLabel: collectionGroupLabel,
-      title: resolveSubmoduleLabel('platform:lanorange_mdr', '新蓝橙数据', cfg),
+      title: resolveSubmoduleLabel('platform:lanorange_mdr', '蓝橙数据', cfg),
       subtitle: '新蓝橙骑手档案、离职请假、兼全职变更、佣金代领与兼职价格档案采集',
       iconKey: 'building-2',
-    };
-  }
-  if (downloadPlatform === 'lanorange') {
-    return {
-      groupLabel: collectionGroupLabel,
-      title: resolveSubmoduleLabel('platform:lanorange', '蓝橙数据', cfg),
-      subtitle: '原雷神骑手档案、兼职价格、离职与请假全量资料采集',
-      iconKey: 'layers',
     };
   }
   if (downloadPlatform === 'payout') {
     return {
       groupLabel: collectionGroupLabel,
       title: resolveSubmoduleLabel('platform:payout', '发薪平台', cfg),
-      subtitle: '白泽商翼员工档案与本来人力灵工档案统一采集、授权巡检与结果领取',
+      subtitle: '白泽商翼全量员工档案采集、授权巡检与结果领取',
       iconKey: 'users-round',
     };
   }
@@ -765,7 +754,7 @@ export interface StageHeaderMeta {
 
 export function getStageHeaderMeta(
   taskKind: 'download' | 'generate',
-  platform?: 'fengshen' | 'lanorange' | 'lanorange_mdr' | 'payout' | 'xiaoxiang',
+  platform?: 'fengshen' | 'lanorange_mdr' | 'payout' | 'xiaoxiang',
   view: 'create' | 'history' = 'create',
   cfg: GlobalWorkbenchConfig = getGlobalWorkbenchConfig(),
 ): StageHeaderMeta {
@@ -780,9 +769,8 @@ export function getStageHeaderMeta(
           : '选择目标表，系统自动关联来源资料。',
     };
   }
-  const titleMap: Record<'fengshen' | 'lanorange' | 'lanorange_mdr' | 'payout' | 'xiaoxiang', string> = {
+  const titleMap: Record<'fengshen' | 'lanorange_mdr' | 'payout' | 'xiaoxiang', string> = {
     fengshen: '风神下载',
-    lanorange: '蓝橙下载',
     lanorange_mdr: '新蓝橙下载',
     payout: '发薪平台',
     xiaoxiang: '灯塔下载',
@@ -808,8 +796,8 @@ export type PlatformDotTone = 'ready' | 'warn' | 'busy' | 'idle';
 export type PlatformStatusMap = Record<string, { state?: string; busy?: boolean; offline?: boolean } | undefined>;
 
 export interface PlatformStatusChip {
-  key: 'fengshen' | 'lanorange' | 'lanorange_mdr' | 'baize' | 'xiaoxiang' | 'benlai';
-  shortLabel: '风神' | '蓝橙' | '新蓝橙' | '商翼' | '灯塔' | '本来';
+  key: 'fengshen' | 'lanorange' | 'lanorange_mdr' | 'baize' | 'xiaoxiang';
+  shortLabel: '风神' | '蓝橙' | '新蓝橙' | '商翼' | '灯塔';
   tone: PlatformDotTone;
   statusText: string;
 }
@@ -880,8 +868,8 @@ export interface NotificationTaskItem {
   title: string;
   scopeText: string;
   periodText?: string;
-  systemTag: '风神' | '蓝橙' | '商翼' | '小象灯塔' | '灯塔' | '本来人力';
-  kind: 'download' | 'generate' | 'payroll' | 'approval' | 'price-export';
+  systemTag: '风神' | '新蓝橙' | '商翼' | '小象灯塔' | '灯塔';
+  kind: 'download' | 'generate' | 'payroll';
   status: 'running' | 'blocked' | 'completed' | 'failed';
   progress?: number;
   phaseText?: string;
@@ -891,7 +879,7 @@ export interface NotificationTaskItem {
   batchId?: string;
   outputPath?: string;
   actionRunId?: string;
-  platformKey?: 'fengshen' | 'lanorange' | 'baize' | 'xiaoxiang' | 'benlai';
+  platformKey?: 'fengshen' | 'lanorange_mdr' | 'baize' | 'xiaoxiang';
   files?: NotificationTaskFile[];
 }
 
@@ -1095,68 +1083,19 @@ const DATASET_CARD_META_MAP: Record<string, Omit<DatasetCardMeta, 'id'>> = {
     title: '支付绑定',
     scopeTag: '生成·按月',
     tone: 'monthly',
-    desc: '自动关联风神收薪绑定与蓝橙、发薪档案，输出支付绑定及多城汇总',
+    desc: '自动关联风神收薪绑定与新蓝橙、发薪档案，输出支付绑定及多城汇总',
   },
   abnormal_followup: {
     title: '异常跟进',
     scopeTag: '生成·按月',
     tone: 'monthly',
-    desc: '以支付绑定为基准，关联物资、UB账单与价格档案，输出异常待跟进表',
+    desc: '以支付绑定为基准，关联物资、UB账单与新蓝橙价格档案，输出异常待跟进表',
   },
   abnormal_riders: {
     title: '异常名单',
     scopeTag: '生成·全量',
     tone: 'full',
-    desc: '固定全城全量汇总蓝橙离职、请假与骑手档案（免选城市与月份）',
-  },
-  // 蓝橙数据
-  lanorange_rider_quit: {
-    title: '骑手离职',
-    scopeTag: '全城·全量',
-    tone: 'full',
-    desc: '全城骑手正常离职审批与交接明细',
-  },
-  lanorange_rider_report: {
-    title: '离职报备',
-    scopeTag: '全城·全量',
-    tone: 'full',
-    desc: '各站点上报骑手离职报备流水记录',
-  },
-  lanorange_batch_quit: {
-    title: '批量离职',
-    scopeTag: '全城·全量',
-    tone: 'full',
-    desc: '站点集中清退与批量离职归档记录',
-  },
-  lanorange_rider_leave: {
-    title: '骑手请假',
-    scopeTag: '全城·全量',
-    tone: 'full',
-    desc: '全部城市骑手病事假、休假审批表',
-  },
-  lanorange_identity_change: {
-    title: '骑手兼全职变更',
-    scopeTag: '全城·全量',
-    tone: 'full',
-    desc: '专送与众包兼全职身份转换记录表',
-  },
-  lanorange_salary_replace: {
-    title: '佣金代领',
-    scopeTag: '全城·全量',
-    tone: 'full',
-    desc: '骑手薪资佣金代发代领授权关系表',
-  },
-  lanorange_part_price: {
-    title: '价格档案',
-    scopeTag: '按月',
-    tone: 'monthly',
-    desc: '各城市站点兼职阶梯单价与补贴表',
-  },
-  lanorange_rider_archive: {
-    title: '骑手档案',
-    scopeTag: '全城·全量',
-    tone: 'full',
-    desc: '原雷神在职与离职骑手人事总档案',
+    desc: '固定全城全量汇总新蓝橙离职、请假与骑手档案（免选城市与月份）',
   },
   delivery_waybill: {
     title: '运单数据',
@@ -1213,18 +1152,12 @@ const DATASET_CARD_META_MAP: Record<string, Omit<DatasetCardMeta, 'id'>> = {
     tone: 'monthly',
     desc: '新蓝橙系统各城市站点兼职阶梯单价表',
   },
-  // 发薪平台（白泽商翼 + 本来人力）
+  // 天津商翼（已归入风神数据选择资料）
   baize_employees: {
-    title: '商翼员工资料',
+    title: '天津商翼',
     scopeTag: '全站·全量',
-    tone: 'full',
-    desc: '导出商翼系统全量在职与离职员工原始档案表，独立归档不参与兼职自动补齐',
-  },
-  benlai_employees: {
-    title: '本来人力灵工资料',
-    scopeTag: '全城·全量',
-    tone: 'full',
-    desc: '导出本来人力全量灵工档案与实时签约城市，用于发薪平台绑定判定',
+    tone: 'snapshot',
+    desc: '直采白泽商翼全量在职与离职员工原始档案表，无需选城市与账期',
   },
   // 小象灯塔
   rider_daily: {
@@ -1301,12 +1234,12 @@ export function getDatasetCardMeta(
         tone: known.tone,
         desc: known.desc,
       }
-    : datasetId.startsWith('lanorange_') || datasetId.startsWith('lcmdr_')
+    : datasetId.startsWith('lcmdr_')
       ? {
           title: cleanLabel,
-          scopeTag: '全城·全量',
+          scopeTag: '城市·全量',
           tone: 'full' as DatasetCardTone,
-          desc: '蓝橙系统全量人事与业务归档数据表',
+          desc: '新蓝橙系统人事与业务归档数据表',
         }
       : {
           title: cleanLabel,
@@ -1639,7 +1572,6 @@ export interface ExecutionRailSummaryInput {
   xiaoxiangOnly: boolean;
   blueOnly: boolean;
   baizeOnly: boolean;
-  benlaiOnly?: boolean;
   payoutOnly?: boolean;
   payoutBoth?: boolean;
   abnormalRidersOnly?: boolean;
@@ -1683,7 +1615,6 @@ export function buildExecutionRailSummary(input: ExecutionRailSummaryInput): Exe
     xiaoxiangOnly,
     blueOnly,
     baizeOnly,
-    benlaiOnly,
     payoutOnly,
     payoutBoth,
     abnormalRidersOnly,
@@ -1699,7 +1630,7 @@ export function buildExecutionRailSummary(input: ExecutionRailSummaryInput): Exe
     submitReady,
   } = input;
 
-  const isPayoutAny = Boolean(baizeOnly || benlaiOnly || payoutBoth || payoutOnly);
+  const isPayoutAny = Boolean(baizeOnly || payoutBoth || payoutOnly);
 
   const cityLabel = abnormalRidersOnly
     ? '全部城市（全量）'
@@ -1709,17 +1640,11 @@ export function buildExecutionRailSummary(input: ExecutionRailSummaryInput): Exe
         ? '全部站点快照'
         : xiaoxiangDated
           ? '账号全量（未选城市）'
-          : payoutBoth
-            ? '全站全城（商翼 + 本来）'
-            : baizeOnly
-              ? '全部站点（商翼全量）'
-              : benlaiOnly
-                ? '全部站点（本来人力全量）'
-                : payoutOnly
-                  ? '全部授权站点与城市'
-                  : blueOnly
-                    ? '全部城市（全量）'
-                    : '未选择城市';
+          : baizeOnly || payoutOnly
+            ? '全部站点（商翼全量）'
+            : blueOnly
+              ? '全部城市（全量）'
+              : '未选择城市';
 
   const isSnapshotScope = isPayoutAny || noDate || Boolean(abnormalRidersOnly);
   const spanDays = !isSnapshotScope ? computeDateRangeSpanDays(start, end) : null;
@@ -1766,35 +1691,27 @@ export function buildExecutionRailSummary(input: ExecutionRailSummaryInput): Exe
     thirdRowValue = merchantOnly ? '全部站点' : excludeSeparation !== undefined ? (excludeSeparation ? '排除取分离' : '全部站点（含取分离）') : includeSeparation ? '仅取分离' : '排除取分离';
   } else {
     thirdRowLabel = '交付规格';
-    thirdRowValue = payoutBoth
-      ? '2 份独立原表'
-      : baizeOnly || benlaiOnly
-        ? '单份全量原表'
-        : payoutOnly
-          ? '按所选平台独立导出'
-          : blueOnly
-            ? `每类 1 份汇总表`
-            : archiveOnly
-              ? '全城骑手档案快照'
-              : `按账期合并导出`;
+    thirdRowValue = baizeOnly || payoutOnly
+      ? '单份全量原表'
+      : blueOnly
+        ? `每类 1 份汇总表`
+        : archiveOnly
+          ? '全城骑手档案快照'
+          : `按账期合并导出`;
   }
 
   let listFooterText = '';
   if (datasetsCount > 0) {
     if (abnormalRidersOnly) {
       listFooterText = '异常名单 · 固定全城全量导出';
-    } else if (payoutBoth) {
-      listFooterText = '已选双发薪平台 · 自动拆分为 2 批独立采集';
-    } else if (baizeOnly) {
-      listFooterText = '商翼全量员工档案 · 独立归档';
-    } else if (benlaiOnly) {
-      listFooterText = '本来人力全量灵工档案 · 签约城市实时读取';
+    } else if (baizeOnly || payoutOnly) {
+      listFooterText = '白泽商翼全量员工档案 · 独立归档';
     } else if (xiaoxiangOnly) {
       listFooterText = cities.length > 0
         ? `已选 ${datasetsCount} 类灯塔资料 · 已选 ${cities.length} 城`
         : `已选 ${datasetsCount} 类灯塔资料 · 全城自动覆盖`;
     } else if (blueOnly) {
-      listFooterText = `已选 ${datasetsCount} 类蓝橙资料 · 全城全量直连`;
+      listFooterText = `已选 ${datasetsCount} 类新蓝橙资料 · 按授权城市直连`;
     } else if (merchantOnly) {
       listFooterText = `已选 ${datasetsCount} 类商家资料 · ${cities.length || 0} 城全部站点`;
     } else if (generatedCount > 0 && rawCount > 0) {

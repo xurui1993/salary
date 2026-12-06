@@ -53,24 +53,6 @@ def _platform_city_key(value):
     return text[:-1] if text.endswith('市') else text
 
 
-def _platform_override_map(platforms):
-    """用户配置优先：城市键 -> 本来人力/商翼；未配置城市仍走自动判定。"""
-    result = {}
-    for city, platform in (platforms or {}).items():
-        text = str(platform or '').strip()
-        key = _platform_city_key(city)
-        if text == '天津商翼':
-            text = '商翼'
-        if key and text in ('本来人力', '商翼'):
-            result[key] = text
-    return result
-
-
-def _city_binding_platform(value, overrides, benlai_cities):
-    key = _platform_city_key(value)
-    return overrides.get(key) or ('本来人力' if key in benlai_cities else '商翼')
-
-
 def _signed_identity_set(frame, strict=False):
     """身份证 → 已签约集合；strict 时缺状态列视为无法确认而不是全部签约。"""
     status_col = None
@@ -456,7 +438,7 @@ def _filter_df_for_city(df, city, rider_id_to_city, idcard_to_city, config_mappi
         
         # If there's also an ID card col, we can check it too as fallback
         id_col = None
-        for col in ["身份证", "身份证号", "身份证号码", "证件号码", "证件号", "骑手身份证", "打款人身份证号", "代领人身份证"]:
+        for col in ["身份证", "身份证号", "身份证号码", "证件号码", "证件号", "骑手身份证号", "骑手身份证", "打款人身份证号", "代领人身份证号", "代领人身份证"]:
             if col in df.columns:
                 id_col = col
                 break
@@ -735,7 +717,6 @@ async def run_salary_bind_gen(source_path, target_path=None, base_path=None, ded
         df_detail_list = []
         df_info_list = []
         df_shangyi_list = []
-        df_benlai_list = []
         df_fengshen_list = []
         df_dailing_list = []
         
@@ -773,9 +754,6 @@ async def run_salary_bind_gen(source_path, target_path=None, base_path=None, ded
             if "骑手绑定" in fname_lower or "收薪账户" in fname_lower:
                 df_fengshen_list.append(_standardize_columns(df))
                 matched = True
-            elif "benlaifreelancer" in fname_lower or "本来人力灵工" in fname:
-                df_benlai_list.append(_standardize_columns(df))
-                matched = True
             elif "merchantfreelancer" in fname_lower:
                 df_shangyi_list.append(_standardize_columns(df))
                 matched = True
@@ -797,7 +775,7 @@ async def run_salary_bind_gen(source_path, target_path=None, base_path=None, ded
                     df_std = _standardize_columns(df)
                     cols_set = set(df_std.columns)
                     
-                    if any(c in cols_set for c in ["代领人身份证", "打款人身份证号", "代领人"]):
+                    if any(c in cols_set for c in ["代领人身份证号", "代领人身份证", "打款人身份证号", "代领人"]):
                         df_dailing_list.append(df_std)
                         yield create_log_event(f"[{time.time()-start_time:.2f}s] 💡 自动识别 {fname} 为 [代领] 表", "INFO")
                     elif any(c in cols_set for c in ["单量", "单量汇总", "单数", "有效单量", "配送单量"]):
@@ -821,8 +799,6 @@ async def run_salary_bind_gen(source_path, target_path=None, base_path=None, ded
             df_detail = df_info.copy()
 
         df_shangyi = pd.concat(df_shangyi_list, ignore_index=True) if df_shangyi_list else pd.DataFrame()
-        df_benlai = pd.concat(df_benlai_list, ignore_index=True) if df_benlai_list else pd.DataFrame(
-            columns=["骑手姓名", "身份证", "签约城市", "签约状态"])
         df_fengshen = pd.concat(df_fengshen_list, ignore_index=True) if df_fengshen_list else pd.DataFrame()
         df_dailing = pd.concat(df_dailing_list, ignore_index=True) if df_dailing_list else pd.DataFrame()
 
@@ -932,7 +908,7 @@ async def run_salary_bind_gen(source_path, target_path=None, base_path=None, ded
         output_file = os.path.join(output_dir, f"{extracted_month}骑手支付绑定汇总{today_str}.xlsx")
         sht1_name = f"{month_only}骑手绑定情况"
         sht2_name = f"{month_only}未绑名单"
-        include_shangyi_sheet, include_benlai_sheet = True, False
+        include_shangyi_sheet = True
         
         if not df_sht1.empty:
             # 填充单量汇总
@@ -1020,8 +996,9 @@ async def run_salary_bind_gen(source_path, target_path=None, base_path=None, ded
                     )
 
                 if not df_dailing.empty:
-                    if "代领人身份证" in df_dailing.columns and "流程状态" in df_dailing.columns:
-                        id_series = df_dailing["代领人身份证"].fillna("").astype(str).str.strip()
+                    proxy_id_col = "代领人身份证号" if "代领人身份证号" in df_dailing.columns else ("代领人身份证" if "代领人身份证" in df_dailing.columns else None)
+                    if proxy_id_col and "流程状态" in df_dailing.columns:
+                        id_series = df_dailing[proxy_id_col].fillna("").astype(str).str.strip()
                         status_series = df_dailing["流程状态"].fillna("").astype(str).str.strip()
                         
                         valid_mask = (
@@ -1031,13 +1008,13 @@ async def run_salary_bind_gen(source_path, target_path=None, base_path=None, ded
                             (status_series != "") &
                             (status_series.str.lower() != "nan") &
                             (status_series.str.lower() != "none") &
-                            (status_series != "审核拒绝")
+                            (~status_series.isin(["审批拒绝", "审核拒绝", "已撤销"]))
                         )
                         df_dailing_valid = df_dailing[valid_mask].copy()
                         
                         rider_id_col = None
-                        for col in ["打款人身份证号", "身份证", "身份证号", "骑手身份证", "证件号码"]:
-                            if col in df_dailing_valid.columns and col != "代领人身份证":
+                        for col in ["骑手身份证号", "打款人身份证号", "身份证", "身份证号", "骑手身份证", "证件号码"]:
+                            if col in df_dailing_valid.columns and col != proxy_id_col:
                                 rider_id_col = col
                                 break
                         
@@ -1047,7 +1024,7 @@ async def run_salary_bind_gen(source_path, target_path=None, base_path=None, ded
                             df_dailing_map_df = df_dailing_valid[df_dailing_valid["_rider_id_clean"] != ""].drop_duplicates(subset=["_rider_id_clean"], keep="first")
                             
                             dailing_rid_set = set(df_dailing_map_df["_rider_id_clean"])
-                            dailing_idcard_map = dict(zip(df_dailing_map_df["_rider_id_clean"], df_dailing_map_df["代领人身份证"].fillna("").astype(str).str.strip()))
+                            dailing_idcard_map = dict(zip(df_dailing_map_df["_rider_id_clean"], df_dailing_map_df[proxy_id_col].fillna("").astype(str).str.strip()))
                             
                             proxy_name_col = None
                             for col in ["代领人姓名", "代领人", "打款人姓名", "收款人"]:
@@ -1074,22 +1051,6 @@ async def run_salary_bind_gen(source_path, target_path=None, base_path=None, ded
                                     if id_col is not None else set())
                 if verified_scope:
                     sy_bound_set = {value for value in sy_bound_set if re.fullmatch(r'\d{17}[\dX]', value)}
-
-            benlai_cities = {_platform_city_key(value)
-                             for value in (verified_scope or {}).get('benlai_cities', [])
-                             if _platform_city_key(value)}
-            binding_overrides = _platform_override_map((verified_scope or {}).get('binding_platforms'))
-            bl_bound_set = set()
-            if not df_benlai.empty:
-                bl_bound_set = _signed_identity_set(df_benlai, strict=True)
-                if verified_scope:
-                    bl_bound_set = {value for value in bl_bound_set if re.fullmatch(r'\d{17}[\dX]', value)}
-                yield create_log_event(
-                    f"[{time.time()-start_time:.2f}s] 💡 本来人力签约城市 {len(benlai_cities)} 个："
-                    + ("、".join(sorted(benlai_cities)) if benlai_cities else "无（全部城市按商翼判定）")
-                    + f"；已签约身份证 {len(bl_bound_set)} 个", "INFO")
-            elif benlai_cities:
-                raise ValueError('已读取本来人力签约城市但缺少本来人力灵工资料，不能确定绑定平台')
 
             fs_bound_set = set()
             if not df_fengshen.empty:
@@ -1288,19 +1249,15 @@ async def run_salary_bind_gen(source_path, target_path=None, base_path=None, ded
             df_sht1.loc[df_sht1["骑手ID"] == "", "风神绑定"] = "未绑定"
             
             upper_idcard = df_sht1["骑手身份证"].str.strip().str.upper()
-            df_sht1["发薪绑定平台"] = df_sht1["城市"].map(
-                lambda value: _city_binding_platform(value, binding_overrides, benlai_cities))
-            bl_bind = (df_sht1["发薪绑定平台"] == "本来人力") & upper_idcard.isin(bl_bound_set)
-            sy_bind_rows = (df_sht1["发薪绑定平台"] == "商翼") & upper_idcard.isin(sy_bound_set)
-            df_sht1["发薪平台绑定"] = (bl_bind | sy_bind_rows).map({True: "已绑定", False: "未绑定"})
+            df_sht1["发薪绑定平台"] = "商翼"
+            df_sht1["发薪平台绑定"] = upper_idcard.isin(sy_bound_set).map({True: "已绑定", False: "未绑定"})
             df_sht1.loc[df_sht1["骑手身份证"] == "", "发薪平台绑定"] = "未绑定"
             
-            # 绑定情况按城市使用的发薪平台分别表述。
-            platform_label = df_sht1["发薪绑定平台"].map({"商翼": "天津商翼", "本来人力": "本来人力"})
+            # 全城市统一使用天津商翼发薪平台。
             fs_bind = df_sht1["风神绑定"] == "已绑定"
             sy_bind = df_sht1["发薪平台绑定"] == "已绑定"
-            df_sht1["绑定情况"] = "风神、" + platform_label + "均未绑定"
-            df_sht1.loc[fs_bind & (~sy_bind), "绑定情况"] = platform_label + "未绑定"
+            df_sht1["绑定情况"] = "风神、天津商翼均未绑定"
+            df_sht1.loc[fs_bind & (~sy_bind), "绑定情况"] = "天津商翼未绑定"
             df_sht1.loc[(~fs_bind) & sy_bind, "绑定情况"] = "风神未绑定"
             df_sht1.loc[fs_bind & sy_bind, "绑定情况"] = "已绑定"
             
@@ -1403,9 +1360,7 @@ async def run_salary_bind_gen(source_path, target_path=None, base_path=None, ded
             # 列顺序重新定义确保字段无缝对齐
             cols = ["城市", "团队名称", "骑手ID", "骑手姓名", "骑手身份证", "骑手手机号", "风神绑定", "发薪平台绑定", "绑定情况", "收款人ID", "收款人姓名", "收款人身份证号码", "收款人手机号码", "单量汇总", "是否黑户"]
             df_sht1 = df_sht1.reindex(columns=cols + ["发薪绑定平台"])
-            platforms = set(df_sht1["发薪绑定平台"].dropna().astype(str))
-            include_shangyi_sheet = platforms != {"本来人力"}
-            include_benlai_sheet = platforms == {"本来人力"} or len(platforms) > 1
+            include_shangyi_sheet = True
         else:
             df_sht1 = pd.DataFrame(columns=["城市", "团队名称", "骑手ID", "骑手姓名", "骑手身份证", "骑手手机号", "风神绑定", "发薪平台绑定", "绑定情况", "收款人ID", "收款人姓名", "收款人身份证号码", "收款人手机号码", "单量汇总", "是否黑户"])
             
@@ -1427,7 +1382,7 @@ async def run_salary_bind_gen(source_path, target_path=None, base_path=None, ded
             idcard_to_city = dict(zip(df_sht1_clean["_idcard_str"], df_sht1_clean["城市"]))
  
         # 在进入写盘操作前，在内存中提前进行所有必要的数据格式化和类型转换，避免在 IO 块中消耗 CPU
-        dfs_to_clean = [df_sht1, df_sht2, df_fengshen, df_shangyi, df_benlai, df_info, df_detail, df_dailing]
+        dfs_to_clean = [df_sht1, df_sht2, df_fengshen, df_shangyi, df_info, df_detail, df_dailing]
         for c_df in dfs_to_clean:
             if c_df is not None and not c_df.empty:
                 _clean_nan_strings(c_df)
@@ -1471,20 +1426,11 @@ async def run_salary_bind_gen(source_path, target_path=None, base_path=None, ded
                 df_shangyi[shangyi_id_col].astype(str).str.strip().str.upper().isin(city_idcards)].copy()
         else:
             shangyi_sheet_df = df_shangyi
-        benlai_city_col = next((col for col in ["城市", "城市名称"] if col in df_benlai.columns), None)
-        if single_scope_city is not None and benlai_city_col is not None:
-            target_key = _platform_city_key(single_scope_city)
-            benlai_sheet_df = df_benlai[
-                df_benlai[benlai_city_col].map(_platform_city_key) == target_key].copy()
-        else:
-            benlai_sheet_df = df_benlai
 
         full_binding_dir = (verified_scope or {}).get('full_binding_dir')
         if full_binding_dir and (verified_scope or {}).get('write_full_binding') and single_scope_city:
             if include_shangyi_sheet:
                 _write_full_binding_workbook(Path(full_binding_dir) / '商翼绑定表.xlsx', '商翼绑定表', df_shangyi)
-            if include_benlai_sheet:
-                _write_full_binding_workbook(Path(full_binding_dir) / '本来人力绑定表.xlsx', '本来人力绑定表', df_benlai)
 
         def _write_main_wb():
             # 智能内存管理：如果总数据行数适中，不开启 constant_memory（row-by-row flush），
@@ -1525,8 +1471,6 @@ async def run_salary_bind_gen(source_path, target_path=None, base_path=None, ded
                 platform_sheets = []
                 if include_shangyi_sheet:
                     platform_sheets.append(("商翼绑定表", shangyi_sheet_df))
-                if include_benlai_sheet:
-                    platform_sheets.append(("本来人力绑定表", benlai_sheet_df))
                 sheets_to_write = [
                     (sht1_name, df_sht1[cols], True),
                     (sht2_name, df_sht2[cols], True),
@@ -1634,8 +1578,6 @@ async def run_salary_bind_gen(source_path, target_path=None, base_path=None, ded
                 "total_orders": int(pd.to_numeric(df_stats_base["单量汇总"], errors='coerce').fillna(0).sum()),
                 "fengshen_bind_count": len(df_stats_base[df_stats_base["风神绑定"] == "已绑定"]),
                 "shangyi_bind_count": len(df_stats_base[df_stats_base["发薪平台绑定"] == "已绑定"]),
-                "benlai_bind_count": int(((df_stats_base["发薪绑定平台"] == "本来人力")
-                                          & (df_stats_base["发薪平台绑定"] == "已绑定")).sum()),
                 "fully_bound_count": len(df_stats_base[df_stats_base["绑定情况"] == "已绑定"]),
                 "black_count": len(df_stats_base[df_stats_base["是否黑户"] == "是"])
             }
@@ -1696,9 +1638,7 @@ async def run_salary_bind_gen(source_path, target_path=None, base_path=None, ded
                     "total_orders": c_orders,
                     "fengshen_bind_count": c_fs,
                     "shangyi_bind_count": c_sy,
-                    "benlai_bind_count": int(((city_df["发薪绑定平台"] == "本来人力")
-                                              & (city_df["发薪平台绑定"] == "已绑定")).sum()),
-                    "bind_platform": _city_binding_platform(temp_city, binding_overrides, benlai_cities),
+                    "bind_platform": "商翼",
                     "fengshen_bind_rate": f"{(c_fs / c_total * 100):.2f}%" if c_total > 0 else "0.00%",
                     "shangyi_bind_rate": f"{(c_sy / c_total * 100):.2f}%" if c_total > 0 else "0.00%",
                     "fully_bound_count": c_fully,

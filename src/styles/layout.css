@@ -182,26 +182,26 @@
   flex-shrink: 0;
 }
 
-/* 直展式三分栏分组菜单主体（数据采集 / 薪资核算 / 价格审批 9 个核心入口清晰展开） */
+/* 直展式分组菜单主体（数据采集 / 业务报表 / 薪资核算 / 平台管理 舒展均衡） */
 .wbx-flat-sidebar__nav {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  padding: 10px 12px 8px;
+  padding: 12px 12px 10px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .wbx-snav-group {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
 
 .wbx-snav-group + .wbx-snav-group {
-  padding-top: 8px;
+  padding-top: 10px;
   border-top: 1px solid var(--wbx-sidebar-divider);
 }
 
@@ -269,6 +269,21 @@
   color: var(--wbx-sidebar-item-active);
   font-weight: 600;
   box-shadow: var(--wbx-sidebar-active-shadow, var(--wbx-shadow-xs));
+}
+
+.wbx-snav-item.is-active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--wbx-sidebar-icon-active);
+}
+
+.wbx-flat-sidebar.is-collapsed .wbx-snav-item.is-active::before {
+  display: none;
 }
 
 .wbx-snav-icon {

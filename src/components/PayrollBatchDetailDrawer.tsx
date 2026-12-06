@@ -46,6 +46,7 @@ interface PayrollBatchDetailDrawerProps {
   tasks: PayrollQueueTask[];
   initialTab?: PayrollDetailTab;
   busy?: boolean;
+  priceRefreshing?: boolean;
   onClose: () => void;
   onSelectTask: (id: string) => void;
   onDownload: (task: PayrollQueueTask) => void;
@@ -82,6 +83,7 @@ export function PayrollBatchDetailDrawer({
   tasks,
   initialTab,
   busy = false,
+  priceRefreshing = false,
   onClose,
   onSelectTask,
   onDownload,
@@ -606,121 +608,59 @@ export function PayrollBatchDetailDrawer({
 
         {/* 6. 分段内容面板 */}
         <div className="pq-drawer__panel" role="tabpanel">
-          {activeTab === 'activity' && (() => {
-            const KEY_PATTERN = /完成|成功|失败|异常|错误|跳过|复用|历史备份|开始核算|开始计算|已生成|归档|扣款|待确认|暂停|停止|取消|等待/;
-            const keyEntries = business.filter((entry, idx) => {
-              if (idx === 0 || idx === business.length - 1) return true;
-              if (/ERROR|WARN/i.test(entry.level || '')) return true;
-              return KEY_PATTERN.test(entry.text || '');
-            });
-            const visibleEntries = showAllActivity ? business : keyEntries;
-            const hasMoreEntries = business.length > keyEntries.length;
-            const status = String(task.status || '');
-            const isFailed = status === 'error' || status === 'failed';
-            const stageIdx = done
-              ? 4
-              : status === 'calculating' || status === 'running'
-                ? 2
-                : status === 'waiting_confirmation'
-                  ? 1
-                  : status === 'waiting_materials' || status === 'preparing' || status === 'pending_download' || status === 'queued'
-                    ? 0
-                    : 1;
-            const stageItems = [
-              { label: '资料准备', state: stageIdx > 0 ? 'done' : isFailed ? 'error' : 'active' },
-              { label: '扣款匹配', state: stageIdx > 1 ? 'done' : stageIdx === 1 ? (isFailed ? 'error' : 'active') : 'pending' },
-              { label: '核算计算', state: stageIdx > 2 ? 'done' : stageIdx === 2 ? (isFailed ? 'error' : 'active') : 'pending' },
-              { label: '成品归档', state: done ? 'done' : isFailed && stageIdx >= 3 ? 'error' : 'pending' },
-            ] as const;
-
-            return (
-              <div className="pq-drawer__section space-y-3">
-                {/* 精简 4 步关键阶段条 */}
-                <div className="grid grid-cols-4 gap-1.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] p-2">
-                  {stageItems.map((item, idx) => (
-                    <div key={item.label} className="flex items-center gap-1.5 min-w-0">
-                      <span
-                        className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold ${
-                          item.state === 'done'
-                            ? 'bg-[var(--wbx-success-soft)] text-[var(--wbx-success)]'
-                            : item.state === 'error'
-                              ? 'bg-[var(--wbx-danger-soft)] text-[var(--wbx-danger)]'
-                              : item.state === 'active'
-                                ? 'bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)]'
-                                : 'bg-[var(--wbx-surface-muted)] text-[var(--wbx-text-muted)]'
-                        }`}
-                      >
-                        {item.state === 'done' ? '✓' : item.state === 'error' ? '!' : idx + 1}
-                      </span>
-                      <span
-                        className={`truncate text-xs ${
-                          item.state === 'done'
-                            ? 'text-[var(--wbx-text-secondary)] font-medium'
-                            : item.state === 'error'
-                              ? 'text-[var(--wbx-danger)] font-medium'
-                              : item.state === 'active'
-                                ? 'text-[var(--wbx-primary)] font-semibold'
-                                : 'text-[var(--wbx-text-subtle)]'
-                        }`}
-                      >
-                        {item.label}
-                      </span>
-                    </div>
-                  ))}
+          {activeTab === 'activity' && (
+            <div className="pq-drawer__section">
+              {priceRefreshing && (
+                <div className="pq-drawer__live-banner" role="status" aria-live="polite">
+                  <span className="pq-drawer__live-dot" aria-hidden="true" />
+                  <span>正在自动拉取新蓝橙最新价格档案并重刷工资表，日志将实时同步至此…</span>
                 </div>
-
-                <div className="pq-drawer__section-head">
-                  <span className="pq-drawer__section-title">
-                    {showAllActivity ? `完整执行动态（${business.length} 条）` : `关键节点（${keyEntries.length} 条）`}
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    {hasMoreEntries && (
-                      <button
-                        type="button"
-                        className="wbx-btn wbx-btn--sm wbx-btn--ghost"
-                        onClick={() => setShowAllActivity(prev => !prev)}
-                      >
-                        {showAllActivity ? '仅看关键节点' : `展开完整日志（${business.length}）`}
-                      </button>
-                    )}
-                    {technical.length > 0 && (
-                      <button
-                        type="button"
-                        className="wbx-btn wbx-btn--sm wbx-btn--ghost"
-                        onClick={() => setShowTechnical(prev => !prev)}
-                      >
-                        {showTechnical ? '隐藏诊断' : `诊断（${technical.length}）`}
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {visibleEntries.length > 0 ? (
-                  <ol className="pq-timeline">
-                    {visibleEntries.map((entry, index) => {
-                      const isError = /ERROR/.test(entry.level || '');
-                      const isWarn = /WARN/.test(entry.level || '');
-                      return (
-                        <li
-                          key={index}
-                          className={`pq-timeline__item${isError ? ' is-error' : isWarn ? ' is-warn' : ''}`}
-                        >
-                          <time className="tabular-nums">{formatLogClock(entry.time) || '--:--:--'}</time>
-                          <p>{entry.text}</p>
-                        </li>
-                      );
-                    })}
-                  </ol>
-                ) : (
-                  <p className="pq-drawer__empty">任务启动后，此处将实时记录资料拉取、扣款匹配与核算节点。</p>
-                )}
-
-                {showTechnical && technical.length > 0 && (
-                  <pre className="pq-drawer__tech-log">{technical.map(entry => entry.text).join('\n')}</pre>
+              )}
+              <div className="tc-drawer__section-head">
+                <span className="tc-drawer__section-title">
+                  执行时间线与节点追踪（{business.length} 条）
+                </span>
+                {technical.length > 0 && (
+                  <button
+                    type="button"
+                    className="wbx-btn wbx-btn--sm wbx-btn--ghost"
+                    onClick={() => setShowTechnical(prev => !prev)}
+                  >
+                    {showTechnical ? '隐藏诊断' : `诊断（${technical.length}）`}
+                  </button>
                 )}
               </div>
-            );
-          })()}
+
+              {business.length > 0 ? (
+                <ol className="tc-timeline">
+                  {business.map((entry, index) => {
+                    const isError = /ERROR/.test(entry.level || '');
+                    const isWarn = /WARN/.test(entry.level || '');
+                    const isSuccess = !isError && !isWarn && /完成|成功|已生成|归档|就绪/.test(entry.text || '');
+                    const tone = isError ? 'error' : isWarn ? 'warn' : isSuccess ? 'success' : '';
+                    return (
+                      <li
+                        key={`${entry.time || ''}:${index}`}
+                        className={`tc-timeline__item${tone ? ` is-${tone}` : ''}`}
+                      >
+                        <span className="tc-timeline__node" aria-hidden="true" />
+                        <div className="tc-timeline__content">
+                          <time className="tabular-nums">{formatLogClock(entry.time) || '--:--:--'}</time>
+                          <p>{entry.text}</p>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ol>
+              ) : (
+                <p className="tc-drawer__empty">任务启动后，此处将实时记录资料拉取、扣款匹配与核算节点。</p>
+              )}
+
+              {showTechnical && technical.length > 0 && (
+                <pre className="pq-drawer__tech-log">{technical.map(entry => entry.text).join('\n')}</pre>
+              )}
+            </div>
+          )}
 
           {activeTab === 'deductions' && (
             <div className="pq-drawer__section">

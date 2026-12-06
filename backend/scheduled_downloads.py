@@ -59,7 +59,7 @@ DEFAULT_PRESETS = (
         'period_mode': 'previous_month',
         'city_mode': 'all',
         'cities': [],
-        'datasets': ['delivery_fee', 'penalty', 'rider_monthly', 'fraud', 'lanorange_part_price'],
+        'datasets': ['delivery_fee', 'penalty', 'rider_monthly', 'fraud', 'lcmdr_part_price'],
         'catch_up_missed': 1,
     },
 )
@@ -87,29 +87,27 @@ SCHEDULABLE_DATASET_GROUPS = (
             {'id': 'rider_detail', 'label': '骑手数据明细'},
             {'id': 'rider_info', 'label': '骑手信息导出'},
             {'id': 'goods_rent', 'label': '物资租用登记'},
+            {'id': 'baize_employees', 'label': '天津商翼'},
         ],
     },
     {
-        'group': 'lanorange',
-        'label': '蓝橙 / 新蓝橙',
+        'group': 'lanorange_mdr',
+        'label': '蓝橙',
         'items': [
-            {'id': 'lanorange_part_price', 'label': '兼职价格档案（旧蓝橙）'},
-            {'id': 'lcmdr_archive', 'label': '骑手档案（新蓝橙）'},
-            {'id': 'lcmdr_exit', 'label': '骑手离职（新蓝橙）'},
-            {'id': 'lcmdr_batch_exit', 'label': '批量离职（新蓝橙）'},
-            {'id': 'lcmdr_exit_report', 'label': '离职报备（新蓝橙）'},
-            {'id': 'lcmdr_leave', 'label': '骑手请假（新蓝橙）'},
-            {'id': 'lcmdr_type_change', 'label': '骑手兼全职变更（新蓝橙）'},
-            {'id': 'lcmdr_commission_proxy', 'label': '佣金代领（新蓝橙）'},
-            {'id': 'lcmdr_part_price', 'label': '兼职价格档案（新蓝橙）'},
+            {'id': 'lcmdr_archive', 'label': '骑手档案（蓝橙）'},
+            {'id': 'lcmdr_exit', 'label': '骑手离职（蓝橙）'},
+            {'id': 'lcmdr_batch_exit', 'label': '批量离职（蓝橙）'},
+            {'id': 'lcmdr_exit_report', 'label': '离职报备（蓝橙）'},
+            {'id': 'lcmdr_leave', 'label': '骑手请假（蓝橙）'},
+            {'id': 'lcmdr_type_change', 'label': '骑手兼全职变更（蓝橙）'},
+            {'id': 'lcmdr_commission_proxy', 'label': '佣金代领（蓝橙）'},
+            {'id': 'lcmdr_part_price', 'label': '兼职价格档案（蓝橙）'},
         ],
     },
     {
         'group': 'other',
-        'label': '发薪平台 / 小象灯塔',
+        'label': '小象灯塔',
         'items': [
-            {'id': 'baize_employees', 'label': '商翼员工资料'},
-            {'id': 'benlai_employees', 'label': '本来人力灵工资料'},
             {'id': 'rider_daily', 'label': '日维度骑手分析（灯塔）'},
             {'id': 'rider_archive', 'label': '骑手档案（灯塔）'},
         ],
@@ -724,9 +722,9 @@ def _resolve_cities_for_group(group: str, job: dict) -> list[str]:
                 return names
         except Exception:
             pass
-        from lanorange_catalog import SELECTABLE_CITIES
+        from lanorange_mdr_catalog import SELECTABLE_CITIES
         return sorted(SELECTABLE_CITIES)
-    if group in ('payout', 'xiaoxiang', 'lanorange_global'):
+    if group in ('payout', 'xiaoxiang', 'mdr_global'):
         return ['全部城市']
     import city_catalog
     return list(city_catalog.selectable_cities())
@@ -735,27 +733,27 @@ def _resolve_cities_for_group(group: str, job: dict) -> list[str]:
 def _partition_datasets(datasets: list[str]) -> list[tuple[str, list[str]]]:
     """把所选资料按平台兼容组拆分，保证每组都能通过 download_service.validate_request。"""
     from lanorange_mdr_catalog import DATASETS as MDR_DATASETS
-    from download_service import BAIZE_DATASET, BENLAI_DATASET, XIAOXIANG_SELECTION
+    from download_service import BAIZE_DATASET, XIAOXIANG_SELECTION
 
     groups: dict[str, list[str]] = {}
     for ds in datasets:
         if ds in MDR_DATASETS:
             key = 'lanorange_mdr'
-        elif ds in (BAIZE_DATASET, BENLAI_DATASET):
+        elif ds == BAIZE_DATASET:
             key = 'payout_' + ds
         elif ds in XIAOXIANG_SELECTION:
             key = 'xiaoxiang'
         elif ds == 'abnormal_riders':
-            key = 'lanorange_global'
+            key = 'mdr_global'
         else:
-            # 风神 + 业务报表（problem/payment_binding/abnormal_followup）+ 旧蓝橙价格档案可直接同批提交
+            # 风神 + 业务报表（problem/payment_binding/abnormal_followup）可直接同批提交
             key = 'fengshen_core'
         groups.setdefault(key, []).append(ds)
     return list(groups.items())
 
 
 def _try_silent_auth_refresh(datasets: list[str]) -> None:
-    """触发前静默续期有本地加密凭据的平台（新蓝橙 / 商翼 / 本来人力），降低无人值守失败率。"""
+    """触发前静默续期有本地加密凭据的平台（新蓝橙 / 商翼），降低无人值守失败率。"""
     try:
         from binding_source_auth import get_manager, CREDENTIAL_SOURCES
         mgr = get_manager()

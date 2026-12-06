@@ -7,7 +7,7 @@ _evidence = {}
 
 
 def _scope(source: str) -> str:
-    if source in ('xiaoxiang', 'benlai'):
+    if source == 'xiaoxiang':
         return 'shared'
     from workspace_context import current_workspace
     return current_workspace()

@@ -47,13 +47,10 @@ PERMISSION_KEYS = (
     "collection",          # 数据采集
     "reports",             # 业务报表
     "payroll",             # 薪资核算与扣款设置
-    "approval",            # 价格审批与每日价格导出
     "fengshen_use",        # 使用共享风神采集
-    "lanorange_use",       # 使用共享蓝橙采集
     "lanorange_mdr_use",   # 使用共享新蓝橙采集
     "baize_use",           # 使用共享商翼采集
     "xiaoxiang_use",       # 使用共享小象灯塔采集
-    "benlai_use",          # 使用共享本来人力采集
     "shared_auth_manage",  # 登录/断开全局共享平台连接
 )
 
@@ -61,13 +58,10 @@ PERMISSION_LABELS = {
     "collection": "数据采集",
     "reports": "业务报表",
     "payroll": "薪资核算",
-    "approval": "价格审批",
     "fengshen_use": "共享风神·使用权",
-    "lanorange_use": "共享蓝橙·使用权",
     "lanorange_mdr_use": "共享新蓝橙·使用权",
     "baize_use": "共享商翼·使用权",
     "xiaoxiang_use": "共享小象·使用权",
-    "benlai_use": "共享本来·使用权",
     "shared_auth_manage": "共享连接·维护权",
 }
 
@@ -75,13 +69,10 @@ DEFAULT_MEMBER_PERMISSIONS = {
     "collection": True,
     "reports": True,
     "payroll": False,
-    "approval": False,
     "fengshen_use": False,
-    "lanorange_use": False,
     "lanorange_mdr_use": False,
     "baize_use": False,
     "xiaoxiang_use": True,
-    "benlai_use": True,
     "shared_auth_manage": False,
 }
 
@@ -930,6 +921,7 @@ def require_xiaoxiang_manage(request):
 @contextmanager
 def request_workspace_scope(request):
     """Bind ContextVars if a valid user exists for this request (including host auto-login)."""
+    user = None
     try:
         token = request.cookies.get(COOKIE_NAME, "")
         store = get_account_store()
@@ -937,13 +929,13 @@ def request_workspace_scope(request):
         user = store.session_user(token, header_inspect=header_inspect) if token else None
         if user is None and is_host_machine_request(request):
             user = store.ensure_host_admin(header_inspect=header_inspect)
-        if user is not None:
-            with bind_workspace(user["effective_workspace"], user):
-                yield
-            return
     except Exception:
-        pass
-    yield
+        user = None
+    if user is not None:
+        with bind_workspace(user["effective_workspace"], user):
+            yield
+    else:
+        yield
 
 
 def audit_event(user, action, run_id="", detail=""):

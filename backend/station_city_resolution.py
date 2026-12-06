@@ -3,19 +3,9 @@ import copy
 
 
 def read_directory(expected_version=None):
-    from lanorange_approval_client import OfficialApprovalClient
-    from lanorange_price_options import load_directory
-    from lanorange_approvals import current_version
-    from platform_auth_control import operation
-    with operation('lanorange'):
-        before = current_version()
-        if expected_version is not None and before != expected_version:
-            raise ValueError('来源采集后账号变化，未套用另一账号的目录')
-        with OfficialApprovalClient() as api:
-            result = load_directory(api)
-        if before != current_version():
-            raise ValueError('目录读取期间账号变化')
-        return copy.deepcopy(result)
+    import lanorange_mdr_directory as mdr_dir
+    result = mdr_dir.load(expected_version=expected_version)
+    return copy.deepcopy(result)
 
 
 def resolver(directory, overrides):

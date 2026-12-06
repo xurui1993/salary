@@ -80,15 +80,16 @@ _THIN_BORDER = Border(left=Side(style='thin'), right=Side(style='thin'),
 # 主表固定列：城市取当前城市，其余按骑手详情表/骑手信息表/绑定情况表来源填充
 MAIN_FIELDS = ('城市', '团队名称', '骑手ID', '骑手姓名', '骑手身份证', '发薪工具是否绑定')
 
-# 主表从蓝橙员工档案按身份证号关联补充的列（取项目排序后的首行，同 XLOOKUP 首行匹配）
-ARCHIVE_FIELDS = ('合作类型', '状态', '招聘来源', '是否寒暑假工', '合作日期')
-ARCHIVE_DATE_FIELD = '合作日期'
-ARCHIVE_UNJOINED = '蓝橙未入职'
+# 主表从新蓝橙骑手档案按身份证号关联补充的列（取项目排序后的首行，同 XLOOKUP 首行匹配）
+ARCHIVE_FIELDS = ('骑手类型', '在职状态', '招聘来源', '是否寒暑假工', '入职日期')
+ARCHIVE_DATE_FIELD = '入职日期'
+ARCHIVE_UNJOINED = '新蓝橙未入职'
 PRICE_FLAG_FIELD = '兼职无单价报备骑手'
 PARTTIME = '兼职'
 
-# 主表「是否异常骑手」判定口径：命中任一条件即为「是」
-ABNORMAL_STATUSES = ('解除合作', ARCHIVE_UNJOINED, '预解除')
+# 主表「是否异常骑手」判定口径：命中任一条件即为「是」（使用新蓝橙原生状态）
+LEFT_STATUSES = ('离职',)
+ABNORMAL_STATUSES = ('离职', ARCHIVE_UNJOINED, '预离职')
 ABSENTEE_DAYS = 3
 ABNORMAL_FLAG_FIELD = '是否异常骑手'
 ABNORMAL_REASON_FIELD = '异常原因'
@@ -144,11 +145,11 @@ ANALYSIS_RATIO_FORMAT = '0.00%'
 
 # 说明子表：异常判定规则、字段口径与跟进建议（供城市/站点直接使用）
 GUIDE_RULES = (
-    ('状态解除合作', '主表「状态」为解除合作', '骑手信息表 / 蓝橙员工档案',
+    ('状态离职', '主表「在职状态」为离职', '骑手信息表 / 新蓝橙骑手档案',
      '核实是否已离职；仍在跑单的确认是否转站或转项目', '城市/站点'),
-    ('状态蓝橙未入职', '主表「状态」为蓝橙未入职（档案未按身份证匹配）', '蓝橙员工档案',
-     '核对身份证与站点，补录蓝橙档案', '城市'),
-    ('状态预解除', '主表「状态」为预解除', '骑手信息表 / 蓝橙员工档案',
+    ('状态新蓝橙未入职', '主表「在职状态」为新蓝橙未入职（档案未按身份证匹配）', '新蓝橙骑手档案',
+     '核对身份证与站点，补录新蓝橙档案', '城市'),
+    ('状态预离职', '主表「在职状态」为预离职', '骑手信息表 / 新蓝橙骑手档案',
      '确认离职日期，提前安排运力', '城市/站点'),
     ('3天以上未出勤', '最后出勤日距本期详情表最大日期≥3天', '骑手详情表',
      '电话回访确认返岗或离职，及时更新状态', '站点'),
@@ -170,10 +171,10 @@ GUIDE_FIELDS = (
      '活跃天>租车天数写「租车天数少于出勤天数」；活跃天>住宿天数写「住宿天数少于出勤天数」；'
      '同时命中用「；」拼接，租车在前，0 天也标'),
     ('是否需跟进城市维护', 'Z 列', 'W 有内容填「是」，W 为空填「否」'),
-    ('合作日期', 'AE 列', '按身份证从蓝橙员工档案首行匹配；未匹配显示「蓝橙未入职」'),
+    ('入职日期', 'AE 列', '按身份证从新蓝橙骑手档案首行匹配；未匹配显示「新蓝橙未入职」'),
     ('分析表维护与方案三列', 'H / I / J 列', '未维护/已维护/风神未绑仅要求「活跃天>0」，不按是否异常骑手筛选'),
     ('首跑（含兼职转全职）', '分析表 O 列',
-     '合作日期≥当月1日，按「站点+骑手ID」分行计数（与 COUNTIFS 一致）'),
+     '入职日期≥当月1日，按「站点+骑手ID」分行计数（与 COUNTIFS 一致）'),
     ('涉及活动金额', '分析表 K 列', '暂不填'),
 )
 GUIDE_QA = (
@@ -182,7 +183,7 @@ GUIDE_QA = (
      'K 列取绑定情况表的「绑定情况」而非仅商翼：风神或商翼任一未绑定即记未绑定。'),
     ('为什么同一骑手会有多行？',
      '主表与分析表均按「团队名称+骑手ID」分行，跨站骑手分别计数，不合并。'),
-    ('为什么显示「蓝橙未入职」？', '蓝橙员工档案未按身份证匹配到，并不代表实际未入职，请城市核对档案。'),
+    ('为什么显示「新蓝橙未入职」？', '新蓝橙骑手档案未按身份证匹配到，并不代表实际未入职，请城市核对档案。'),
     ('为什么风神未绑人数比实际少？', '分析表J列统计所有活跃天>0且薪资或扣款方案未绑定的骑手，不限是否异常；未跑单的不计入。'),
     ('W 备注和 P 异常原因是什么关系？', 'W 是租车/住宿天数缺口，不参与异常判定；P 是异常判定结果，两者独立。'),
 )
@@ -852,16 +853,16 @@ def _positive_price_ids(price_ws):
     rows = price_ws.iter_rows()
     header = next(rows, None)
     if header is None:
-        raise BillCollectionError('蓝橙价格档案缺少表头')
+        raise BillCollectionError('新蓝橙兼职价格档案缺少表头')
     positions = {}
     for index, cell in enumerate(header):
         text = str(cell.value).strip() if cell is not None and cell.value is not None else ''
         if text and text not in positions:
             positions[text] = index
-    missing = [name for name in ('身份证号', '价格') if name not in positions]
+    missing = [name for name in ('身份证号', '兼职价格') if name not in positions]
     if missing:
-        raise BillCollectionError('蓝橙价格档案缺少字段：' + '、'.join(missing))
-    id_col, price_col = positions['身份证号'], positions['价格']
+        raise BillCollectionError('新蓝橙兼职价格档案缺少字段：' + '、'.join(missing))
+    id_col, price_col = positions['身份证号'], positions['兼职价格']
     result = set()
     for row in rows:
         values = [cell.value for cell in row]
@@ -887,7 +888,7 @@ def _fill_price_flag(main_ws, price_ws):
         value = main_ws.cell(row=3, column=column).value
         if value is not None and str(value).strip() not in header:
             header[str(value).strip()] = column
-    missing = [name for name in ('骑手身份证', '合作类型', PRICE_FLAG_FIELD)
+    missing = [name for name in ('骑手身份证', '骑手类型', PRICE_FLAG_FIELD)
                if name not in header]
     if missing:
         raise BillCollectionError('主表缺少字段：' + '、'.join(missing))
@@ -895,7 +896,7 @@ def _fill_price_flag(main_ws, price_ws):
     parttime = yes_count = 0
     for row_index in range(4, main_ws.max_row + 1):
         identity = main_ws.cell(row=row_index, column=header['骑手身份证']).value
-        cooperation = main_ws.cell(row=row_index, column=header['合作类型']).value
+        cooperation = main_ws.cell(row=row_index, column=header['骑手类型']).value
         if str(cooperation).strip() == PARTTIME:
             parttime += 1
             try:
@@ -1008,7 +1009,7 @@ def _fill_abnormal_flag(main_ws, detail_ws, ub_ws, *, latest_day=...):
         else:
             stats['matched'] += 1
         reasons = []
-        status = str(main_ws.cell(row=row_index, column=columns['状态']).value or '').strip()
+        status = str(main_ws.cell(row=row_index, column=columns['在职状态']).value or '').strip()
         if status in ABNORMAL_STATUSES:
             reasons.append(f'状态{status}')
             stats['status'] += 1
@@ -1038,40 +1039,39 @@ def _fill_abnormal_flag(main_ws, detail_ws, ub_ws, *, latest_day=...):
 
 @measured('read_archive')
 def _copy_archive_sheet(book, src_path, city, log=None, cancelled=None):
-    """蓝橙员工档案只保留约定 14 列，按城市/项目筛选后按项目升序写入。"""
+    """新蓝橙骑手档案保留约定 14 列，按城市筛选后按项目升序写入。"""
     if log is not None:
-        log('[异常骑手跟进] 复制子表「蓝橙员工档案」…')
-    dst_ws = _find_sheet(book, '蓝橙员工档案')
+        log('[异常骑手跟进] 复制子表「新蓝橙骑手档案」…')
+    dst_ws = _find_sheet(book, '新蓝橙骑手档案')
     if dst_ws is None:
-        raise BillCollectionError('生成结构缺少子表：蓝橙员工档案')
+        raise BillCollectionError('生成结构缺少子表：新蓝橙骑手档案')
     with source_sheet(src_path, '骑手档案', _source_sheet, cancelled) as src_ws:
         rows, widths = rider_archive.read_archive(
             src_ws, cancelled, city=rider_archive.normalize_city(city),
-            projects=rider_archive.PROJECTS)
+            projects=None)
         rider_archive.write_sheet(dst_ws, rows, widths)
         for column in range(1, dst_ws.max_column + 1):
             dst_ws.cell(row=1, column=column).fill = _HEADER_FILL
         if log is not None:
-            log(f'[异常骑手跟进] 子表「蓝橙员工档案」：{len(rows)} 行'
-                f'（{city}，项目 {"、".join(rider_archive.PROJECTS)}）')
+            log(f'[异常骑手跟进] 子表「新蓝橙骑手档案」：{len(rows)} 行（{city}，14 列，按项目升序）')
         return _archive_lookup(rows)
 
 
 @measured('read_price')
 def _copy_price_sheet(book, src_path, city, month, log=None, cancelled=None):
-    """蓝橙价格档案按目标月份和当前城市筛选，原始平台文件保持不变。"""
+    """新蓝橙兼职价格档案按目标月份和当前城市筛选，原始平台文件保持不变。"""
     if log is not None:
-        log('[异常骑手跟进] 复制子表「蓝橙价格档案」…')
-    dst_ws = _find_sheet(book, '蓝橙价格档案')
+        log('[异常骑手跟进] 复制子表「新蓝橙兼职价格档案」…')
+    dst_ws = _find_sheet(book, '新蓝橙兼职价格档案')
     if dst_ws is None:
-        raise BillCollectionError('生成结构缺少子表：蓝橙价格档案')
+        raise BillCollectionError('生成结构缺少子表：新蓝橙兼职价格档案')
     with source_sheet(src_path, price_archive.SHEET_SUFFIX, _source_sheet, cancelled) as src_ws:
         stats = price_archive.write_filtered_sheet(dst_ws, src_ws, [month], city,
                                                    cancelled=cancelled)
         for column in range(1, dst_ws.max_column + 1):
             dst_ws.cell(row=1, column=column).fill = _HEADER_FILL
         if log is not None:
-            detail = (f'[异常骑手跟进] 子表「蓝橙价格档案」：{stats["before"]} → '
+            detail = (f'[异常骑手跟进] 子表「新蓝橙兼职价格档案」：{stats["before"]} → '
                       f'{stats["after"]} 行（{city}，{month}；排除其他月份 {stats["month"]} 行、'
                       f'其他城市 {stats["city"]} 行')
             if stats['invalid']:
@@ -1285,9 +1285,9 @@ def _analysis_entries(main_ws, month):
     header = _main_header(main_ws)
     active_column = next((column for name, column in header.items()
                           if name.endswith(ACTIVE_DAYS_FIELD)), None)
-    required = (ANALYSIS_CITY_FIELD, ANALYSIS_TEAM_FIELD, '骑手ID', '合作类型', '状态',
+    required = (ANALYSIS_CITY_FIELD, ANALYSIS_TEAM_FIELD, '骑手ID', '骑手类型', '在职状态',
                 '是否寒暑假工', NOTE_FIELD, SALARY_BINDING_FIELD, DEDUCTION_BINDING_FIELD,
-                PRICE_FLAG_FIELD, '发薪工具是否绑定', ABNORMAL_FLAG_FIELD, '合作日期')
+                PRICE_FLAG_FIELD, '发薪工具是否绑定', ABNORMAL_FLAG_FIELD, '入职日期')
     columns = {name: header.get(name) for name in required}
     columns[ACTIVE_DAYS_FIELD] = active_column
     missing = [name for name, column in columns.items() if column is None]
@@ -1306,7 +1306,7 @@ def _analysis_entries(main_ws, month):
         flagged = text[ABNORMAL_FLAG_FIELD] == '是'
         abnormal = running and flagged
         noted = running and bool(text[NOTE_FIELD])
-        joined = _detail_day(raw['合作日期'])
+        joined = _detail_day(raw['入职日期'])
         entries.append({
             'city': text[ANALYSIS_CITY_FIELD],
             'team': text[ANALYSIS_TEAM_FIELD],
@@ -1314,15 +1314,15 @@ def _analysis_entries(main_ws, month):
             'running': running,
             'flagged': flagged,
             'abnormal': abnormal,
-            'parttime': running and text['合作类型'] == PARTTIME,
-            'fulltime': running and text['合作类型'] == '全职',
-            'unjoined': running and text['状态'] == ARCHIVE_UNJOINED,
+            'parttime': running and text['骑手类型'] == PARTTIME,
+            'fulltime': running and text['骑手类型'] == '全职',
+            'unjoined': running and text['在职状态'] == ARCHIVE_UNJOINED,
             'noted': noted,
             'maintained': running and not noted,
             'plans': running and '否' in (text[SALARY_BINDING_FIELD],
                                            text[DEDUCTION_BINDING_FIELD]),
             'price_yes': running and text[PRICE_FLAG_FIELD] == '是',
-            'left_running': running and text['状态'] == '解除合作',
+            'left_running': running and text['在职状态'] in LEFT_STATUSES,
             'pay_unbound': running and '未绑' in text['发薪工具是否绑定'],
             'first_run': joined is not None and joined >= first_day,
         })
@@ -1701,14 +1701,14 @@ def _legacy_generate_abnormal_followup(binding_file, ub_file, price_file, archiv
         archive_lookup = _copy_archive_sheet(book, archive_file, city, log=progress,
                                              cancelled=cancelled)
         matched, unmatched = _fill_archive_fields(main_ws, archive_lookup)
-        progress(f'[异常骑手跟进] 主表蓝橙字段：匹配 {matched} 行，'
-                 f'未匹配 {unmatched} 行（显示蓝橙未入职）')
-        price_ws = _find_sheet(book, '蓝橙价格档案')
+        progress(f'[异常骑手跟进] 主表新蓝橙字段：匹配 {matched} 行，'
+                 f'未匹配 {unmatched} 行（显示新蓝橙未入职）')
+        price_ws = _find_sheet(book, '新蓝橙兼职价格档案')
         if price_ws is None:
-            raise BillCollectionError('生成结构缺少子表：蓝橙价格档案')
+            raise BillCollectionError('生成结构缺少子表：新蓝橙兼职价格档案')
         parttime, price_yes = _fill_price_flag(main_ws, price_ws)
         progress(f'[异常骑手跟进] 主表兼职无单价报备：兼职 {parttime} 人，'
-                 f'是 {price_yes} 人、否 {parttime - price_yes} 人；其他合作类型默认否')
+                 f'是 {price_yes} 人、否 {parttime - price_yes} 人；其他骑手类型默认否')
         detail_ws = _find_sheet(book, '骑手详情表')
         ub_ws = _find_sheet(book, '风神薪资方案绑定')
         if ub_ws is None:
@@ -1766,7 +1766,7 @@ _SUMMARY_HEADER_ROWS = {
 _SHARED_SHEETS = ()
 
 _SUB_SUFFIXES = ('异常骑手跟进表', '骑手绑定情况', '骑手详情表', '骑手信息表',
-                 '风神薪资方案绑定', '蓝橙价格档案', '蓝橙员工档案', '电动车住宿租用')
+                 '风神薪资方案绑定', '新蓝橙兼职价格档案', '新蓝橙骑手档案', '电动车住宿租用')
 
 
 def _sheet_suffix(title):
@@ -1877,7 +1877,7 @@ def _legacy_build_followup_summaries(root, config, files, items, cancelled):
                         _append_rows(ws, other_ws, _SUMMARY_HEADER_ROWS.get(suffix, 1))
                 finally:
                     other.close()
-            archive_ws = _find_sheet(base, '蓝橙员工档案')
+            archive_ws = _find_sheet(base, '新蓝橙骑手档案')
             if archive_ws is not None:
                 _sort_archive_sheet(archive_ws)
             main_summary = _find_sheet(base, '异常骑手跟进表')

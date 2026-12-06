@@ -17,6 +17,10 @@
   gap: 14px;
 }
 
+.wb-payout-cards-grid--single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 @media (max-width: 768px) {
   .wb-payout-cards-grid {
     grid-template-columns: minmax(0, 1fr);

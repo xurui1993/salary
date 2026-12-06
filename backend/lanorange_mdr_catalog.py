@@ -2,11 +2,11 @@
 import datetime as dt
 import re
 
-from lanorange_catalog import SELECTABLE_CITIES
-
 ALL_CITIES = '全部城市'
-# 与老蓝橙共用同一批业务城市；实际 cityId 以平台城市清单为准，下载时再映射。
-MDR_CITIES = tuple(SELECTABLE_CITIES)
+SELECTABLE_CITIES = ('保定', '北京', '潮州', '大连', '东莞', '广州', '惠州', '宁波',
+                     '泉州', '三亚', '汕头', '上海', '韶关', '深圳', '台州', '天津')
+MDR_CITIES = SELECTABLE_CITIES
+_MONTH = re.compile(r'(\d{4})-(0[1-9]|1[0-2])')
 API_PREFIX = '/api'
 CITY_REQUIRED = True
 
@@ -41,10 +41,14 @@ def dataset_meta(dataset):
         raise ValueError('新蓝橙下载项不在支持范围') from None
 
 
+def source_key(city, dataset):
+    return dataset if city == ALL_CITIES else city + '|' + dataset
+
+
 def source_directory(root, city, dataset):
     from download_archive import archive_component
     base = root / '原始资料' / '新蓝橙'
-    return base / archive_component(city) / dataset
+    return base / dataset if city == ALL_CITIES else base / archive_component(city) / dataset
 
 
 def normalize_city(value):
@@ -79,18 +83,46 @@ def city_identity(row):
 
 
 def clean_months(values):
-    from lanorange_catalog import clean_months as clean
-    return clean(values)
+    """校验并返回去重排序的 YYYY-MM 月份列表；格式不符直接报错。"""
+    if values is None:
+        return []
+    if not isinstance(values, list) or any(not isinstance(value, str) or not _MONTH.fullmatch(value)
+                                           for value in values):
+        raise ValueError('新蓝橙月份格式无效')
+    unique = sorted(set(values))
+    if len(unique) > 36:
+        raise ValueError('新蓝橙月份数量超出范围')
+    return unique
 
 
 def date_range(months):
-    from lanorange_catalog import date_range as bounds
-    return bounds(months)
+    """月份列表转换为平台日期区间首日与月末。"""
+    first = months[0] + '-01'
+    year, month = int(months[-1][:4]), int(months[-1][5:7])
+    next_first = f'{year + 1}-01-01' if month == 12 else f'{year}-{month + 1:02d}-01'
+    last = (dt.date.fromisoformat(next_first) - dt.timedelta(days=1)).isoformat()
+    return first, last
 
 
 def months_contiguous(months):
-    from lanorange_catalog import months_contiguous as contiguous
-    return contiguous(months)
+    """月份列表是否连续（如 2026-09、2026-10）。"""
+    for earlier, later in zip(months, months[1:]):
+        year, month = int(earlier[:4]), int(earlier[5:7])
+        expected = f'{year + 1}-01' if month == 12 else f'{year}-{month + 1:02d}'
+        if later != expected:
+            return False
+    return True
+
+
+def platform_months(config, dataset):
+    """价格档案/佣金代领的平台侧月份筛选：按所选月份或任务覆盖月份。"""
+    if dataset not in ('lcmdr_part_price', 'lcmdr_commission_proxy'):
+        return None
+    selected = clean_months(config.get('lanorange_months'))
+    if selected:
+        return selected
+    months = clean_months(config.get('months'))
+    return months or None
 
 
 def build_params(dataset, months=None, city_id=None, project_code=None):

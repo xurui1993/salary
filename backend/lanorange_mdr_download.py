@@ -208,8 +208,12 @@ def collect(dataset, directory, log, cancelled, resume=None, *, city, city_id=No
             info = json.loads((source / 'source_receipt.json').read_text(encoding='utf-8'))
         except (OSError, ValueError):
             raise BillCollectionError('新蓝橙原始文件恢复凭据无法读取') from None
-        if info.get('dataset') != dataset or info.get('status') != 'validated' or info.get('city') != city:
+        if info.get('dataset') != dataset or info.get('status') not in ('validated', 'empty') or info.get('city') != city:
             raise BillCollectionError('新蓝橙原始文件恢复凭据不符')
+        if info.get('status') == 'empty' and info.get('query_total') == 0 and not info.get('path'):
+            atomic_json(receipt_path, info)
+            log(f'[恢复] 新蓝橙{label}：{city} 原记录为 0 条无数据，跳过重复下载')
+            return None
         path = source / info['path']
         verified = verify_file(path, cancelled)
         if verified['sha256'] != info.get('sha256') or verified['bytes'] != info.get('bytes'):
@@ -219,7 +223,8 @@ def collect(dataset, directory, log, cancelled, resume=None, *, city, city_id=No
         atomic_json(receipt_path, info)
         log('[恢复] 仅复用已完成新蓝橙原始导出，不重新下载')
         return target
-    if not city_id:
+    from lanorange_mdr_catalog import ALL_CITIES
+    if not city_id and city not in (ALL_CITIES, '全部城市', '', None):
         city_id, project_code = resolve_city(log, cancelled, city)
     params = build_params(dataset, months=months, city_id=city_id, project_code=project_code)
     with authenticated(SOURCE, log, cancelled) as session:
@@ -230,7 +235,21 @@ def collect(dataset, directory, log, cancelled, resume=None, *, city, city_id=No
         atomic_json(directory / 'query_receipt.json',
                     {'dataset': dataset, 'endpoint': meta['page'], 'params': params, 'query_total': total})
         log(f'[下载] 新蓝橙{label}：{city}，页面总数 {total} 条')
-        target = _export(session, meta['export'], params, directory / (label + '.xlsx'), cancelled)
+        try:
+            target = _export(session, meta['export'], params, directory / (label + '.xlsx'), cancelled)
+        except BillCollectionError as exc:
+            if total == 0 and not cancelled.is_set() and ('未返回文件' in str(exc) or '导出文件为空' in str(exc)):
+                atomic_json(receipt_path, {
+                    'dataset': dataset, 'label': label, 'status': 'empty', 'empty': True,
+                    'city': city, 'city_id': city_id, 'project_code': project_code,
+                    'months': list(months or []), 'params': params, 'query_total': 0,
+                    'path': None, 'bytes': 0, 'empty_reason': str(exc),
+                    'validation': 'empty_query', 'transport': 'http',
+                    'original_unchanged': True, 'payroll_executed': False,
+                })
+                log(f'[无数据] 新蓝橙{label}：{city} 页面总数 0 条，平台未生成导出文件，按无数据完成')
+                return None
+            raise
     verified = verify_file(target, cancelled)
     atomic_json(receipt_path, {
         'dataset': dataset, 'label': label, 'status': 'validated', 'city': city,

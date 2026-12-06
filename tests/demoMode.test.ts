@@ -39,7 +39,7 @@ test('hasAnyAuthenticatedPlatform & isSpecificPlatformAuthenticated: 支持 5 �
   assert.equal(
     hasAnyAuthenticatedPlatform({
       fengshen: { saved: false, state: 'signed_out' },
-      lanorange: { saved: true, state: 'ready' },
+      lanorange_mdr: { saved: true, state: 'ready' },
     }),
     true,
   );
@@ -48,13 +48,13 @@ test('hasAnyAuthenticatedPlatform & isSpecificPlatformAuthenticated: 支持 5 �
     true,
   );
 
-  // 单平台精准判定（蓝橙登录后不影响小象/风神各自扣款配置独立判断）
+  // 单平台精准判定（新蓝橙登录后不影响小象/风神各自扣款配置独立判断）
   const statuses = {
     fengshen: { saved: false, state: 'signed_out' },
-    lanorange: { saved: true, state: 'ready' },
+    lanorange_mdr: { saved: true, state: 'ready' },
     xiaoxiang: { saved: false, state: 'login_required' },
   };
-  assert.equal(isSpecificPlatformAuthenticated('lanorange', statuses), true);
+  assert.equal(isSpecificPlatformAuthenticated('lanorange_mdr', statuses), true);
   assert.equal(isSpecificPlatformAuthenticated('fengshen', statuses), false);
   assert.equal(isSpecificPlatformAuthenticated('xiaoxiang', statuses), false);
   assert.equal(

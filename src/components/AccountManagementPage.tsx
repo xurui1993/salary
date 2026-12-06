@@ -96,13 +96,10 @@ const PERMISSION_ICONS: Record<PermissionKey, React.ComponentType<{ className?: 
   collection: Download,
   reports: FileSpreadsheet,
   payroll: Calculator,
-  approval: FileCheck2,
   fengshen_use: Compass,
-  lanorange_use: Layers,
   lanorange_mdr_use: Building2,
   baize_use: UsersRound,
   xiaoxiang_use: Store,
-  benlai_use: ShoppingBag,
   shared_auth_manage: ShieldCheck,
 };
 
@@ -683,10 +680,7 @@ export function AccountManagementPage({
       const prev = globalConfig;
       if (Boolean(prev.module_permissions[key]) === nextEnabled) return;
       const nextModules = applyBusinessModuleEnabled(prev, key, nextEnabled);
-      const moduleLabel =
-        key === 'approval'
-          ? resolveSubmoduleLabel('workspace:approval', '价格审批', prev)
-          : resolveModuleGroupLabel(key, prev);
+      const moduleLabel = resolveModuleGroupLabel(key, prev);
       setGlobalWorkbenchConfig({
         ...prev,
         module_permissions: nextModules,
@@ -1673,7 +1667,7 @@ export function AccountManagementPage({
                     恢复默认通道与模块分配？
                   </h3>
                   <p className="text-[12px] text-[var(--wbx-text-muted)] leading-relaxed mt-1">
-                    将把 6 个数据源恢复为默认通道归属（仅小象灯塔、本来人力为共享通道），并将全部 4 个业务模块恢复为全局开放状态，同时全局同步。不会影响「全局配置」中的自定义名称。
+                    将把 4 个数据源恢复为默认通道归属（仅小象灯塔为共享通道），并将全部 3 个业务模块恢复为全局开放状态，同时全局同步。不会影响「全局配置」中的自定义名称。
                   </p>
                 </div>
               </div>

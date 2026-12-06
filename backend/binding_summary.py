@@ -142,7 +142,7 @@ def build_binding_summaries(root, config, files, items, cancelled, report=None, 
             input_proof.append({'city': city, 'file': source.name, 'sha256': digest, 'layout': layout_source})
         labels = [label for label in labels if label in first_scan]
         # 阶段二：先落列宽（xlsxwriter 必须在写行前确定），再单遍流式合并各城市记录。
-        if platform is not None:
+        if platform is not None and summary_city != SUMMARY_CITY:
             name = f'{summary_city}_{int(month[5:])}月骑手支付绑定汇总{_generation_mmdd(config.get("archive_created_at"))}.xlsx'
         else:
             name = archive_filename(SUMMARY_CITY, 'payment_binding', first, last, suffix='.xlsx',
@@ -304,8 +304,6 @@ def build_binding_summaries(root, config, files, items, cancelled, report=None, 
             entry = {'city': summary_city, 'dataset': 'payment_binding', 'artifact_role': 'summary',
                      'start': first, 'end': last, 'name': name, 'relative_path': name,
                      'bytes': target.stat().st_size, 'sha256': digest}
-            if platform is not None:
-                entry['delivery_group'] = summary_city
             atomic_json(root / ('binding_summary_' + month + proof_suffix + '.json'), {'file': entry, 'sources': input_proof,
                         'included_cities': sorted(successful), 'excluded_cities': sorted({value['city'] for value in selected} - successful),
                         'totals': totals, 'payroll_executed': False,

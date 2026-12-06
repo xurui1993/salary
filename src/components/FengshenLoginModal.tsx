@@ -67,6 +67,7 @@ export function FengshenLoginModal({
   const snoozeUntil = useRef(0);
   const dismissedChallengeRef = useRef<string | null>(null);
   const alertedChallengeRef = useRef<string | null>(null);
+  const exportAlertSigRef = useRef<string | null>(null);
   const initialFocusDone = useRef(false);
   const autoOpenEnabledRef = useRef(autoOpenEnabled);
   autoOpenEnabledRef.current = autoOpenEnabled;
@@ -139,7 +140,45 @@ export function FengshenLoginModal({
         next.purpose !== 'export' &&
         !!next.challenge_id &&
         next.challenge_id === dismissedChallengeRef.current;
+      const isExportChallenge = next.purpose === 'export';
+      const isActiveStage = [
+        'login_required',
+        'sms_sent',
+        'manual_required',
+        'sending',
+        'verifying',
+      ].includes(next.stage || '');
+
+      if (isExportChallenge && next.challenge_id && isActiveStage && next.state !== 'ready') {
+        const sig = [
+          next.challenge_id,
+          next.stage || '',
+          next.message || '',
+          next.phone_mask || '',
+          next.can_send ? '1' : '0',
+          next.can_verify ? '1' : '0',
+          String(next.retry_after || 0),
+          next.busy ? '1' : '0',
+        ].join('|');
+        if (exportAlertSigRef.current !== sig) {
+          exportAlertSigRef.current = sig;
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('workbench:fengshen-auth-alert', { detail: next }),
+            );
+          }
+        }
+      } else if (exportAlertSigRef.current && (next.state === 'ready' || !next.challenge_id || !isExportChallenge)) {
+        exportAlertSigRef.current = null;
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('workbench:fengshen-auth-alert', { detail: next }),
+          );
+        }
+      }
+
       if (
+        !isExportChallenge &&
         next.challenge_id &&
         ['login_required', 'sms_sent', 'manual_required'].includes(next.stage || '') &&
         alertedChallengeRef.current !== `${next.challenge_id}:${next.stage}`
@@ -153,12 +192,11 @@ export function FengshenLoginModal({
       }
       if (
         autoOpenEnabledRef.current &&
+        !isExportChallenge &&
         next.challenge_id &&
         !isDismissedManual &&
         (next.stage === 'sms_sent' || Date.now() >= snoozeUntil.current) &&
-        ['login_required', 'sms_sent', 'manual_required', 'sending', 'verifying'].includes(
-          next.stage || '',
-        )
+        isActiveStage
       ) {
         setOpen(true);
       }
@@ -167,6 +205,11 @@ export function FengshenLoginModal({
         setOpen(false);
         setPhone('');
         setCode('');
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('workbench:fengshen-auth-alert', { detail: next }),
+          );
+        }
       }
     },
     [onStatus],
@@ -191,6 +234,18 @@ export function FengshenLoginModal({
     const openVerification = () => {
       dismissedChallengeRef.current = null;
       snoozeUntil.current = 0;
+      const active = statusRef.current;
+      if (active?.purpose === 'export' && active.challenge_id && active.state !== 'ready') {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('workbench:fengshen-auth-alert', {
+              detail: { ...active, __forceShow: true },
+            }),
+          );
+        }
+        void refresh().catch(() => {});
+        return;
+      }
       setOpen(true);
       void refresh().catch(() => {});
     };
@@ -228,7 +283,12 @@ export function FengshenLoginModal({
           );
         }
       }
-      if (!disposed) timer = setTimeout(poll, statusRef.current?.busy ? 1000 : 5000);
+      if (!disposed) {
+        const fastPoll =
+          statusRef.current?.busy ||
+          (!!statusRef.current?.challenge_id && statusRef.current?.state !== 'ready');
+        timer = setTimeout(poll, fastPoll ? 1200 : 5000);
+      }
     };
     void poll();
     return () => {
@@ -246,6 +306,18 @@ export function FengshenLoginModal({
     if (!requestVersion || !enabled) return;
     dismissedChallengeRef.current = null;
     snoozeUntil.current = 0;
+    const active = statusRef.current;
+    if (active?.purpose === 'export' && active.challenge_id && active.state !== 'ready') {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('workbench:fengshen-auth-alert', {
+            detail: { ...active, __forceShow: true },
+          }),
+        );
+      }
+      void refresh().catch(() => {});
+      return;
+    }
     setOpen(true);
     setMessage('');
     if (opening.current) return;
@@ -254,6 +326,17 @@ export function FengshenLoginModal({
     void request<FengshenAuthStatus>('status')
       .then(async current => {
         acceptStatus(current);
+        if (current.purpose === 'export' && current.challenge_id && current.state !== 'ready') {
+          setOpen(false);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('workbench:fengshen-auth-alert', {
+                detail: { ...current, __forceShow: true },
+              }),
+            );
+          }
+          return { status: current };
+        }
         return current.state === 'ready' || current.busy
           ? { status: current }
           : request('start', {});
@@ -266,7 +349,7 @@ export function FengshenLoginModal({
         opening.current = false;
         setBusy(false);
       });
-  }, [requestVersion, request, acceptStatus, enabled]);
+  }, [requestVersion, request, acceptStatus, refresh, enabled]);
 
   useEffect(() => {
     if (!open) setCode('');

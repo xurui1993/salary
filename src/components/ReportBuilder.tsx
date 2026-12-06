@@ -27,9 +27,9 @@ import {
   type ReportDefinition,
 } from '../lib/reportBuilder';
 import { computeDateRangeSpanDays, resolveYesterdayDate } from '../lib/workbench';
-import { useStationDirectory } from '../lib/useStationDirectory';
+import { getCityStations, useStationDirectory } from '../lib/useStationDirectory';
 import { CityStationCount } from './CityStationCount';
-import { BindingPlatformConfig } from './BindingPlatformConfig';
+import { HoverDetailCard } from './HoverDetailCard';
 import { WorkbenchDatePicker } from './WorkbenchDatePicker';
 
 interface CityItem {
@@ -72,9 +72,6 @@ export interface ReportBuilderProps {
   onRefreshCities: () => void;
   onOpenIssueRules?: () => void;
   singleReportMode?: boolean;
-  bindingPlatforms?: Record<string, string>;
-  onBindingPlatformsChange?: (next: Record<string, string>) => void;
-  bindingPlatformsSaving?: boolean;
   refreshHistory?: boolean;
   onRefreshHistory?: (value: boolean) => void;
   orderWindowDays?: number;
@@ -130,9 +127,6 @@ export function ReportBuilder(props: ReportBuilderProps) {
   ).slice(0, 1);
 
   const selectedReports = reports.filter(report => activeSelectedIds.includes(report.id));
-  const showBindingPlatforms = selectedReports.some(
-    report => report.id === 'payment_binding' || report.id === 'abnormal_followup',
-  );
   const scopeSummary = summarizeSelectedReportsScope(
     selectedReports,
     props.start,
@@ -607,7 +601,7 @@ export function ReportBuilder(props: ReportBuilderProps) {
                     {scopeSummary.sources.map((source, idx) => (
                       <li key={source}>
                         <span className="rb-fixed-sources__idx tabular-nums">{String(idx + 1).padStart(2, '0')}</span>
-                        <span>{source.replaceAll('白泽', '商翼')}</span>
+                        <span>{source.replaceAll('白泽', '商翼').replaceAll('新蓝橙', '蓝橙')}</span>
                       </li>
                     ))}
                   </ul>
@@ -749,46 +743,48 @@ export function ReportBuilder(props: ReportBuilderProps) {
               >
                 {filteredCities.map(city => {
                   const selected = !city.disabled && selectedCities.includes(city.name);
+                  const cityStations = !city.disabled
+                    ? getCityStations(stationDirectory.data, city.id)
+                    : [];
+                  const stationNamesText = cityStations.map(item => item.shortName).join('，');
                   return (
-                    <button
+                    <HoverDetailCard
                       key={city.id}
-                      type="button"
-                      disabled={locked || city.disabled}
-                      title={city.disabled ? city.note : undefined}
-                      aria-pressed={selected}
-                      onClick={() => chooseCity(city.name)}
-                      className={`wb-inline-city-chip ${selected ? 'is-selected' : ''} ${
-                        city.disabled ? 'is-disabled' : ''
-                      }`}
+                      title={city.name}
+                      badge={cityStations.length > 0 ? `${cityStations.length} 站` : undefined}
+                      badgeTone="primary"
+                      body={cityStations.length > 0 ? stationNamesText : undefined}
+                      disabled={cityStations.length === 0}
+                      maxWidth={340}
                     >
-                      <span className="wb-city-check-box" aria-hidden="true">
-                        {selected && '✓'}
-                      </span>
-                      <span className="wb-city-chip-name">{city.name}</span>
-                      <span className="wb-city-status">
-                        <CityStationCount directory={stationDirectory.data} city={city.id} />
-                        {city.disabled && (
-                          <span className="wb-city-disabled-badge">{city.note || '下架'}</span>
-                        )}
-                      </span>
-                    </button>
+                      <button
+                        type="button"
+                        disabled={locked || city.disabled}
+                        title={city.disabled ? city.note : undefined}
+                        aria-pressed={selected}
+                        onClick={() => chooseCity(city.name)}
+                        className={`wb-inline-city-chip ${selected ? 'is-selected' : ''} ${
+                          city.disabled ? 'is-disabled' : ''
+                        }`}
+                      >
+                        <span className="wb-city-check-box" aria-hidden="true">
+                          {selected && '✓'}
+                        </span>
+                        <span className="wb-city-chip-name">{city.name}</span>
+                        <span className="wb-city-status">
+                          <CityStationCount directory={stationDirectory.data} city={city.id} />
+                          {city.disabled && (
+                            <span className="wb-city-disabled-badge">{city.note || '下架'}</span>
+                          )}
+                        </span>
+                      </button>
+                    </HoverDetailCard>
                   );
                 })}
               </div>
 
               {!selectable.length && (
                 <p className="wb-notice mt-3">暂无可用城市，请刷新城市或检查平台连接。</p>
-              )}
-
-              {showBindingPlatforms && (
-                <BindingPlatformConfig
-                  cities={cities}
-                  selectedCities={selectedCities}
-                  bindingPlatforms={props.bindingPlatforms}
-                  onChange={props.onBindingPlatformsChange}
-                  saving={props.bindingPlatformsSaving}
-                  disabled={locked}
-                />
               )}
 
               {!scopeSummary.needsDate && scopeSummary.needsSeparation && (
@@ -899,29 +895,33 @@ export function ReportBuilder(props: ReportBuilderProps) {
                   ? !item.disabled && matchedRangeMonth === item.month
                   : activeMonths.includes(item.month);
                 const cardDisabled = locked || item.disabled;
+                const spanDays = !item.disabled
+                  ? (computeDateRangeSpanDays(item.effectiveStart, item.effectiveEnd) ?? 0)
+                  : 0;
+                const tipBody = item.disabled
+                  ? `超出近 ${effectiveWindowDays} 天可选窗口`
+                  : `日期范围：${item.effectiveStart} 至 ${item.effectiveEnd}`;
                 return (
-                  <button
+                  <HoverDetailCard
                     key={item.month}
-                    type="button"
-                    role="radio"
-                    disabled={cardDisabled}
-                    aria-checked={selected}
-                    title={
-                      item.disabled
-                        ? `超出近 ${effectiveWindowDays} 天可选窗口`
-                        : `${item.effectiveStart} 至 ${item.effectiveEnd}（单选）`
-                    }
-                    onClick={() => handleSelectMonth(item.month)}
-                    className={`wb-month-card-3 tabular-nums ${selected ? 'is-selected' : ''} ${cardDisabled ? 'is-disabled' : ''}`}
+                    title={item.month}
+                    badge={spanDays > 0 ? `共 ${spanDays} 天` : '不可选'}
+                    badgeTone={item.disabled ? 'neutral' : 'primary'}
+                    body={tipBody}
+                    maxWidth={260}
                   >
-                    <span className="wb-month-chip-left">
+                    <button
+                      type="button"
+                      role="radio"
+                      disabled={cardDisabled}
+                      aria-checked={selected}
+                      onClick={() => handleSelectMonth(item.month)}
+                      className={`wb-month-card-3 is-compact-pill tabular-nums ${selected ? 'is-selected' : ''} ${cardDisabled ? 'is-disabled' : ''}`}
+                    >
                       <span className="wb-month-check-box is-radio" aria-hidden="true" />
                       <span className="wb-month-card-title">{item.month}</span>
-                    </span>
-                    <span className="wb-month-chip-range">
-                      {item.effectiveStart.slice(5)} ~ {item.effectiveEnd.slice(5)}
-                    </span>
-                  </button>
+                    </button>
+                  </HoverDetailCard>
                 );
               })}
             </div>

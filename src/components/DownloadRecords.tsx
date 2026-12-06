@@ -87,15 +87,11 @@ const pollErrorMessage = (error: unknown) => {
 const KINDS: Record<string, string> = {
   download: '资料下载',
   generate: '业务报表',
-  approval: '价格审批',
-  'price-export': '每日价格',
 };
 const SYSTEMS: Record<string, string> = {
   fengshen: '风神',
-  lanorange: '蓝橙',
-  lanorange_mdr: '新蓝橙',
+  lanorange_mdr: '蓝橙',
   baize: '商翼',
-  benlai: '本来人力',
   xiaoxiang: '灯塔',
 };
 
@@ -227,6 +223,7 @@ export function DownloadRecords({
   const forceFreshRef = useRef(true);
   const consecutivePollErrorsRef = useRef(0);
   const knownRecordsRef = useRef<Map<string, Task>>(new Map());
+  const optimisticPendingRef = useRef<Map<string, { task: Task; expiresAt: number }>>(new Map());
   const allTabRecordsRef = useRef<Task[]>([]);
   const tabSnapshotRef = useRef<
     Map<string, { records: Task[]; total: number; pages: number; page: number }>
@@ -242,7 +239,70 @@ export function DownloadRecords({
   }
 
   useEffect(() => {
-    const onTaskSubmitted = () => {
+    const GENERATOR_IDS = new Set(['payment_binding', 'abnormal_followup', 'abnormal_riders']);
+    const onTaskSubmitted = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ id?: string; name?: string; runs?: Array<Record<string, any>> }>).detail;
+      const nowIso = new Date().toISOString();
+      const rawRuns = Array.isArray(detail?.runs) && detail.runs.length > 0
+        ? detail.runs
+        : detail?.id
+          ? [{ id: detail.id, title: detail.name || '新提交任务' }]
+          : [];
+      const optimisticTasks: Task[] = [];
+      for (const raw of rawRuns) {
+        const runId = String(raw?.id || '').trim();
+        if (!runId) continue;
+        const datasets: string[] = Array.isArray(raw.datasets) ? raw.datasets.map(String) : [];
+        const cities: string[] = Array.isArray(raw.cities) ? raw.cities.map(String) : [];
+        const kindGuess =
+          raw.kind ||
+          (datasets.some(d => GENERATOR_IDS.has(d)) ? 'generate' : 'download');
+        const statusGuess = String(raw.status || 'queued');
+        const totalItems = Number(raw.total_items || raw.items?.length || 1) || 1;
+        const optimistic: Task = {
+          id: runId,
+          kind: kindGuess,
+          title: raw.title || detail?.name || '后台任务',
+          cities,
+          datasets,
+          start: String(raw.start || ''),
+          end: String(raw.end || ''),
+          status: statusGuess,
+          created_at: String(raw.created_at || nowIso),
+          updated_at: nowIso,
+          elapsed_seconds: 0,
+          files: [],
+          source_files: [],
+          available_files: 0,
+          failed_items: 0,
+          completed_items: 0,
+          total_items: totalItems,
+          member_ids: [runId],
+          attempts: [{ id: runId, status: statusGuess }],
+          action_run_id: runId,
+        };
+        optimisticTasks.push(optimistic);
+        optimisticPendingRef.current.set(runId, {
+          task: optimistic,
+          expiresAt: Date.now() + 15000,
+        });
+        knownRecordsRef.current.set(runId, optimistic);
+      }
+      if (optimisticTasks.length > 0 && !archived) {
+        setRecords(previous => {
+          const existingIds = new Set(previous.map(r => r.id));
+          const toAdd = optimisticTasks.filter(t => !existingIds.has(t.id));
+          if (!toAdd.length) return previous;
+          return [...toAdd, ...previous];
+        });
+        setCounts(prev => ({
+          ...prev,
+          all: (prev.all || 0) + optimisticTasks.length,
+          active: (prev.active || 0) + optimisticTasks.length,
+        }));
+        setSyncMs(Date.now());
+        setNowMs(Date.now());
+      }
       forceFreshRef.current = true;
       pollFingerprintRef.current = '';
       tabSnapshotRef.current.clear();
@@ -250,7 +310,7 @@ export function DownloadRecords({
     };
     window.addEventListener('workbench:task-submitted', onTaskSubmitted);
     return () => window.removeEventListener('workbench:task-submitted', onTaskSubmitted);
-  }, []);
+  }, [archived]);
 
   useEffect(() => {
     if (visible) {
@@ -290,7 +350,21 @@ export function DownloadRecords({
         const data = await response.json();
         if (!response.ok) throw new Error(data.detail || '任务列表暂不可读');
         if (controller.signal.aborted) return;
-        const incoming: Task[] = Array.isArray(data.records) ? data.records : [];
+        const serverIncoming: Task[] = Array.isArray(data.records) ? data.records : [];
+        const serverIds = new Set(serverIncoming.map(r => r.id));
+        const nowTs = Date.now();
+        const preservedOptimistic: Task[] = [];
+        for (const [optId, entry] of optimisticPendingRef.current.entries()) {
+          if (serverIds.has(optId) || entry.expiresAt <= nowTs) {
+            optimisticPendingRef.current.delete(optId);
+          } else if (!archived && page === 1 && !query && (!status || status === 'active')) {
+            preservedOptimistic.push(entry.task);
+          }
+        }
+        const incoming: Task[] =
+          preservedOptimistic.length > 0
+            ? [...preservedOptimistic, ...serverIncoming]
+            : serverIncoming;
         consecutivePollErrorsRef.current = 0;
         if (status === '' && (data.page || page) === 1) {
           allTabRecordsRef.current = incoming;
@@ -354,14 +428,17 @@ export function DownloadRecords({
       }
       if (!controller.signal.aborted) {
         const delay = computeAdaptivePollDelay({
-          hasActiveTasks: anyActive,
+          hasActiveTasks: anyActive || optimisticPendingRef.current.size > 0,
           isDocumentVisible: document.visibilityState === 'visible',
           isViewActive: true,
           activeMs: 1200,
-          idleMs: 5000,
+          idleMs: 3000,
         });
         if (delay !== null) {
-          timer = setTimeout(() => void poll(false), delay);
+          timer = setTimeout(
+            () => void poll(anyActive || optimisticPendingRef.current.size > 0),
+            delay,
+          );
         }
       }
     };
@@ -470,7 +547,7 @@ export function DownloadRecords({
 
   const rawTitle = (r: Task) => r.title || r.datasets.map(datasetLabel).join('、').replaceAll('（生成表）', '');
   const platform = (r: Task) =>
-    r.price_id ? '蓝橙' : [...new Set(r.datasets.map(id => SYSTEMS[datasetGroup(id)]))].filter(Boolean).join(' / ') || '风神';
+    [...new Set(r.datasets.map(id => SYSTEMS[datasetGroup(id)]))].filter(Boolean).join(' / ') || '风神';
   const kindLabel = (k: string) => KINDS[k] || '资料下载';
 
   const openDetail = (r: Task, preferredTab?: TaskDetailTab) => {
@@ -521,20 +598,10 @@ export function DownloadRecords({
 
   const download = (r: Task, file?: File, sources = false) =>
     act(async () => {
-      let url: string;
-      let filename: string;
-      if (r.kind === 'approval') {
-        url = `/api/fengshen-downloads/lanorange-approvals/batches/${r.price_id}/result.csv`;
-        filename = '蓝橙价格审批回执.csv';
-      } else if (r.kind === 'price-export') {
-        url = `/api/fengshen-downloads/lanorange-prices/exports/${r.price_id}/result.xlsx`;
-        filename = '蓝橙待审每日价格.xlsx';
-      } else {
-        url = file
-          ? `/api/fengshen-downloads/runs/${file.run_id || r.id}/files/${file.id}`
-          : `/api/fengshen-downloads/records/${r.id}/bundle${sources ? '?purpose=sources' : ''}`;
-        filename = file?.name || `${sources ? '来源' : '结果'}_${r.id.slice(0, 8)}.zip`;
-      }
+      const url = file
+        ? `/api/fengshen-downloads/runs/${file.run_id || r.id}/files/${file.id}`
+        : `/api/fengshen-downloads/records/${r.id}/bundle${sources ? '?purpose=sources' : ''}`;
+      let filename = file?.name || `${sources ? '来源' : '结果'}_${r.id.slice(0, 8)}.zip`;
       const response = await request(url);
       const disposition = response.headers.get('content-disposition') || '';
       const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
@@ -635,10 +702,14 @@ export function DownloadRecords({
       }
 
       if (result.ok) {
+        const openedPath = typeof result.data?.path === 'string' ? result.data.path : '';
+        if (openedPath) {
+          copyPathText(openedPath).catch(() => {});
+        }
         pushToast(
           fallbackRoot
-            ? '该任务尚无独立成品目录，已直接打开系统生成根目录'
-            : '已打开本地结果目录',
+            ? `该任务尚无独立成品目录，已打开系统生成根目录${openedPath ? `（已复制路径：${openedPath}）` : ''}`
+            : `已打开本地结果目录${openedPath ? `（已复制路径：${openedPath}）` : ''}`,
         );
         return;
       }

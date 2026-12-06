@@ -50,11 +50,9 @@ function getCapabilitySummary(source: string, status: any) {
 // 与头部状态灯的短名（灯塔）不同源不重复，满足 V3「无两个灯塔」。
 const PLATFORM_DEFS = [
   { key: 'fengshen', label: systemLabel('fengshen'), icon: Compass },
-  { key: 'lanorange', label: systemLabel('lanorange'), icon: Layers },
   { key: 'lanorange_mdr', label: systemLabel('lanorange_mdr'), icon: Layers },
   { key: 'baize', label: systemLabel('baize'), icon: UsersRound },
   { key: 'xiaoxiang', label: systemLabel('xiaoxiang'), icon: Radar },
-  { key: 'benlai', label: systemLabel('benlai'), icon: Building2 },
 ] as const;
 
 export function SystemConnections({
@@ -294,7 +292,7 @@ export function SystemConnections({
       );
       updateStatus(source, current);
       if (current.state === 'ready' && !startQr) return;
-      if ((source === 'xiaoxiang' || source === 'benlai') && current.can_manage === false) {
+      if (source === 'xiaoxiang' && current.can_manage === false) {
         recordError(source, new Error('该平台为全局共享连接，请联系管理员或授权维护人完成扫码登录'));
         return;
       }
@@ -715,7 +713,7 @@ export function SystemConnections({
                 {PLATFORM_DEFS.map(({ key, label, icon: Icon }) => {
                   const st = statuses[key] || (key === 'fengshen' && fengshenStatus) || {};
                   const ready = st.state === 'ready' && !st.offline;
-                  const isShared = key === 'xiaoxiang' || key === 'benlai';
+                  const isShared = key === 'xiaoxiang';
                   const canManagePlatform = !isShared || st.can_manage !== false;
                   const canLogout =
                     canManagePlatform &&

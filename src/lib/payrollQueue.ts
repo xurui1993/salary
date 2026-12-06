@@ -343,13 +343,24 @@ export function sortPayrollTasks(tasks: PayrollQueueTask[], sortKey: PayrollSort
   if (sortKey === "default") return tasks;
   const copy = [...tasks];
   if (sortKey === "generated_desc") {
-    const toMs = (task: PayrollQueueTask) => {
-      const iso = resolvePayrollGeneratedAt(task);
-      if (!iso) return -1;
-      const ms = Date.parse(iso);
+    const parseMs = (value?: string | null) => {
+      if (!value) return -1;
+      const ms = Date.parse(value);
       return Number.isFinite(ms) ? ms : -1;
     };
-    copy.sort((a, b) => toMs(b) - toMs(a));
+    const isCompleted = (task: PayrollQueueTask) => task.status === "completed";
+    copy.sort((a, b) => {
+      const aDone = isCompleted(a);
+      const bDone = isCompleted(b);
+      // 进行中/排队/待处理等未完成任务置顶（按创建时间降序），已完成任务紧随其后按生成时间降序
+      if (aDone !== bDone) return aDone ? 1 : -1;
+      if (!aDone && !bDone) {
+        return parseMs(b.created_at) - parseMs(a.created_at);
+      }
+      const genDiff = parseMs(resolvePayrollGeneratedAt(b)) - parseMs(resolvePayrollGeneratedAt(a));
+      if (genDiff !== 0) return genDiff;
+      return parseMs(b.created_at) - parseMs(a.created_at);
+    });
   } else if (sortKey === "amount_desc") {
     copy.sort((a, b) => (extractPayrollAmount(b) ?? -1) - (extractPayrollAmount(a) ?? -1));
   } else if (sortKey === "applicants_desc") {

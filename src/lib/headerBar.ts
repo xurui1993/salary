@@ -71,7 +71,6 @@ export interface DispatchIslandInput {
   progress: number;
   progressText: string;
   activeDownloadCount: number;
-  approvalActiveCount: number;
   errorLogCount: number;
   readyChannelCount: number;
   totalChannelCount: number;
@@ -89,8 +88,7 @@ export interface DispatchIslandModel {
 export function resolveDispatchIslandState(input: DispatchIslandInput): DispatchIslandModel {
   const totalRunning =
     (input.runningTask ? 1 : 0) +
-    Math.max(0, input.activeDownloadCount) +
-    Math.max(0, input.approvalActiveCount);
+    Math.max(0, input.activeDownloadCount);
 
   if (totalRunning > 0) {
     const clampedPct = Number.isFinite(input.progress)
@@ -102,9 +100,7 @@ export function resolveDispatchIslandState(input: DispatchIslandInput): Dispatch
       cleanText ||
       (input.runningTask
         ? '核算引擎执行中'
-        : input.activeDownloadCount > 0
-          ? `${input.activeDownloadCount} 项资料采集中`
-          : `${input.approvalActiveCount} 项价格审批处理中`);
+        : `${input.activeDownloadCount} 项资料采集中`);
     return {
       mode: 'running',
       primaryText,
@@ -144,8 +140,7 @@ export function resolveDispatchIslandState(input: DispatchIslandInput): Dispatch
 export const PLATFORM_MATRIX_GLYPHS: Record<string, { glyph: string; name: string }> = {
   fengshen: { glyph: '风', name: '风神' },
   lanorange: { glyph: '蓝', name: '蓝橙' },
-  lanorange_mdr: { glyph: '新', name: '新蓝橙' },
+  lanorange_mdr: { glyph: '蓝', name: '蓝橙' },
   baize: { glyph: '商', name: '商翼' },
-  benlai: { glyph: '本', name: '本来' },
   xiaoxiang: { glyph: '象', name: '灯塔' },
 };

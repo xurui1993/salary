@@ -34,7 +34,7 @@ def record(source, result):
             if path.is_symlink():
                 return False
             rows = []
-            for key in ('fengshen', 'lanorange', 'baize', 'xiaoxiang'):
+            for key in ('fengshen', 'lanorange_mdr', 'baize', 'xiaoxiang'):
                 rows.extend(history(key))
             rows.append(row)
             rows = sorted(rows, key=lambda r: r.get('checked_at', ''))[-20:]

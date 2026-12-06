@@ -55,9 +55,7 @@ function makeUser(overrides: Partial<WorkspaceUser> = {}): WorkspaceUser {
       collection: true,
       reports: true,
       payroll: true,
-      approval: false,
       xiaoxiang_use: true,
-      benlai_use: true,
       shared_auth_manage: false,
     }),
     note: '负责华东区核算',
@@ -68,7 +66,7 @@ function makeUser(overrides: Partial<WorkspaceUser> = {}): WorkspaceUser {
 }
 
 test('ALL_PERMISSION_KEYS, permission drafts, and dynamic groups work without role templates', () => {
-  assert.equal(ALL_PERMISSION_KEYS.length, 11);
+  assert.equal(ALL_PERMISSION_KEYS.length, 8);
 
   const member = makeUser();
   const draft = createDraftFromUser(member);
@@ -76,16 +74,16 @@ test('ALL_PERMISSION_KEYS, permission drafts, and dynamic groups work without ro
   assert.equal(hasDraftChanges(member, draft), false);
 
   const visibleKeys = getVisiblePermissionKeys(DEFAULT_GLOBAL_WORKBENCH_CONFIG);
-  // Default config: 4 modules + 2 shared platforms (xiaoxiang, benlai) + shared_auth_manage = 7
-  assert.equal(visibleKeys.length, 7);
-  assert.equal(countEnabledPermissions(draft.permissions, visibleKeys), 5);
+  // Default config: 3 modules + 1 shared platform (xiaoxiang) + shared_auth_manage = 5
+  assert.equal(visibleKeys.length, 5);
+  assert.equal(countEnabledPermissions(draft.permissions, visibleKeys), 4);
 
   const toggled = {
     ...draft,
-    permissions: { ...draft.permissions, approval: true },
+    permissions: { ...draft.permissions, shared_auth_manage: true },
   };
   assert.equal(hasDraftChanges(member, toggled), true);
-  assert.equal(countEnabledPermissions(toggled.permissions, visibleKeys), 6);
+  assert.equal(countEnabledPermissions(toggled.permissions, visibleKeys), 5);
 
   const adminUser = makeUser({ id: 'u-admin', username: 'admin', role: 'admin' });
   const adminDraft = createDraftFromUser(adminUser);
@@ -98,9 +96,8 @@ test('ALL_PERMISSION_KEYS, permission drafts, and dynamic groups work without ro
     '业务报表',
     '薪资核算',
     '共享小象灯塔',
-    '共享本来人力',
   ]);
-  assert.equal(getEnabledPermissionLabels(undefined, true, DEFAULT_GLOBAL_WORKBENCH_CONFIG).length, 7);
+  assert.equal(getEnabledPermissionLabels(undefined, true, DEFAULT_GLOBAL_WORKBENCH_CONFIG).length, 5);
   assert.deepEqual(getEnabledPermissionLabels(makePerms(), false, DEFAULT_GLOBAL_WORKBENCH_CONFIG), []);
 
   // Dynamically assigning fengshen to shared exposes fengshen_use in permission groups & visible keys
@@ -109,7 +106,7 @@ test('ALL_PERMISSION_KEYS, permission drafts, and dynamic groups work without ro
   });
   const sharedKeys = getVisiblePermissionKeys(sharedFsCfg);
   assert.ok(sharedKeys.includes('fengshen_use'));
-  assert.equal(sharedKeys.length, 8);
+  assert.equal(sharedKeys.length, 6);
   const groups = getPermissionGroups(sharedFsCfg);
   assert.ok(groups[1].items.some(item => item.key === 'fengshen_use' && item.label === '共享风神'));
 
@@ -117,7 +114,6 @@ test('ALL_PERMISSION_KEYS, permission drafts, and dynamic groups work without ro
   assert.equal(newMemberDefaults.collection, true);
   assert.equal(newMemberDefaults.reports, true);
   assert.equal(newMemberDefaults.xiaoxiang_use, true);
-  assert.equal(newMemberDefaults.benlai_use, true);
 });
 
 test('filterManagedUsers filters by active/disabled status, role, and query cleanly', () => {
@@ -240,7 +236,6 @@ test('buildShellCommands and shellNav helpers enforce admin, module pause, and s
   });
   assert.ok(adminCommands.some(c => c.id === 'nav-accounts' && c.active));
   assert.ok(adminCommands.some(c => c.id === 'nav-global-config'));
-  assert.ok(adminCommands.some(c => c.id === 'nav-approval'));
   assert.ok(adminCommands.some(c => c.id === 'nav-xiaoxiang'));
 
   const memberCommands = buildShellCommands(
@@ -251,15 +246,12 @@ test('buildShellCommands and shellNav helpers enforce admin, module pause, and s
         collection: true,
         reports: true,
         payroll: true,
-        approval: false,
         xiaoxiang_use: true,
-        benlai_use: true,
       }),
     },
   );
   assert.equal(memberCommands.some(c => c.id === 'nav-accounts'), false);
   assert.equal(memberCommands.some(c => c.id === 'nav-global-config'), false);
-  assert.equal(memberCommands.some(c => c.id === 'nav-approval'), false);
   assert.equal(memberCommands.some(c => c.id === 'nav-payroll-batches'), true);
   assert.equal(memberCommands.some(c => c.id === 'nav-xiaoxiang'), true);
 
@@ -276,7 +268,7 @@ test('buildShellCommands and shellNav helpers enforce admin, module pause, and s
     },
   );
   assert.equal(pausedMemberCommands.some(c => c.id === 'nav-payroll-batches'), false);
-  assert.equal(pausedMemberCommands.some(c => c.id === 'nav-approval'), true);
+  assert.equal(pausedMemberCommands.some(c => c.id === 'nav-fengshen'), true);
 
   // Shared fengshen with fengshen_use=false hides nav-fengshen from member
   const sharedFsDeniedCfg = normalizeGlobalWorkbenchConfig({
@@ -291,7 +283,7 @@ test('buildShellCommands and shellNav helpers enforce admin, module pause, and s
     },
   );
   assert.equal(deniedMemberCommands.some(c => c.id === 'nav-fengshen'), false);
-  assert.equal(deniedMemberCommands.some(c => c.id === 'nav-lanorange'), true);
+  assert.equal(deniedMemberCommands.some(c => c.id === 'nav-lanorange-mdr'), true);
 
   const viewerCommands = buildShellCommands(
     { ...baseState, workspaceView: 'history' },

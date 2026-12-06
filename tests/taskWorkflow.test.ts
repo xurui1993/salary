@@ -84,7 +84,7 @@ test('detectTaskNotifications suppresses initial hydration and emits completed /
   const seen = new Set<string>();
   const initialRecords = [
     { id: 't1', status: 'running', title: '配送费、违规扣款', datasets: ['delivery_waybill'], available_files: 0 },
-    { id: 't2', status: 'running', title: '蓝橙在职人员', datasets: ['lanorange_staff'], available_files: 0 },
+    { id: 't2', status: 'running', title: '新蓝橙骑手档案', datasets: ['lcmdr_archive'], available_files: 0 },
     { id: 't3', status: 'running', title: '问题单', kind: 'generate', datasets: ['problem'], available_files: 0 },
     { id: 't4', status: 'success', title: '旧已完成任务', datasets: ['rider_info'], available_files: 2 },
   ];
@@ -99,7 +99,7 @@ test('detectTaskNotifications suppresses initial hydration and emits completed /
     first.nextSnapshot,
     [
       { id: 't1', status: 'success', title: '配送费、违规扣款', datasets: ['delivery_waybill'], available_files: 3 },
-      { id: 't2', status: 'waiting_login', title: '蓝橙在职人员', datasets: ['lanorange_staff'], available_files: 0 },
+      { id: 't2', status: 'waiting_login', title: '新蓝橙骑手档案', datasets: ['lcmdr_archive'], available_files: 0 },
       { id: 't3', status: 'partial', title: '问题单', kind: 'generate', datasets: ['problem'], available_files: 1, failed_items: 2 },
       { id: 't4', status: 'success', title: '旧已完成任务', datasets: ['rider_info'], available_files: 2 },
     ],
@@ -116,7 +116,7 @@ test('detectTaskNotifications suppresses initial hydration and emits completed /
 
   assert.equal(byTask.get('t2')?.kind, 'blocked');
   assert.equal(byTask.get('t2')?.needsAuth, true);
-  assert.equal(byTask.get('t2')?.primarySystem, 'lanorange');
+  assert.equal(byTask.get('t2')?.primarySystem, 'lanorange_mdr');
 
   assert.equal(byTask.get('t3')?.kind, 'blocked');
   assert.equal(byTask.get('t3')?.canOpenDir, true);
@@ -133,6 +133,34 @@ test('detectTaskNotifications suppresses initial hydration and emits completed /
     { now: 3000 },
   );
   assert.equal(third.alerts.length, 0);
+
+  // Fast-failing or fast-completing tasks created after hydration still notify even if never polled as running
+  const fast = detectTaskNotifications(
+    third.nextSnapshot,
+    [
+      {
+        id: 't5',
+        status: 'error',
+        title: '异常骑手跟进',
+        datasets: ['abnormal_followup'],
+        error: '缺少依赖字段',
+        created_at: new Date(3500).toISOString(),
+      },
+      {
+        id: 't6',
+        status: 'success',
+        title: '新蓝橙档案',
+        datasets: ['lcmdr_archive'],
+        available_files: 1,
+        created_at: new Date(3600).toISOString(),
+      },
+    ],
+    seen,
+    { now: 4000, hydratedAt: 3000 },
+  );
+  assert.equal(fast.alerts.length, 2);
+  assert.equal(fast.alerts.find(a => a.taskId === 't5')?.kind, 'blocked');
+  assert.equal(fast.alerts.find(a => a.taskId === 't6')?.kind, 'completed');
 });
 
 test('computeTaskHeaderCounts separates running, attention, and ready counts cleanly', () => {

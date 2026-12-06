@@ -26,22 +26,12 @@ from global_workbench_config import is_shared_source
 _log = logging.getLogger(__name__)
 
 SOURCES = {
-    'lanorange': {'host': 'madouren.cdevelopment.cn', 'entry': '/admin/login', 'token': 'Admin-Token',
-                  'label': '蓝橙', 'clientid': 'e5cd7e4891bf95d1d19206ce24a7b32e',
-                  'dingtalk_qr': True,
-                  # 钉钉授权会话一并加密保存，令牌过期时可直接确认跳转，不必重新扫码
-                  'state_hosts': ('login.dingtalk.com', 'dingtalk.com')},
     'lanorange_mdr': {'host': 'mdr.lanchengsz.cn', 'entry': '/login', 'token': 'hr_admin_token',
                       'label': '新蓝橙', 'cookie_auth': True, 'identity_path': '/api/admin/userInfo',
                       'identity_codes': (200,), 'dingtalk_qr': True,
                       'state_hosts': ('login.dingtalk.com', 'dingtalk.com')},
     'baize': {'host': 'merchant.shangyiworker.com', 'entry': '/freelancer/merchantFreelancer',
               'token': 'Yunke-Mer-Token', 'label': '白泽'},
-    # 本来人力把登录态放在浏览器会话里：官方前端用 Cookies.get('fengxin-saas')
-    # 拼接 Authorization，因此以加密 storage_state 为认证载体。
-    'benlai': {'host': 'b.icp88.com', 'entry': '/login', 'label': '本来人力',
-               'cookie_auth': True, 'identity_path': '/api/getUserInfo',
-               'identity_codes': (0,), 'token': 'fengxin-saas'},
 }
 DINGTALK_CONFIRM_LABELS = ('同意', '确认登录', '确认授权', '继续登录')
 _DEFAULT_AUTH_ROOT = Path(__file__).parent / '.local_auth'
@@ -338,7 +328,7 @@ def save_token(source, token):
     _write_encrypted(path, json.dumps({'source': source, 'token': token}).encode())
 
 
-CREDENTIAL_SOURCES = ('baize', 'benlai', 'lanorange_mdr')
+CREDENTIAL_SOURCES = ('baize', 'lanorange_mdr')
 
 
 def credentials_path(source):
@@ -432,13 +422,7 @@ def client(source, token=None, state=None):
     if config.get('clientid'):
         session.headers['clientid'] = config['clientid']
     if config.get('cookie_auth'):
-        if source == 'benlai':
-            session.headers.update({
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36',
-                'Accept-Language': 'zh-CN,zh;q=0.9',
-                'Referer': 'https://' + config['host'] + '/staff',
-            })
-        elif source == 'lanorange_mdr':
+        if source == 'lanorange_mdr':
             session.headers.update({
                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36',
                 'Accept-Language': 'zh-CN,zh;q=0.9',
@@ -473,18 +457,6 @@ def client(source, token=None, state=None):
                 if isinstance(value, str) and ('token' in name or 'authorization' in name) and value:
                     session.headers['Authorization'] = value if value.lower().startswith('bearer ') else 'Bearer ' + value
                     break
-    if source == 'lanorange':
-        session.headers['Content-Language'] = 'zh_CN'
-        session.headers['Referer'] = 'https://' + config['host'] + '/admin/'
-        session.headers.update({
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36',
-            'Accept-Language': 'zh-CN,zh;q=0.9',
-            'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Site': 'same-origin',
-        })
-        # The official web session carries both the bearer header and its
-        # first-party token cookie. Keep the same authenticated context for
-        # streaming exports; never send this cookie to the other source.
-        session.cookies.set(config['token'], token, domain=config['host'], path='/', secure=True)
     if source == 'baize':
         # 与浏览器一致的请求头，避免网关把身份探测当成脚本流量返回拦截页。
         session.headers.update({
@@ -792,7 +764,7 @@ class SourceAuth:
                 for value in payload.get('values',[]):
                     if value['id'] in consent_ids and value['text'] in ('true','false'):
                         self.consent_choice[source]={'form_id':payload['form_id'],'choice':'checked' if value['text']=='true' else 'unchecked'}
-                if source in ('baize', 'benlai') and payload.get('values'):
+                if source == 'baize' and payload.get('values'):
                     roles = {f['id']: f.get('role') for f in desktop.get('fields', [])}
                     pending = self.pending_credentials.setdefault(source, {})
                     for value in payload['values']:
@@ -1000,7 +972,7 @@ class SourceAuth:
                         desktop,bindings=inspect_login_page(source,page,desktop)
                         challenge=desktop.pop('_challenge',None)
                         qr_element=desktop.pop('_qr_element',None)
-            if source in ('baize', 'benlai') and not desktop.get('fields') and desktop.get('form_detection') == 'not_detected':
+            if source == 'baize' and not desktop.get('fields') and desktop.get('form_detection') == 'not_detected':
                 started_at = getattr(self, 'login_started_at', {}).get(source, 0)
                 if started_at and time.monotonic() - started_at < 12.0:
                     desktop['form_detection'] = 'loading'
@@ -1122,13 +1094,6 @@ class SourceAuth:
 
     def start(self, source):
         session_path(source)
-        if source=='lanorange':
-            from lanorange_approvals import has_active
-            from lanorange_price_export import has_active as prices_active
-            from workspace_context import current_workspace
-            scope_id = self._wid or current_workspace()
-            if has_active(scope_id) or prices_active(scope_id):
-                raise HTTPException(409,'当前空间有蓝橙价格审批或导出正在执行，请结束任务后再登录或切换账号')
         while True:
             with self.lock:
                 existing_worker = self.workers.get(source)
@@ -1646,12 +1611,6 @@ class SourceAuth:
                     options['storage_state'] = stored
                 context = browser.new_context(**options)
                 getattr(context,'set_default_timeout',lambda _:None)(2000)
-                if source == 'benlai' and callable(getattr(context, 'route', None)):
-                    # 本来人力登录页的 Vanta/Three.js 3D 动效背景在无头浏览器会占满 CPU 导致表单扫描卡顿，安全跳过装饰脚本。
-                    try:
-                        context.route(re.compile(r'(?:vanta|three)(?:\.min)?\.js', re.I), lambda route: route.abort())
-                    except Exception:
-                        pass
                 page = context.new_page()
                 if not hasattr(self, 'login_started_at'):
                     self.login_started_at = {}
@@ -1711,11 +1670,6 @@ class SourceAuth:
                     context.close()
                     context = browser.new_context(viewport=viewport,locale='zh-CN',timezone_id='Asia/Shanghai')
                     getattr(context,'set_default_timeout',lambda _:None)(2000)
-                    if source == 'benlai' and callable(getattr(context, 'route', None)):
-                        try:
-                            context.route(re.compile(r'(?:vanta|three)(?:\.min)?\.js', re.I), lambda route: route.abort())
-                        except Exception:
-                            pass
                     page = context.new_page()
                     self.login_started_at[source] = time.monotonic()
                     navigate(page, entry, cancelled)
@@ -1728,7 +1682,7 @@ class SourceAuth:
                 while time.monotonic() < deadline:
                     if cancelled.is_set(): raise BillCollectionError('认证已取消，原会话保留')
                     page = self._active_page(source, context, page)
-                    if source not in ('baize', 'benlai'):
+                    if source != 'baize':
                         self._capture_desktop(source, page)
                         self._apply_inputs(source, page, viewport)
                     state = context.storage_state()
@@ -1767,7 +1721,7 @@ class SourceAuth:
                         with self.lock:
                             self.states[source] = {'state': 'ready', 'message': '认证成功，下载使用 HTTP 接口'}
                         break
-                    if source in ('baize', 'benlai'):
+                    if source == 'baize':
                         # Confirm a newly issued token before scanning the old
                         # login page. OCR never blocks this worker or a submit.
                         self._capture_desktop(source,page)
@@ -1786,14 +1740,13 @@ class SourceAuth:
                         entry = self.states.setdefault(source, {})
                         entry.update(state='waiting_login', session_id=session_id, message='请使用手机钉钉扫码，确认后自动连接' + SOURCES[source]['label']
                                      if source in ('lanorange', 'lanorange_mdr') or SOURCES[source].get('dingtalk_qr')
-                                     else '请输入本来人力商户号/手机号与登录密码，验证通过后自动同步会话' if source == 'benlai'
                                      else '请输入商翼企业账号、密码与算式答案，验证通过后自动同步会话' if source == 'baize'
                                      else '请在当前窗口完成平台安全认证')
                         if image: entry['image'] = image
                         elif confirmed: entry.pop('image', None)
                     with self.lock:
                         has_qr_now = bool(self.states.get(source, {}).get('image'))
-                    page.wait_for_timeout(150 if source in ('baize', 'benlai') else 250 if not has_qr_now else 450)
+                    page.wait_for_timeout(150 if source == 'baize' else 250 if not has_qr_now else 450)
                 else:
                     raise _AuthWaitTimeout('认证等待已超时，已自动关闭登录窗口，请重新点击登录')
                 self._close_browser(source, browser); browser = None
@@ -1856,7 +1809,7 @@ def get_source_auth(source: str | None = None, wid: str | None = None) -> Source
 
 
 class _WorkspaceSourceAuthProxy:
-    """Routes per-source auth calls to global shared instance (benlai) or workspace instance (lanorange/baize)."""
+    """Routes per-source auth calls to workspace instance (lanorange_mdr/baize)."""
 
     def _inst(self, source: str | None = None) -> SourceAuth:
         return get_source_auth(source)

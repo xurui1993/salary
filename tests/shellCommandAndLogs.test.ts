@@ -27,22 +27,21 @@ test('getActiveNavGroup maps workspace views and task kinds to the expected prim
   assert.equal(getActiveNavGroup({ workspaceView: 'create', taskKind: 'download' }), 'collection');
   assert.equal(getActiveNavGroup({ workspaceView: 'create', taskKind: 'generate' }), 'reports');
   assert.equal(getActiveNavGroup({ workspaceView: 'create', taskKind: 'payroll' }), 'payroll');
-  assert.equal(getActiveNavGroup({ workspaceView: 'approval', taskKind: 'download' }), 'payroll');
   assert.equal(getActiveNavGroup({ workspaceView: 'history', taskKind: 'download' }), 'collection');
   assert.equal(getActiveNavGroup({ workspaceView: 'pickup', taskKind: 'download' }), 'history');
 });
 
-test('getBreadcrumbModel provides interactive sibling switchers for collection, reports, and payroll (including 价格审批)', () => {
+test('getBreadcrumbModel provides interactive sibling switchers for collection, reports, and payroll', () => {
   const collection = getBreadcrumbModel({
     workspaceView: 'create',
     taskKind: 'download',
-    downloadPlatform: 'lanorange',
+    downloadPlatform: 'lanorange_mdr',
     payrollSubView: 'batches',
   });
   assert.equal(collection.moduleLabel, '数据采集');
-  assert.equal(collection.viewLabel, '蓝橙数据');
-  assert.equal(collection.siblings.length, 6);
-  assert.equal(collection.siblings.find(s => s.active)?.id, 'lanorange');
+  assert.equal(collection.viewLabel, '新蓝橙数据');
+  assert.equal(collection.siblings.length, 5);
+  assert.equal(collection.siblings.find(s => s.active)?.id, 'lanorange_mdr');
 
   const reports = getBreadcrumbModel({
     workspaceView: 'create',
@@ -64,18 +63,8 @@ test('getBreadcrumbModel provides interactive sibling switchers for collection, 
   });
   assert.equal(payroll.moduleLabel, '薪资核算');
   assert.equal(payroll.viewLabel, '扣款配置');
-  assert.equal(payroll.siblings.length, 4);
+  assert.equal(payroll.siblings.length, 3);
   assert.equal(payroll.siblings.find(s => s.active)?.id, 'deductions');
-
-  const approval = getBreadcrumbModel({
-    workspaceView: 'approval',
-    taskKind: 'download',
-    downloadPlatform: 'fengshen',
-    payrollSubView: 'batches',
-  });
-  assert.equal(approval.moduleLabel, '薪资核算');
-  assert.equal(approval.viewLabel, '价格审批');
-  assert.equal(approval.siblings.length, 4);
 
   const history = getBreadcrumbModel({
     workspaceView: 'history',
@@ -85,7 +74,7 @@ test('getBreadcrumbModel provides interactive sibling switchers for collection, 
   });
   assert.equal(history.moduleLabel, '数据采集');
   assert.equal(history.viewLabel, '任务下载');
-  assert.equal(history.siblings.length, 6);
+  assert.equal(history.siblings.length, 5);
   assert.equal(history.siblings.find(s => s.active)?.id, 'history');
 
   const pickup = getBreadcrumbModel({
@@ -135,8 +124,7 @@ test('Dual-Rail helpers compute kinetic rail indices, quick target IDs, and pin/
   assert.equal(getRailIndex('collection'), 0);
   assert.equal(getRailIndex('reports'), 1);
   assert.equal(getRailIndex('payroll'), 2);
-  assert.equal(getRailIndex('approval'), 3);
-  assert.equal(getRailIndex('history'), 4);
+  assert.equal(getRailIndex('history'), 3);
 
   assert.equal(
     getCurrentQuickTargetId({
@@ -178,15 +166,6 @@ test('Dual-Rail helpers compute kinetic rail indices, quick target IDs, and pin/
   );
   assert.equal(
     getCurrentQuickTargetId({
-      workspaceView: 'approval',
-      taskKind: 'download',
-      downloadPlatform: 'fengshen',
-      payrollSubView: 'batches',
-    }),
-    'workspace:approval',
-  );
-  assert.equal(
-    getCurrentQuickTargetId({
       workspaceView: 'history',
       taskKind: 'download',
       downloadPlatform: 'fengshen',
@@ -196,23 +175,23 @@ test('Dual-Rail helpers compute kinetic rail indices, quick target IDs, and pin/
   );
 
   const sanitized = sanitizeStoredTargets(
-    ['platform:fengshen', 'invalid:id', 'payroll:deductions', 'platform:fengshen', 'workspace:approval', 'platform:xiaoxiang', 'payroll:templates'],
+    ['platform:fengshen', 'invalid:id', 'payroll:deductions', 'platform:fengshen', 'workspace:history', 'platform:xiaoxiang', 'payroll:templates'],
     4,
   );
-  assert.deepEqual(sanitized, ['platform:fengshen', 'payroll:deductions', 'workspace:approval', 'platform:xiaoxiang']);
+  assert.deepEqual(sanitized, ['platform:fengshen', 'payroll:deductions', 'workspace:history', 'platform:xiaoxiang']);
 
   const pinned1 = togglePinnedTarget([], 'payroll:deductions', 4);
   assert.deepEqual(pinned1, ['payroll:deductions']);
-  const pinned2 = togglePinnedTarget(pinned1, 'workspace:approval', 4);
-  assert.deepEqual(pinned2, ['workspace:approval', 'payroll:deductions']);
+  const pinned2 = togglePinnedTarget(pinned1, 'workspace:history', 4);
+  assert.deepEqual(pinned2, ['workspace:history', 'payroll:deductions']);
   const unpinned = togglePinnedTarget(pinned2, 'payroll:deductions', 4);
-  assert.deepEqual(unpinned, ['workspace:approval']);
+  assert.deepEqual(unpinned, ['workspace:history']);
   const capped = togglePinnedTarget(
-    ['platform:fengshen', 'platform:lanorange', 'platform:payout', 'platform:xiaoxiang'],
+    ['platform:fengshen', 'platform:lanorange_mdr', 'platform:payout', 'platform:xiaoxiang'],
     'payroll:deductions',
     4,
   );
-  assert.deepEqual(capped, ['payroll:deductions', 'platform:fengshen', 'platform:lanorange', 'platform:payout']);
+  assert.deepEqual(capped, ['payroll:deductions', 'platform:fengshen', 'platform:lanorange_mdr', 'platform:payout']);
 
   const recent1 = recordRecentTarget(['platform:fengshen', 'payroll:batches'], 'payroll:deductions', 3);
   assert.deepEqual(recent1, ['payroll:deductions', 'platform:fengshen', 'payroll:batches']);

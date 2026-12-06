@@ -30,8 +30,9 @@
   overflow: hidden;
 }
 
-.wbx-stage-hero.is-lanorange {
-  background:var(--wbx-surface);
+.wbx-stage-hero.is-lanorange,
+.wbx-stage-hero.is-lanorange_mdr {
+  background: var(--wbx-surface);
 }
 
 .wbx-stage-hero.is-payout {
@@ -65,9 +66,10 @@
   flex-shrink: 0;
 }
 
-.wbx-stage-hero__icon.is-lanorange {
-  background: linear-gradient(145deg, #3b82f6 0%, var(--wbx-primary-solid) 100%);
-  box-shadow: 0 8px 18px -6px rgba(37, 99, 235, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+.wbx-stage-hero__icon.is-lanorange,
+.wbx-stage-hero__icon.is-lanorange_mdr {
+  background: linear-gradient(145deg, #d97706 0%, #b45309 100%);
+  box-shadow: 0 8px 18px -6px rgba(194, 106, 8, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.42);
 }
 
 .wbx-stage-hero__icon.is-payout {
@@ -184,7 +186,7 @@
   align-self: start;
 }
 
-@media (max-width: 1120px) {
+@media (max-width: 1240px) {
   .wb-task-form.wb-download-workbench {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -209,23 +211,21 @@
 .wbx-steps2 {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
+  gap: 14px;
   min-width: 0;
 }
 
-@media (min-width: 1280px) {
-  .wbx-steps2.is-pair {
-    grid-template-columns: minmax(0, 1.04fr) minmax(0, 0.96fr);
-    align-items: stretch;
-  }
+/* 所有数据采集子模块统一采用通栏横向布局（不再强制左右 50/50 挤压） */
+.wbx-steps2.is-pair {
+  grid-template-columns: minmax(0, 1fr);
 }
 
-/* 2.1 Step 02 城市与账期细节统一样式（B站天青蓝 + 柔和边界） */
+/* 2.1 Step 02 城市与账期细节统一样式（自适应换行防 1280px 横向溢出） */
 .wbx-steps2 .wb-inline-city-toolbar {
   display: inline-flex;
   align-items: center;
-  flex-wrap: nowrap;
-  gap: 5px;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .wbx-steps2 .wb-city-preset-btn {
@@ -517,9 +517,9 @@
 .wbx-period-rangebar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   flex-wrap: wrap;
-  gap: 6px 10px;
+  gap: 8px 12px;
   margin-bottom: 11px;
   padding-bottom: 10px;
   border-bottom: 1px solid var(--wbx-border);
@@ -661,22 +661,16 @@
 
 .wbx-dc-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
+  gap: 9px;
 }
 
 .wbx-dc-grid.is-two-col {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-@media (min-width: 1500px) {
-  .wbx-dc-grid.is-two-col {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
+  grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
 }
 
 .wbx-dc-grid.is-single-wide {
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
 }
 
 /* B站式无硬框柔和底块 (#F6F7F8)，消除卡中卡生硬套娃 */
@@ -743,12 +737,6 @@
   font-size: 12.5px;
   color: var(--wbx-text-secondary);
   line-height: 1.55;
-}
-
-@media (max-width: 1220px) {
-  .wbx-dc-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 
 @media (max-width: 900px) {
@@ -1544,6 +1532,7 @@
 .workbench-app .wbx-tc-select {
   appearance: none;
   -webkit-appearance: none;
+  -moz-appearance: none;
   width: auto;
   min-width: 86px;
   max-width: none;
@@ -1828,6 +1817,7 @@
 .tc-platform-text.is-fengshen,
 .tc-platform-text.is-xiaoxiang,
 .tc-platform-text.is-lanorange,
+.tc-platform-text.is-lanorange_mdr,
 .tc-platform-text.is-payout {
   display: inline;
   font-size: 13.5px;
@@ -4059,3 +4049,180 @@
 
 
 
+
+
+/* 城市卡片悬浮站点缩写气泡（全平台通用） */
+.wb-city-chip-wrap {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+.wb-city-chip-wrap > .wb-inline-city-chip {
+  width: 100%;
+}
+
+.wb-city-station-tooltip {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 65;
+  width: max-content;
+  min-width: 220px;
+  max-width: min(340px, calc(100vw - 40px));
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--wbx-border-strong);
+  background: var(--wbx-surface-elevated);
+  color: var(--wbx-text);
+  box-shadow: var(--wbx-shadow-pop);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(4px);
+  transition: opacity 150ms ease, transform 150ms ease, visibility 150ms ease;
+}
+
+.wb-city-station-tooltip::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 10px;
+}
+
+.wb-city-chip-wrap:hover .wb-city-station-tooltip,
+.wb-city-chip-wrap:focus-within .wb-city-station-tooltip {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+.wb-city-station-tooltip__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--wbx-border);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.wb-city-station-tooltip__city {
+  color: var(--wbx-text);
+}
+
+.wb-city-station-tooltip__count {
+  color: var(--wbx-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-city-station-tooltip__body {
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--wbx-text-secondary);
+  word-break: break-word;
+  max-height: 200px;
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-width: thin;
+}
+
+/* 新蓝橙 / 四大平台系统徽标在 4 套主题下的清晰对比度 */
+.wb-sys-badge.is-lanorange_mdr {
+  background: var(--wbx-plat-lanorange-soft);
+  color: var(--wbx-plat-lanorange);
+  border-color: var(--wbx-plat-lanorange-border);
+}
+
+/* 卡片允许悬浮站点提示自然溢出，不被父容器裁切 */
+.wbx-step,
+.workbench-app .wb-step-card {
+  overflow: visible;
+}
+
+/* 1280px 笔记本及中等宽度桌面适配保护 */
+@media (max-width: 1360px) {
+  .wb-task-form.wb-download-workbench {
+    grid-template-columns: minmax(0, 1fr) 292px;
+    gap: 14px 16px;
+  }
+  .wbx-step {
+    padding: 16px 18px;
+  }
+}
+
+@media (max-width: 768px) {
+  .wbx-stage-hero {
+    padding: 14px 16px;
+  }
+  .wbx-stage-hero__metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .wb-city-station-tooltip {
+    left: 50%;
+    transform: translate(-50%, 4px);
+  }
+  .wb-city-chip-wrap:hover .wb-city-station-tooltip,
+  .wb-city-chip-wrap:focus-within .wb-city-station-tooltip {
+    transform: translate(-50%, 0);
+  }
+}
+
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   数据采集资料卡片极简模式 + 城市/月份紧致排版（浮层已统一升级为全局 Portal 组件）
+   ═══════════════════════════════════════════════════════════════════════════ */
+.wbx-dc-card.is-compact {
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  min-height: 40px;
+  border-radius: 9px;
+}
+
+.wbx-dc-card.is-compact .wbx-dc-card__checkbox {
+  margin: 0;
+  width: 14.5px;
+  height: 14.5px;
+}
+
+.wbx-dc-card.is-compact .wbx-dc-card__title {
+  font-size: 12.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 通栏横向布局下：城市芯片自适应 5-6 列紧致排布，月份为精致紧凑横向胶囊行 */
+.wbx-steps2 .wb-inline-city-grid {
+  grid-template-columns: repeat(auto-fill, minmax(146px, 1fr));
+  gap: 8px;
+}
+
+.wbx-steps2 .wb-inline-city-chip {
+  width: 100%;
+  min-height: 38px;
+  padding: 7px 11px;
+  border-radius: 9px;
+  font-size: 12.5px;
+}
+
+.wbx-steps2 .wb-month-grid-3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.wbx-steps2 .wb-month-card-3 {
+  min-width: 112px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 9px;
+}

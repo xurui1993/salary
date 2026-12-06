@@ -20,9 +20,10 @@ from parttime_source import ROOT
 
 router = APIRouter(prefix='/api/workbench/task-center')
 LOCK = threading.RLock()
-COLLECT_TTL = 3.0
-COLLECT_ACTIVE_TTL = 0.6
+COLLECT_TTL = 0.6
+COLLECT_ACTIVE_TTL = 0.2
 _COLLECT_CACHE = {}
+_CACHE_EPOCH = 0
 _REFRESHING = set()
 ENDED = {'success', 'partial', 'error', 'cancelled', 'interrupted', 'stopped'}
 ACTIVE = {'queued', 'running', 'waiting_login', 'waiting_manual', 'cancelling', 'preparing', 'stopping'}
@@ -51,36 +52,21 @@ def database():
 
 def _collect_records(request):
     from workbench import task_records
-    from lanorange_approvals import get_manager as approvals, scope
-    from lanorange_price_export import manager as exports, owner
     records = task_records(request)['records']
-    warnings = []
-    for kind, read in [('approval', lambda: price_summaries(approvals(), scope(request), 'approval')),
-                       ('price-export', lambda: price_summaries(exports(), owner(request), 'price-export'))]:
-        try:
-            for item in read():
-                status = {'completed': 'success', 'failed': 'error', 'stopped': 'cancelled'}.get(item['status'], item['status'])
-                records.append(dict(id=f"{kind}:{item['id']}", kind=kind, price_id=item['id'],
-                    title='价格批量审批' if kind == 'approval' else '待审每日价格导出',
-                    cities=['按业务筛选范围'], datasets=[], systems=['蓝橙'],
-                    start='', end='', created_at=dt.datetime.fromtimestamp(item['created'], dt.timezone.utc).isoformat(),
-                    updated_at=dt.datetime.fromtimestamp(item.get('updated') or item.get('finished') or item['created'], dt.timezone.utc).isoformat(),
-                    status=status, files=[], member_ids=[], attempts=[], action_run_id='',
-                    available_files=int(item.get('available', False)),
-                    completed_items=item.get('completed', 0), total_items=item.get('total', 0), failed_items=0))
-        except (HTTPException, sqlite3.Error, OSError):
-            warnings.append('价格审批记录暂不可读' if kind == 'approval' else '每日价格记录暂不可读')
-    return records, warnings
+    return records, []
 
 
 def _refresh_cache(key, request):
+    with LOCK:
+        epoch = _CACHE_EPOCH
     try:
         value = _collect_records(request)
         with LOCK:
-            _COLLECT_CACHE[key] = (time.monotonic(), copy.deepcopy(value))
-            if len(_COLLECT_CACHE) > 8:
-                oldest = min(_COLLECT_CACHE, key=lambda item: _COLLECT_CACHE[item][0])
-                _COLLECT_CACHE.pop(oldest, None)
+            if _CACHE_EPOCH == epoch:
+                _COLLECT_CACHE[key] = (time.monotonic(), copy.deepcopy(value))
+                if len(_COLLECT_CACHE) > 8:
+                    oldest = min(_COLLECT_CACHE, key=lambda item: _COLLECT_CACHE[item][0])
+                    _COLLECT_CACHE.pop(oldest, None)
         return value
     finally:
         with LOCK:
@@ -134,53 +120,14 @@ def collect(request, force_fresh: bool = False):
             age = now - hit[0]
             if age < ttl:
                 return copy.deepcopy(hit[1])
-            # Serve cached records immediately (< 2.5s when active, any age when idle) while refreshing in background
-            if not has_active or age < 2.5:
-                stale = copy.deepcopy(hit[1])
-                start = key not in _REFRESHING
-                if start:
-                    _REFRESHING.add(key)
-            else:
-                stale = None
-                start = False
-        else:
-            stale = None
-            start = False
-    if stale is not None and start:
-        from workspace_context import spawn_in_context
-        # 仅在空闲态下使用后台静默刷新；存在进行中任务或显式 fresh=1 时同步读取最新状态。
-        spawn_in_context(_refresh_quiet, key, request, name='task-center-refresh').start()
-        return stale
     return _refresh_cache(key, request)
 
 
 def _invalidate_cache():
+    global _CACHE_EPOCH
     with LOCK:
+        _CACHE_EPOCH += 1
         _COLLECT_CACHE.clear()
-
-
-def price_summaries(manager, scope, kind):
-    """List metadata only; never decode approval snapshots or price worksheets."""
-    if kind == 'approval':
-        with manager.connection() as db:
-            rows = [dict(row) for row in db.execute('''SELECT b.id,b.created,b.status,
-                (SELECT COUNT(*) FROM items i WHERE i.batch_id=b.id) AS total,
-                (SELECT COUNT(*) FROM items i WHERE i.batch_id=b.id AND i.status='success') AS completed
-                FROM batches b WHERE b.scope=? ORDER BY b.created DESC''', (scope,))]
-        for row in rows:
-            row['available'] = row['status'] not in ACTIVE
-        return rows
-    with manager.db() as db:
-        rows = [dict(row) for row in db.execute('SELECT id,created,status,completed,total,rows,bytes FROM exports WHERE scope=? ORDER BY created DESC', (scope,))]
-    for row in rows:
-        path = (manager.root / row['id'] / 'result.xlsx').resolve()
-        from lanorange_price_export import ROOT as price_root
-        if manager.root.resolve()==price_root.resolve():
-            from delivery_store import project_store
-            path=project_store().location('price-export:'+row['id'],'result') or path
-        row['available'] = (row['status'] in ('completed','partial')
-                            and path.is_file() and path.stat().st_size == row['bytes'])
-    return rows
 
 
 def dataset_group(key):
@@ -189,7 +136,9 @@ def dataset_group(key):
     if key in ('rider_daily', 'detail_orders', 'detail_kesu', 'detail_reviews', 'rider_archive',
                'xiaoxiang_activity_site', 'xiaoxiang_activity_person'):
         return 'xiaoxiang'
-    return 'lanorange' if key.startswith('lanorange_') or key == 'abnormal_riders' else 'fengshen'
+    if key.startswith('lcmdr_') or key == 'abnormal_riders':
+        return 'lanorange_mdr'
+    return 'fengshen'
 
 
 def created_day(record):
@@ -222,7 +171,7 @@ def select_records(records, hidden, filters):
     status_filter = filters.get('status', '')
     kind_filter = filters.get('kind', '')
     tag = filters.get('system', '')
-    tag_alt = {'lanorange': '蓝橙'}.get(tag)
+    tag_alt = {'lanorange_mdr': '新蓝橙'}.get(tag)
     module = filters.get('module', '')
     date_from = filters.get('from', '')
     date_to = filters.get('to', '')
@@ -416,24 +365,7 @@ def delete_tasks(payload: dict, request: Request):
         for key in unique_ids:
             record = by_id[key]
             kind = record.get('kind')
-            if kind == 'approval':
-                from lanorange_approvals import get_manager as approvals, scope as approval_scope, ApprovalError
-                from delivery_store import project_store
-                try:
-                    approvals().delete_batch(approval_scope(request), record['price_id'])
-                except ApprovalError as error:
-                    raise HTTPException(409 if error.kind == 'busy' else 404, str(error)) from None
-                project_store().purge('approval:' + record['price_id'], delete_files=delete_files)
-            elif kind == 'price-export':
-                from lanorange_price_export import manager as exports, owner as price_owner
-                from lanorange_approvals import ApprovalError
-                from delivery_store import project_store
-                try:
-                    exports().delete_export(price_owner(request), record['price_id'], delete_files=delete_files)
-                except ApprovalError as error:
-                    raise HTTPException(409 if error.kind == 'busy' else 404, str(error)) from None
-                project_store().purge('price-export:' + record['price_id'], delete_files=delete_files)
-            elif kind == 'payroll' and key.startswith('payroll_'):
+            if kind == 'payroll' and key.startswith('payroll_'):
                 import shutil
                 from payroll_inputs import workspace, directory as batch_directory, delivery_store
                 wid = workspace(request)
@@ -466,12 +398,6 @@ def stop_record(record, request):
         from payroll_inputs import workspace, account
         from payroll_control import stop
         return stop(workspace(request), record['batch_id'], account(request))
-    if record['kind'] == 'approval':
-        from lanorange_approvals import stop
-        return stop(record['price_id'], {'confirm': True}, request)
-    if record['kind'] == 'price-export':
-        from lanorange_price_export import stop
-        return stop(record['price_id'], {}, request)
     from download_jobs import get_manager, ACTIVE_STATUSES
     manager = get_manager()
     user = require_account(request)
@@ -529,22 +455,6 @@ def directory(request, record_id=None):
             raise HTTPException(404, '核算结果目录不可用或已被移动') from None
     manager = get_manager()
     owner = None if user['role'] == 'admin' else user['owner']
-    if record_id.startswith('price-export:'):
-        published = manager.deliveries.directory(record_id)
-        if published is not None and published.is_dir():
-            return published
-        from lanorange_price_export import manager as prices, owner as price_owner
-        try:
-            return prices().result(price_owner(request), record_id.split(':',1)[1]).parent
-        except Exception:
-            raise HTTPException(404, '价格导出文件尚未生成或不可用') from None
-    if record_id.startswith('approval:'):
-        published = manager.deliveries.directory(record_id)
-        if published is not None and published.is_dir():
-            return published
-        from lanorange_approvals import get_manager as approvals, scope
-        from delivery_store import approval_delivery
-        return approval_delivery(approvals(),scope(request),record_id.split(':',1)[1]).parent
     try:
         record = get_record(manager, owner, record_id)
     except Exception:
@@ -580,6 +490,79 @@ def directory_info(request: Request, record_id: str | None = None):
     return {'path': str(path), 'exists': path.is_dir(), 'can_open': bootstrap_allowed(request) and os.name == 'nt'}
 
 
+def _bring_explorer_to_front(path: Path):
+    """Best-effort bring the opened Windows Explorer window to the foreground."""
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+        import subprocess
+        import threading
+        import time
+    except Exception:
+        return
+
+    target_name = (path.name or str(path)).lower()
+    target_full = str(path).lower()
+
+    def _activate():
+        try:
+            user32 = ctypes.windll.user32
+            EnumWindowsProc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+
+            def _find_window():
+                matched = []
+
+                def _cb(hwnd, _lparam):
+                    if not user32.IsWindowVisible(hwnd):
+                        return True
+                    cls_buf = ctypes.create_unicode_buffer(64)
+                    user32.GetClassNameW(hwnd, cls_buf, 64)
+                    if cls_buf.value != 'CabinetWClass':
+                        return True
+                    length = user32.GetWindowTextLengthW(hwnd)
+                    if length <= 0:
+                        return True
+                    title_buf = ctypes.create_unicode_buffer(length + 1)
+                    user32.GetWindowTextW(hwnd, title_buf, length + 1)
+                    title = title_buf.value.lower()
+                    if target_name in title or target_full in title:
+                        matched.append(hwnd)
+                    return True
+
+                user32.EnumWindows(EnumWindowsProc(_cb), 0)
+                return matched[0] if matched else None
+
+            hwnd = None
+            launched_fallback = False
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                hwnd = _find_window()
+                if hwnd:
+                    break
+                if not launched_fallback and time.monotonic() > deadline - 1.3:
+                    launched_fallback = True
+                    try:
+                        subprocess.Popen(['explorer.exe', str(path)])
+                    except Exception:
+                        pass
+                time.sleep(0.15)
+            if hwnd:
+                SW_RESTORE = 9
+                HWND_TOPMOST = -1
+                HWND_NOTOPMOST = -2
+                SWP_NOMOVE = 0x0002
+                SWP_NOSIZE = 0x0001
+                SWP_SHOWWINDOW = 0x0040
+                user32.ShowWindow(hwnd, SW_RESTORE)
+                user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
+                user32.SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
+                user32.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
+
+    threading.Thread(target=_activate, daemon=True, name='explorer-focus').start()
+
+
 @router.post('/directory/open')
 def open_directory(payload: dict, request: Request):
     validate_write_request(request)
@@ -595,7 +578,11 @@ def open_directory(payload: dict, request: Request):
         raise HTTPException(404, '目录尚未生成或已被移动')
     if os.name != 'nt':
         raise HTTPException(400, '当前主机不支持打开 Windows 目录，请复制路径')
-    os.startfile(str(path))
+    startfile = getattr(os, 'startfile', None)
+    if callable(startfile):
+        startfile(str(path))
+        if getattr(startfile, '__module__', '') in ('nt', 'os', 'posix', 'builtins'):
+            _bring_explorer_to_front(path)
     return {'opened': True, 'path': str(path)}
 
 

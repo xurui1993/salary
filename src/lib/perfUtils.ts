@@ -237,8 +237,14 @@ export function buildPayrollQueueFingerprint(
   const parts: string[] = [];
   for (let i = 0; i < tasks.length; i += 1) {
     const t = tasks[i];
+    const logs = Array.isArray(t.logs) ? t.logs : [];
+    const lastLog = logs.length > 0 ? logs[logs.length - 1] : null;
+    const execLogs = Array.isArray(t.preparation?.execution_logs)
+      ? t.preparation.execution_logs
+      : [];
+    const lastExec = execLogs.length > 0 ? execLogs[execLogs.length - 1] : null;
     parts.push(
-      `${t.id ?? ''}|${t.status ?? ''}|${t.stage ?? ''}|${t.updated_at ?? ''}|${t.applicant_count ?? 0}|${t.output_name ?? ''}|${t.approval_code ?? ''}|${t.hidden ? 1 : 0}|${t.error ?? ''}`,
+      `${t.id ?? ''}|${t.status ?? ''}|${t.stage ?? ''}|${t.progress ?? ''}|${t.current_action ?? ''}|${t.updated_at ?? ''}|${t.finished_at ?? ''}|${t.applicant_count ?? t.plan?.applicants ?? 0}|${t.plan?.city ?? ''}|${t.output_name ?? ''}|${t.approval_code ?? ''}|${t.hidden ? 1 : 0}|${t.error ?? ''}|l${logs.length}:${lastLog?.time ?? ''}:${lastLog?.text ?? ''}|e${execLogs.length}:${lastExec?.time ?? ''}:${lastExec?.text ?? ''}`,
     );
   }
   return parts.join(';');

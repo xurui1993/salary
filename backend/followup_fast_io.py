@@ -198,21 +198,21 @@ def _load_price_index(path_str: str) -> _CachedPriceIndex:
     sheets, _ = _read_sheets_fast(Path(path_str))
     _, rows = _pick_sheet(sheets, price_archive.SHEET_SUFFIX)
     if not rows:
-        raise BillCollectionError("蓝橙价格档案缺少表头")
+        raise BillCollectionError("新蓝橙兼职价格档案缺少表头")
     header = rows[0]
     texts = [str(v).strip() if v is not None else "" for v in header]
     date_idx = texts.index(price_archive.DATE_COLUMN) if price_archive.DATE_COLUMN in texts else None
     city_idx = texts.index("城市名称") if "城市名称" in texts else (texts.index("城市") if "城市" in texts else None)
     if date_idx is None:
-        raise BillCollectionError("蓝橙价格档案缺少字段：日期")
+        raise BillCollectionError("新蓝橙兼职价格档案缺少字段：日期")
     positions = {}
     for idx, t in enumerate(texts):
         if t and t not in positions:
             positions[t] = idx
-    missing_main = [name for name in ("身份证号", "价格") if name not in positions]
+    missing_main = [name for name in ("身份证号", "兼职价格") if name not in positions]
     if missing_main:
-        raise BillCollectionError("蓝橙价格档案缺少字段：" + "、".join(missing_main))
-    id_col, price_col = positions["身份证号"], positions["价格"]
+        raise BillCollectionError("新蓝橙兼职价格档案缺少字段：" + "、".join(missing_main))
+    id_col, price_col = positions["身份证号"], positions["兼职价格"]
 
     total_before = 0
     invalid_dates = 0
@@ -297,9 +297,8 @@ def _load_archive_index(path_str: str) -> _CachedArchiveIndex:
     sheets, _ = _read_sheets_fast(Path(path_str))
     _, rows = _pick_sheet(sheets, "骑手档案")
     if not rows:
-        raise BillCollectionError("蓝橙骑手档案缺少表头")
+        raise BillCollectionError("新蓝橙骑手档案缺少表头")
     order = rider_archive._positions(rows[0])
-    projects = set(rider_archive.PROJECTS)
     raw_by_city: dict[str, list[tuple]] = {}
     approx_bytes = 4096
     for row in rows[1:]:
@@ -307,7 +306,7 @@ def _load_archive_index(path_str: str) -> _CachedArchiveIndex:
         selected = tuple(row[idx] if idx < row_len else None for idx in order)
         if not any(v is not None for v in selected):
             continue
-        if rider_archive.project_text(selected[0]) not in projects:
+        if not rider_archive.project_text(selected[0]):
             continue
         c_key = rider_archive.normalize_city(selected[1])
         raw_by_city.setdefault(c_key, []).append(selected)
@@ -716,15 +715,15 @@ def _extract_analysis_entries(main_rows: list[list], main_headers: tuple[str, ..
     c_city = h_map[ANALYSIS_CITY_FIELD]
     c_team = h_map[ANALYSIS_TEAM_FIELD]
     c_rider = h_map["骑手ID"]
-    c_coop = h_map["合作类型"]
-    c_status = h_map["状态"]
+    c_coop = h_map["骑手类型"]
+    c_status = h_map["在职状态"]
     c_note = h_map[NOTE_FIELD]
     c_sal = h_map[SALARY_BINDING_FIELD]
     c_ded = h_map[DEDUCTION_BINDING_FIELD]
     c_price = h_map[PRICE_FLAG_FIELD]
     c_pay = h_map["发薪工具是否绑定"]
     c_abn = h_map[ABNORMAL_FLAG_FIELD]
-    c_join = h_map["合作日期"]
+    c_join = h_map["入职日期"]
 
     first_day = date(int(str(month)[:4]), int(str(month)[5:7]), 1)
     entries = []
@@ -758,7 +757,7 @@ def _extract_analysis_entries(main_rows: list[list], main_headers: tuple[str, ..
             "maintained": running and not noted,
             "plans": running and "否" in (s_sal, s_ded),
             "price_yes": running and s_price == "是",
-            "left_running": running and s_status == "解除合作",
+            "left_running": running and s_status == "离职",
             "pay_unbound": running and "未绑" in s_pay,
             "first_run": joined is not None and joined >= first_day,
         })
@@ -1393,9 +1392,9 @@ def generate_abnormal_followup_fast(
                 wrap_header=True,
                 header_height=30,
             )
-            _write_sub_sheet_xlsx(wb, ws_map["10月蓝橙价格档案"], price_hdr, price_rows, price_widths, col_center_fmt)
+            _write_sub_sheet_xlsx(wb, ws_map["10月新蓝橙兼职价格档案"], price_hdr, price_rows, price_widths, col_center_fmt)
             _write_sub_sheet_xlsx(
-                wb, ws_map["10月蓝橙员工档案"], rider_archive.COLUMNS, archive_rows, archive_widths, col_center_fmt
+                wb, ws_map["10月新蓝橙骑手档案"], rider_archive.COLUMNS, archive_rows, archive_widths, col_center_fmt
             )
             _write_sub_sheet_xlsx(wb, ws_map["10月电动车住宿租用"], rental_hdr, rental_rows, rental_widths, col_center_fmt)
 
@@ -1467,8 +1466,8 @@ def build_followup_summaries_fast(root, config, files, items, cancelled):
             "骑手详情表",
             "骑手信息表",
             "风神薪资方案绑定",
-            "蓝橙价格档案",
-            "蓝橙员工档案",
+            "新蓝橙兼职价格档案",
+            "新蓝橙骑手档案",
             "电动车住宿租用",
         )
 
@@ -1512,8 +1511,8 @@ def build_followup_summaries_fast(root, config, files, items, cancelled):
                     if any(v is not None for v in r):
                         sub_rows[sfx].append(r)
 
-        if "蓝橙员工档案" in sub_rows:
-            sub_rows["蓝橙员工档案"].sort(
+        if "新蓝橙骑手档案" in sub_rows:
+            sub_rows["新蓝橙骑手档案"].sort(
                 key=lambda r: rider_archive.project_sort_key(r[0] if r else None)
             )
 

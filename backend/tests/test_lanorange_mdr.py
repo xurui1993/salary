@@ -175,6 +175,57 @@ class DownloadTests(unittest.TestCase):
                 label = archive.task_archive_label([key])
                 self.assertTrue(label.startswith('新蓝橙_'))
 
+    def test_collect_treats_zero_total_json_rejection_as_empty(self):
+        class EmptyExportSession:
+            def get(self, url, params=None, stream=False, timeout=None, allow_redirects=True):
+                if url.endswith('/page'):
+                    return FakeResponse(payload={'code': 200, 'data': {'list': [], 'total': 0}})
+                resp = FakeResponse(status=200, headers={'Content-Type': 'application/json'})
+                resp.text = '{"code":500,"msg":"暂无可导出数据"}'
+                return resp
+
+        @contextlib.contextmanager
+        def empty_auth(source, log, cancelled):
+            yield EmptyExportSession()
+
+        cancelled = type('C', (), {'is_set': lambda self: False})()
+        with patch.object(downloader, 'authenticated', empty_auth):
+            result = downloader.collect('lcmdr_leave', self.directory, lambda *args: None,
+                                        cancelled, city='广州', city_id='9', project_code='P1')
+        self.assertIsNone(result)
+        receipt = json.loads((self.directory / 'source_receipt.json').read_text(encoding='utf-8'))
+        self.assertEqual(receipt['status'], 'empty')
+        self.assertTrue(receipt['empty'])
+        self.assertEqual(receipt['query_total'], 0)
+
+    def test_execute_downloads_mdr_only_skips_fengshen_runner_and_handles_empty(self):
+        import threading
+        runner_called = []
+
+        def forbidden_runner(*args, **kwargs):
+            runner_called.append(True)
+            raise AssertionError('pure lanorange_mdr task must not open fengshen runner')
+
+        config = download_service.validate_request({
+            'task_kind': 'download',
+            'datasets': ['lcmdr_leave'],
+            'cities': ['广州'],
+        }, today=dt.date(2026, 11, 26))
+
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as run_tmp:
+            updates = []
+            with patch.object(downloader, 'platform_cities', return_value=[{'id': '9', 'cityName': '广州市', 'projectCode': 'P1'}]), \
+                 patch.object(downloader, 'collect', return_value=None):
+                files = download_service.execute_downloads(
+                    config, Path(run_tmp), lambda *a, **kw: None, threading.Event(),
+                    lambda item, *a, **kw: updates.append(item),
+                    runner_factory=forbidden_runner,
+                )
+        self.assertEqual(runner_called, [])
+        self.assertEqual(files, [])
+        self.assertTrue(any(isinstance(item, dict) and item.get('status') == 'success'
+                            and '0 条' in str(item.get('warning', '')) for item in updates))
+
 
 if __name__ == '__main__':
     unittest.main()

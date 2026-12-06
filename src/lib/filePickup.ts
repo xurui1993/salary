@@ -44,25 +44,12 @@ const DELIVERED = new Set(['success', 'partial']);
 export function deliverableTasks(records: PickupTaskRecord[]): PickupTaskRecord[] {
   return (records || []).filter(record => {
     if (!record || !DELIVERED.has(record.status)) return false;
-    if (record.kind === 'approval' || record.kind === 'price-export') return Boolean(record.price_id);
     return (record.files || []).some(file => file.available !== false);
   });
 }
 
 export function taskFileTarget(record: PickupTaskRecord, file?: PickupFile): DownloadTarget | null {
   if (!record) return null;
-  if (record.kind === 'approval' && record.price_id) {
-    return {
-      url: `/api/fengshen-downloads/lanorange-approvals/batches/${record.price_id}/result.csv`,
-      name: '蓝橙价格审批回执.csv',
-    };
-  }
-  if (record.kind === 'price-export' && record.price_id) {
-    return {
-      url: `/api/fengshen-downloads/lanorange-prices/exports/${record.price_id}/result.xlsx`,
-      name: '蓝橙待审每日价格.xlsx',
-    };
-  }
   if (file?.run_id && file?.id) {
     return {
       url: `/api/fengshen-downloads/runs/${file.run_id}/files/${file.id}`,
@@ -74,12 +61,10 @@ export function taskFileTarget(record: PickupTaskRecord, file?: PickupFile): Dow
 
 export function taskBundleTarget(record: PickupTaskRecord): DownloadTarget | null {
   if (!record) return null;
-  if (record.kind === 'approval' || record.kind === 'price-export') return taskFileTarget(record);
   return { url: `/api/fengshen-downloads/records/${record.id}/bundle`, name: `结果_${record.id.slice(0, 8)}.zip` };
 }
 
 export function taskDownloadableFiles(record: PickupTaskRecord): PickupFile[] {
-  if (record.kind === 'approval' || record.kind === 'price-export') return [];
   return (record.files || []).filter(file => file.available !== false);
 }
 

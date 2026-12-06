@@ -9,17 +9,17 @@
  * 约束：本文件为纯数据 + 纯函数，不引入任何依赖，不得包含 DOM 逻辑。
  */
 
-/** 平台字典键：6 个，`dengta` 与 `xiaoxiang` 是两个独立 key，禁止合并。 */
-export type SystemKey = 'fengshen' | 'lanorange' | 'lanorange_mdr' | 'baize' | 'xiaoxiang' | 'benlai' | 'dengta';
+/** 平台字典键：4 个采集通道 + 1 个核算手动上传通道（`dengta` 与 `xiaoxiang` 独立，禁止合并）。 */
+export type SystemKey = 'fengshen' | 'lanorange_mdr' | 'baize' | 'xiaoxiang' | 'dengta';
 
-/** 出现在采集侧（列表 / 卡片 / 状态灯）的 5 个 key，不含 `dengta`。 */
-export type ConnectionChipKey = 'fengshen' | 'lanorange' | 'lanorange_mdr' | 'baize' | 'xiaoxiang' | 'benlai';
+/** 出现在采集侧（列表 / 卡片 / 状态灯）的 4 个 key，不含 `dengta`。 */
+export type ConnectionChipKey = 'fengshen' | 'lanorange_mdr' | 'baize' | 'xiaoxiang';
 
 /** 平台所属业务面：采集侧还是核算侧。 */
 export type PlatformSurface = 'collection' | 'payroll';
 
 /** 头部状态灯 / 徽标短名联合，保持字面量类型以约束调用方。 */
-export type ConnectionShortName = '风神' | '蓝橙' | '新蓝橙' | '商翼' | '灯塔' | '本来';
+export type ConnectionShortName = '风神' | '蓝橙' | '商翼' | '灯塔';
 
 /** 单个平台的完整字典条目。 */
 export interface SystemMetaItem {
@@ -55,7 +55,7 @@ export interface ConnectionChip {
 }
 
 /** 采集页 4 个下载模块（`payout` 为合成项，不对应单个 key）。 */
-export type DownloadModuleId = 'fengshen' | 'lanorange' | 'lanorange_mdr' | 'payout' | 'xiaoxiang';
+export type DownloadModuleId = 'fengshen' | 'lanorange_mdr' | 'payout' | 'xiaoxiang';
 
 /** 下载模块标签派生结果。 */
 export interface DownloadModuleLabel {
@@ -78,21 +78,12 @@ export const SYSTEM_META: SystemMetaItem[] = [
     surface: 'collection',
   },
   {
-    key: 'lanorange',
+    key: 'lanorange_mdr',
     displayName: '蓝橙',
     shortName: '蓝橙',
     label: '蓝橙',
-    businessLine: '原雷神',
-    description: '原雷神 · 骑手人事档案、兼职价格档案、离职/批量离职、请假等内部人事数据源。',
-    surface: 'collection',
-  },
-  {
-    key: 'lanorange_mdr',
-    displayName: '新蓝橙',
-    shortName: '新蓝橙',
-    label: '新蓝橙',
-    businessLine: '蓝橙新系统',
-    description: '蓝橙新系统 · 骑手档案、离职请假、兼全职变更、佣金代领与兼职价格档案原始导出。',
+    businessLine: '蓝橙人事管理系统',
+    description: '蓝橙 · 骑手档案、离职请假、兼全职变更、佣金代领与兼职价格档案原始导出。',
     surface: 'collection',
   },
   {
@@ -114,16 +105,6 @@ export const SYSTEM_META: SystemMetaItem[] = [
     surface: 'collection',
   },
   {
-    key: 'benlai',
-    displayName: '本来人力',
-    shortName: '本来',
-    label: '本来人力', // 改造前口径，保持不变
-
-    businessLine: '本来人力商户端',
-    description: '企业全量灵工档案与签约状态；签约城市用于发薪平台绑定判定。',
-    surface: 'collection',
-  },
-  {
     key: 'dengta',
     displayName: '灯塔（手动上传）',
     shortName: '灯塔手动',
@@ -137,21 +118,18 @@ export const SYSTEM_META: SystemMetaItem[] = [
 /** 头部状态灯短名的字面量映射，用于保持 `ConnectionShortName` 的联合类型约束。 */
 const CHIP_SHORT_NAMES: Record<ConnectionChipKey, ConnectionShortName> = {
   fengshen: '风神',
-  lanorange: '蓝橙',
-  lanorange_mdr: '新蓝橙',
+  lanorange_mdr: '蓝橙',
   baize: '商翼',
   xiaoxiang: '灯塔',
-  benlai: '本来',
 };
 
-/** 头部状态灯顺序（5 个，`dengta` 不参与）。 */
-const CHIP_KEYS: ConnectionChipKey[] = ['fengshen', 'lanorange', 'lanorange_mdr', 'baize', 'xiaoxiang', 'benlai'];
+/** 头部状态灯顺序（4 个，`dengta` 不参与）。 */
+const CHIP_KEYS: ConnectionChipKey[] = ['fengshen', 'lanorange_mdr', 'baize', 'xiaoxiang'];
 
 /** 采集侧 4 个下载模块的标题对（`payout` 为合成项）。 */
 const DOWNLOAD_MODULE_LABELS: DownloadModuleLabel[] = [
   { id: 'fengshen', label: '风神', navLabel: '风神数据' },
-  { id: 'lanorange', label: '蓝橙', navLabel: '蓝橙数据' },
-  { id: 'lanorange_mdr', label: '新蓝橙', navLabel: '新蓝橙数据' },
+  { id: 'lanorange_mdr', label: '蓝橙', navLabel: '蓝橙数据' },
   { id: 'payout', label: '发薪平台', navLabel: '发薪平台' },
   { id: 'xiaoxiang', label: '灯塔', navLabel: '小象灯塔' },
 ];

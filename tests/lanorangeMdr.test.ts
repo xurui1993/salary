@@ -3,7 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { DualRailSidebar } from '../src/components/DualRailSidebar';
-import { datasetGroup, isMdr, isLanorange, selectionKey } from '../src/lib/downloadCenterLogic';
+import { datasetGroup, isMdr, selectionKey } from '../src/lib/downloadCenterLogic';
 import {
   DOWNLOAD_PLATFORMS,
   computeDynamicScopeRequirements,
@@ -16,14 +16,12 @@ test('new Lancheng datasets form an independent platform group', () => {
     'lcmdr_leave', 'lcmdr_type_change', 'lcmdr_commission_proxy', 'lcmdr_part_price'];
   for (const id of ids) {
     assert.equal(isMdr(id), true);
-    assert.equal(isLanorange(id), false);
     assert.equal(datasetGroup(id), 'lanorange_mdr');
     assert.equal(inferDatasetPlatform(id), 'lanorange_mdr');
   }
   assert.ok(DOWNLOAD_PLATFORMS.some(item => item.id === 'lanorange_mdr' && item.navLabel === '新蓝橙数据'));
-  assert.deepEqual(groupDatasetsByPlatform(['lcmdr_leave', 'lanorange_rider_leave']), {
-    fengshen: [],
-    lanorange: ['lanorange_rider_leave'],
+  assert.deepEqual(groupDatasetsByPlatform(['lcmdr_leave', 'delivery_fee']), {
+    fengshen: ['delivery_fee'],
     lanorange_mdr: ['lcmdr_leave'],
     payout: [],
     xiaoxiang: [],
@@ -53,14 +51,13 @@ test('left sidebar exposes the new Lancheng data entry', () => {
   const html = renderToStaticMarkup(React.createElement(DualRailSidebar, {
     workspaceView: 'create',
     taskKind: 'download',
-    downloadPlatform: 'lanorange',
+    downloadPlatform: 'lanorange_mdr',
     payrollSubView: 'batches',
     isDrawerMode: false,
     taskFormLocked: false,
     platformStatuses: {},
     activeDownloadCount: 0,
     payrollBadge: null,
-    approvalActiveCount: 0,
     totalActiveCount: 0,
     onExecuteAction: () => {},
     onCloseMobile: () => {},
@@ -68,4 +65,6 @@ test('left sidebar exposes the new Lancheng data entry', () => {
   }));
   assert.match(html, /新蓝橙数据/);
   assert.match(html, /data-nav-key="platform:lanorange_mdr"/);
+  assert.doesNotMatch(html, /data-nav-key="platform:lanorange"/);
+  assert.doesNotMatch(html, /data-nav-key="workspace:approval"/);
 });

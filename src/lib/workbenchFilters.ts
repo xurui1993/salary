@@ -97,13 +97,11 @@ export function filterTaskCenterRecords<T extends TaskCenterFilterRecord>(
   };
 
   const inferSys = (r: TaskCenterFilterRecord) => {
-    if (r.kind === 'approval' || r.kind === 'price-export') return ['lanorange'];
-    if (r.kind === 'payroll') return ['fengshen', 'lanorange'];
+    if (r.kind === 'payroll') return ['fengshen', 'lanorange_mdr'];
     const out: string[] = [];
     for (const id of r.datasets) {
       if (id === 'baize_employees') out.push('baize');
-      else if (id === 'benlai_employees') out.push('benlai');
-      else if (id === 'lanorange_summary') out.push('lanorange');
+      else if (id.startsWith('lcmdr_') || id === 'abnormal_riders') out.push('lanorange_mdr');
       else if (['rider_daily', 'rider_archive', 'detail_orders', 'detail_kesu', 'detail_reviews', 'rider_order_detail', 'xiaoxiang_attendance_detail', 'xiaoxiang_activity_site', 'xiaoxiang_activity_person'].includes(id)) out.push('xiaoxiang');
       else out.push('fengshen');
     }
@@ -136,51 +134,4 @@ export function filterTaskCenterRecords<T extends TaskCenterFilterRecord>(
   });
 
   return { items, counts };
-}
-
-export type ApprovalEligibilityFilter = 'all' | 'eligible' | 'blocked';
-
-export function filterApprovalTasks<
-  T extends {
-    businessCode?: string;
-    id: string;
-    cityName?: string;
-    siteName?: string;
-    nodeName?: string;
-    createByName?: string;
-    period_start?: string;
-    settle_month?: string;
-    reason: string;
-  },
->(
-  rows: T[],
-  params: {
-    scopeCities: string[];
-    scopeMonths: string[];
-    scopeSite: string;
-    eligibility?: ApprovalEligibilityFilter;
-    keyword?: string;
-  },
-): T[] {
-  const q = (params.keyword || '').trim().toLowerCase();
-  const eligibility = params.eligibility || 'all';
-  return rows.filter(r => {
-    if (params.scopeCities.length && !params.scopeCities.includes(r.cityName || '')) return false;
-    if (
-      params.scopeMonths.length &&
-      !params.scopeMonths.includes((r.settle_month || r.period_start || '').slice(0, 7))
-    ) {
-      return false;
-    }
-    if (params.scopeSite && JSON.stringify([r.cityName, r.siteName]) !== params.scopeSite) {
-      return false;
-    }
-    if (eligibility === 'eligible' && r.reason) return false;
-    if (eligibility === 'blocked' && !r.reason) return false;
-    if (q) {
-      const hay = `${r.businessCode || ''} ${r.id} ${r.cityName || ''} ${r.siteName || ''} ${r.nodeName || ''} ${r.createByName || ''} ${r.reason || ''}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
 }

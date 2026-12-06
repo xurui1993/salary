@@ -18,38 +18,31 @@ from workspace_context import PROJECT_ROOT
 
 PLATFORM_CHANNEL_KEYS = (
     "fengshen",
-    "lanorange",
     "lanorange_mdr",
     "baize",
     "xiaoxiang",
-    "benlai",
 )
 
 PLATFORM_DEFAULT_LABELS = {
     "fengshen": "风神",
-    "lanorange": "蓝橙",
     "lanorange_mdr": "新蓝橙",
     "baize": "商翼",
     "xiaoxiang": "小象灯塔",
-    "benlai": "本来人力",
 }
 
 DEFAULT_CHANNEL_MODES = {
     "fengshen": "personal",
-    "lanorange": "personal",
     "lanorange_mdr": "personal",
     "baize": "personal",
     "xiaoxiang": "shared",
-    "benlai": "shared",
 }
 
-BUSINESS_MODULE_KEYS = ("collection", "reports", "payroll", "approval")
+BUSINESS_MODULE_KEYS = ("collection", "reports", "payroll")
 
 DEFAULT_MODULE_PERMISSIONS = {
     "collection": True,
     "reports": True,
     "payroll": True,
-    "approval": True,
 }
 
 DEFAULT_GROUP_NAMES = {
@@ -61,7 +54,6 @@ DEFAULT_GROUP_NAMES = {
 
 DEFAULT_ITEM_NAMES = {
     "platform:fengshen": "风神数据",
-    "platform:lanorange": "蓝橙数据",
     "platform:lanorange_mdr": "新蓝橙数据",
     "platform:payout": "发薪平台",
     "platform:xiaoxiang": "小象灯塔",
@@ -73,7 +65,6 @@ DEFAULT_ITEM_NAMES = {
     "payroll:batches": "兼职核算",
     "payroll:deductions": "扣款配置",
     "payroll:templates": "模板中心",
-    "workspace:approval": "价格审批",
     "workspace:pickup": "组内共享",
     "workspace:platform-auth": "授权管理",
     "workspace:accounts": "用户权限分配",

@@ -24,13 +24,10 @@ export const ALL_PERMISSION_KEYS: PermissionKey[] = [
   'collection',
   'reports',
   'payroll',
-  'approval',
   'fengshen_use',
-  'lanorange_use',
   'lanorange_mdr_use',
   'baize_use',
   'xiaoxiang_use',
-  'benlai_use',
   'shared_auth_manage',
 ];
 
@@ -94,7 +91,7 @@ export function buildDefaultNewMemberPermissions(
     if (mode === 'shared') {
       const useKey = `${plat}_use` as PermissionKey;
       if (useKey in perms) {
-        perms[useKey] = plat === 'xiaoxiang' || plat === 'benlai';
+        perms[useKey] = plat === 'xiaoxiang';
       }
     }
   }

@@ -116,7 +116,6 @@ export function fieldHint(
     }
     return '填写右侧图形算式结果';
   }
-  if (source === 'benlai') return '支持商户号或绑定手机号';
   if (source === 'baize') return '白泽商翼企业登录账号';
   return '平台绑定登录账号';
 }
@@ -128,7 +127,6 @@ export function fieldPlaceholder(field: DesktopField, source: string): string {
   if (field.role === 'sms_code') return '请输入短信验证码';
   if (field.role === 'voice_code') return '请输入语音电话动态码';
   if (field.role === 'math') return '请输入结果';
-  if (source === 'benlai') return '请输入本来人力商户号或手机号';
   if (source === 'baize') return '请输入白泽商翼企业账号';
   return `请输入${label}`;
 }
@@ -460,7 +458,7 @@ export function SourceLoginPanel({
     if (field.role === 'sms_code' || field.role === 'voice_code') {
       return <KeyRound size={16} className="wbx-fs-input__icon" aria-hidden="true" />;
     }
-    if (source === 'baize' || source === 'benlai') {
+    if (source === 'baize') {
       return <Building2 size={16} className="wbx-fs-input__icon" aria-hidden="true" />;
     }
     return <User size={16} className="wbx-fs-input__icon" aria-hidden="true" />;

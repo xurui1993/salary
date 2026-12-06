@@ -1447,14 +1447,12 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                         log(f"缺少外部映射依赖 [{wb_name}]，尝试使用预设参数", "WARN")
                         df_price = df_source.copy()
 
-                    date_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() in ['日期', '账单时间', '时间']), next((i for i, c in enumerate(df_price.columns) if '日期' in str(c) or '账单时间' in str(c) or '时间' in str(c)), None))
-                    station_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() in ['站点名称', '团队名称']), next((i for i, c in enumerate(df_price.columns) if '站点名称' in str(c) or '团队名称' in str(c)), next((i for i, c in enumerate(df_price.columns) if ('团队' in str(c) or '站点' in str(c) or '营业部' in str(c)) and 'id' not in str(c).lower()), None)))
-                    idcard_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() in ['身份证', '身份证号', '证件号码', '证件']), next((i for i, c in enumerate(df_price.columns) if '身份证' in str(c)), None))
-                    price_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() in ['价格', '单价', '蓝橙单价', '蓝橙']), next((i for i, c in enumerate(df_price.columns) if '价格' in str(c) or '单价' in str(c) or '蓝橙' in str(c)), None))
-                
-                    # backwards compatibility
-                    rider_id_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() in ['风神骑手ID', '风神骑手id', '骑手ID', '员工ID']), next((i for i, c in enumerate(df_price.columns) if '风神骑手id' in str(c).lower() or (('id' in str(c).lower() or '编号' in str(c)) and ('骑手' in str(c) or '员工' in str(c)))), None))
-                    rider_name_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() in ['风神骑手姓名', '骑手姓名', '员工姓名', '姓名']), next((i for i, c in enumerate(df_price.columns) if '风神骑手姓名' in str(c) or (('名' in str(c) or '姓名' in str(c)) and ('骑手' in str(c) or '员工' in str(c)))), None))
+                    date_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() == '日期'), next((i for i, c in enumerate(df_price.columns) if '日期' in str(c)), None))
+                    station_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() == '站点名称'), next((i for i, c in enumerate(df_price.columns) if '站点名称' in str(c) or '站点' in str(c)), None))
+                    idcard_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() == '身份证号'), next((i for i, c in enumerate(df_price.columns) if '身份证' in str(c)), None))
+                    price_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() == '兼职价格'), next((i for i, c in enumerate(df_price.columns) if '兼职价格' in str(c) or '价格' in str(c)), None))
+                    rider_id_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() == '骑手ID'), next((i for i, c in enumerate(df_price.columns) if '骑手id' in str(c).lower()), None))
+                    rider_name_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() == '姓名'), next((i for i, c in enumerate(df_price.columns) if '姓名' in str(c)), None))
                     if rider_id_idx is None: rider_id_idx = 2
                     if rider_name_idx is None: rider_name_idx = 3
 

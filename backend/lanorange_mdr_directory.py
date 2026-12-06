@@ -90,18 +90,14 @@ def _fetch(version, log=None, cancelled=None):
             if city_id and name and city_id not in reference:
                 reference[city_id] = name
         raw_projects = []
+        seen_project_codes = set()
         for row in _rows(_request(session, '/admin/base/project/list', [], log)):
             code = _identifier(row.get('projectCode')) if isinstance(row, dict) else None
-            if code:
+            if code and code not in seen_project_codes:
+                seen_project_codes.add(code)
                 raw_projects.append({'code': code, 'name': _text(row.get('projectName')) or code})
-        matched_allowed = [p for p in raw_projects if p['name'] in ALLOWED_PROJECT_SET]
-        if matched_allowed:
-            order = {name: idx for idx, name in enumerate(ALLOWED_PROJECTS)}
-            projects = sorted(matched_allowed, key=lambda p: order.get(p['name'], 999))
-            project_filtered = True
-        else:
-            projects = raw_projects
-            project_filtered = False
+        projects = raw_projects
+        project_filtered = False
         project_name_by_code = {p['code']: p['name'] for p in projects}
         cities = {}
 
@@ -163,7 +159,7 @@ def _fetch(version, log=None, cancelled=None):
         stations = []
         seen = set()
         for city in result_cities:
-            query_codes = city['project_codes'] if (project_filtered and city['project_codes']) else ([city['project_code']] if city['project_code'] else [''])
+            query_codes = city['project_codes'] if city['project_codes'] else ([city['project_code']] if city['project_code'] else [''])
             for pcode in query_codes:
                 params = [('cityId', city['id'])]
                 if pcode:
@@ -176,13 +172,19 @@ def _fetch(version, log=None, cancelled=None):
                     continue
                 for row in rows:
                     name, code = _point_name(row), _point_code(row)
-                    key = (city['id'], code or name)
+                    key = (city['id'], pcode, code or name)
                     if not name or key in seen:
                         continue
                     seen.add(key)
-                    stations.append({'id': code or name, 'name': name, 'city': city['name'],
-                                     'city_id': city['id'], 'project_code': pcode or city['project_code']})
-        stations.sort(key=lambda station: (station['city'], station['name'], station['id']))
+                    stations.append({
+                        'id': code or name,
+                        'name': name,
+                        'city': city['name'],
+                        'city_id': city['id'],
+                        'project_code': pcode or city['project_code'],
+                        'project_name': project_name_by_code.get(pcode or city['project_code'], ''),
+                    })
+        stations.sort(key=lambda station: (station['city'], station['project_code'], station['name'], station['id']))
         return {'cities': result_cities, 'stations': stations, 'projects': projects}
     finally:
         session.close()
@@ -215,8 +217,8 @@ def platform_rows(log=None, cancelled=None):
             for city in data['cities']]
 
 
-def cached_names():
-    """供提交校验使用：仅读当前会话的缓存，不触发网络请求；无缓存返回 None。"""
+def cached_data():
+    """仅读取当前会话的内存缓存，不触发外部网络请求；无缓存返回 None。"""
     from platform_auth_control import version
     try:
         current = version('lanorange_mdr')
@@ -226,4 +228,12 @@ def cached_names():
         entry = _cache.get(current)
         if not entry or time.monotonic() - entry['at'] >= TTL:
             return None
-        return {normalize_name(city['name']) for city in entry['data']['cities'] if city['name']}
+        return copy.deepcopy(entry['data'])
+
+
+def cached_names():
+    """供提交校验使用：仅读当前会话的缓存，不触发网络请求；无缓存返回 None。"""
+    data = cached_data()
+    if not data:
+        return None
+    return {normalize_name(city['name']) for city in data.get('cities', []) if city.get('name')}

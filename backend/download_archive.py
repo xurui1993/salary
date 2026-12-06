@@ -5,11 +5,12 @@ import os
 from pathlib import Path
 import re
 import uuid
-from lanorange_catalog import DATASETS as LANORANGE_DATASETS, months_contiguous, platform_months
 from lanorange_mdr_catalog import (
     DATASETS as MDR_DATASETS,
     MONTH_DATASETS as MDR_MONTH_DATASETS,
     PRICE_DATASETS as MDR_PRICE_DATASETS,
+    months_contiguous,
+    platform_months,
 )
 
 
@@ -18,7 +19,6 @@ ARCHIVE_VERSION = 1
 LABELS = {
     'invitation_records':'邀请记录','invitation_summary':'邀请记录汇总','attendance_detail':'骑手出勤明细',
     'baize_employees': '白泽员工资料',
-    'benlai_employees': '本来人力灵工资料',
     'rider_daily': '日维度骑手分析',
     'detail_orders': '配送订单明细',
     'detail_kesu': '配送客诉明细',
@@ -28,14 +28,12 @@ LABELS = {
     'xiaoxiang_attendance_detail': '骑手出勤明细',
     'xiaoxiang_activity_site': '平台活动站维度',
     'xiaoxiang_activity_person': '平台活动人维度',
-    'lanorange_summary': '蓝橙资料汇总',
     "delivery_fee": "配送费", "penalty": "违规扣款",
     "rider_monthly": "风神骑手月度UB账单", "fraud": "欺诈单", "problem": "问题单",
     "delivery_waybill": "运单数据",
     "receive_account": "骑手风神绑定", "rider_detail": "骑手数据明细", "rider_info": "骑手信息",
     "payment_binding": "骑手支付绑定", "goods_rent": "物资租用登记",
     "abnormal_followup": "异常骑手跟进", "abnormal_riders": "异常骑手整理",
-    **{key: '蓝橙' + value[0] for key, value in LANORANGE_DATASETS.items()},
     **{key: '新蓝橙' + value['label'] for key, value in MDR_DATASETS.items()},
 }
 MONTHLY = frozenset({"rider_monthly", "receive_account", "abnormal_followup"})
@@ -44,8 +42,8 @@ WORKBOOK_TITLES = {"abnormal_followup": "异常骑手跟进明细表",
                    "abnormal_riders": "异常骑手整理明细表"}
 _MONTHLY_WORKBOOKS = MONTHLY | {"payment_binding"}
 _NO_PERIOD_WORKBOOKS = frozenset({"rider_info", "goods_rent", "invitation_records", "invitation_summary",
-                                   "lanorange_summary", "abnormal_riders", "baize_employees", "benlai_employees",
-                                   "rider_archive", "xiaoxiang_activity_site", "xiaoxiang_activity_person"}) | frozenset(LANORANGE_DATASETS) | frozenset(MDR_DATASETS)
+                                   "abnormal_riders", "baize_employees",
+                                   "rider_archive", "xiaoxiang_activity_site", "xiaoxiang_activity_person"}) | frozenset(MDR_DATASETS)
 _DETAIL_WORKBOOKS = frozenset({"detail_orders", "detail_kesu", "detail_reviews"})
 _RANGE_WORKBOOKS = frozenset({"rider_order_detail", "xiaoxiang_attendance_detail"})
 _EXCEL_SUFFIXES = frozenset({".xlsx", ".xls"})
@@ -117,13 +115,12 @@ def delivery_folder_label(datasets, start, created_at):
 def task_archive_label(datasets):
     def dataset_group(key):
         if key == 'baize_employees': return 'baize'
-        if key == 'benlai_employees': return 'benlai'
         if key in ('rider_daily','detail_orders','detail_kesu','detail_reviews','rider_archive',
                    'rider_order_detail','xiaoxiang_attendance_detail',
                    'xiaoxiang_activity_site','xiaoxiang_activity_person'): return 'xiaoxiang'
-        if key in MDR_DATASETS or key.startswith('lcmdr_'): return 'lanorange_mdr'
-        return 'lanorange' if key.startswith('lanorange_') or key == 'abnormal_riders' else 'fengshen'
-    platforms = {'fengshen':'风神', 'lanorange':'蓝橙', 'lanorange_mdr':'新蓝橙', 'baize':'商翼', 'benlai':'本来人力', 'xiaoxiang':'灯塔'}
+        if key in MDR_DATASETS or key.startswith('lcmdr_') or key == 'abnormal_riders': return 'lanorange_mdr'
+        return 'fengshen'
+    platforms = {'fengshen':'风神', 'lanorange_mdr':'新蓝橙', 'baize':'商翼', 'xiaoxiang':'灯塔'}
     groups = list(dict.fromkeys(platforms[dataset_group(key)] for key in datasets))
     names = [LABELS.get(key, key).replace('新蓝橙', '').replace('蓝橙', '').replace('风神', '') for key in datasets[:2]]
     return archive_component(('_'.join(groups) + '_' + '、'.join(names) + ('等' if len(datasets)>2 else ''))[:65])
@@ -157,8 +154,7 @@ def write_task_checklist(directory, run):
 
 def artifact_scope(item):
     key = item.get('dataset', '')
-    if key in LANORANGE_DATASETS or key in ('lanorange_summary','abnormal_riders','baize_employees',
-                                            'benlai_employees','invitation_records'):
+    if key in ('abnormal_riders','baize_employees','invitation_records'):
         return '全量', ''
     if key in MDR_DATASETS and key not in MDR_PRICE_DATASETS and key not in MDR_MONTH_DATASETS:
         return '全量', ''
@@ -208,8 +204,6 @@ def archive_filename(city, dataset, start, end, suffix=".csv", stamp=None, varia
         if first > last:
             raise ValueError("归档资料周期无效")
         title = WORKBOOK_TITLES.get(dataset, LABELS[dataset])
-        if variant is None and dataset == 'lanorange_batch_quit' and city != '全部城市':
-            variant = '城市批次原表'
         if variant is not None:
             archive_component(variant)
             marker = f"（{variant}）"
@@ -242,14 +236,13 @@ def archive_filename(city, dataset, start, end, suffix=".csv", stamp=None, varia
                 return f"{first.isoformat()}-{last.isoformat()}{title}{marker}{suffix}"
             return f"{first.isoformat()}{title}{marker}{suffix}"
         if dataset in _NO_PERIOD_WORKBOOKS:
-            if (dataset == 'lanorange_part_price' or dataset in MDR_PRICE_DATASETS or dataset in MDR_MONTH_DATASETS) and months:
+            if (dataset in MDR_PRICE_DATASETS or dataset in MDR_MONTH_DATASETS) and months:
                 # 价格档案/佣金代领按月筛选时文件名标注月份，避免与全量成品混淆。
                 return f"{city}{title}{marker}{_month_label(months)}_{generated}{suffix}"
             return f"{city}{title}{marker}{generated}{suffix}"
         return f"{city}{title}{first.isoformat()}至{last.isoformat()}{marker}_{generated}{suffix}"
-    if (dataset in LANORANGE_DATASETS or dataset == 'lanorange_summary'
-            or (dataset in MDR_DATASETS and dataset not in MDR_PRICE_DATASETS and dataset not in MDR_MONTH_DATASETS)):
-        period = '城市批次原表' if dataset == 'lanorange_batch_quit' and city != '全部城市' else '全量'
+    if dataset in MDR_DATASETS and dataset not in MDR_PRICE_DATASETS and dataset not in MDR_MONTH_DATASETS:
+        period = '全量'
     elif dataset in ("rider_info", "goods_rent"):
         period = "快照"
     else:
@@ -325,18 +318,9 @@ def write_download_summary(run_dir, run):
             period = f"{_text(item.get('city'))}商家全部可见站点的邀请记录；不按活动、创建人或日期筛选，全分页读取"
         elif dataset == 'attendance_detail':
             period = f"{_text(item.get('city'))}商家全部可见团队；{_text(item.get('start'))} 至 {_text(item.get('end'))}，按段导出并合并"
-        elif dataset in LANORANGE_DATASETS:
-            scope = '所选城市' if run.get('lanorange_by_city') else '全部城市'
+        elif dataset in MDR_DATASETS:
             months = platform_months(run, dataset)
-            period = f'账号权限内原始资料（{scope}、全部状态、' + ('日期 ' + '、'.join(months) if months else '不按日期筛选') + '）'
-            if run.get('lanorange_full_delivery'):
-                if months:
-                    period = ('账号全部可访问数据（全部状态；平台导出日期 '
-                              + '、'.join(months) + '；原始导出保留）')
-                else:
-                    period='账号全部可访问数据（全部状态、不按日期筛选；平台原表优先，系统合并文件明确标注，未完整不发布）'
-            if dataset == 'lanorange_batch_quit' and run.get('lanorange_by_city'):
-                period += '；平台批次原表可能含跨城市骑手，汇总按记录城市归属筛选'
+            period = '新蓝橙账号权限内原始资料（' + ('日期 ' + '、'.join(months) if months else '不按日期筛选') + '）'
         elif dataset == 'rider_archive':
             period = '全部站点骑手当前快照（导出时刻数据；手机号/身份证为明文，照片以链接提供）'
         elif dataset in ('rider_order_detail', 'xiaoxiang_attendance_detail'):
@@ -348,7 +332,7 @@ def write_download_summary(run_dir, run):
             period = ("当前人员快照（所选日期不是历史人员范围）" if dataset == "rider_info"
                       else "当前全历史快照（不按租用日期筛选；站点按「是否含取分离」勾选过滤）")
         elif dataset == 'abnormal_riders':
-            period = '账号全部可访问数据（全部状态、不按日期筛选）整理生成；含异常汇总/蓝橙骑手档案/汇总'
+            period = '账号全部可访问数据（全部状态、不按日期筛选）整理生成；含异常汇总/新蓝橙骑手档案/汇总'
         elif dataset in MONTHLY:
             period = f"{_text(item.get('start'))[:7]} 整月"
         else:

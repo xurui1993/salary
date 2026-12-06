@@ -30,6 +30,18 @@ export interface TaskNotificationRecord {
   action_run_id?: string;
   current_action?: string;
   error?: string;
+  created_at?: string | number;
+}
+
+export interface InlineAuthPrompt {
+  challengeId: string;
+  stage: string;
+  phoneMask?: string;
+  canSend?: boolean;
+  canVerify?: boolean;
+  retryAfter?: number;
+  purpose: 'export';
+  busy?: boolean;
 }
 
 export interface TaskStatusAlert {
@@ -44,6 +56,7 @@ export interface TaskStatusAlert {
   needsAuth: boolean;
   createdAt: number;
   payrollBatchId?: string;
+  inlineAuth?: InlineAuthPrompt;
 }
 
 export const RUNNING_TASK_STATUSES = new Set([
@@ -73,7 +86,7 @@ export const ACTIVE_OR_WAITING_STATUSES = new Set([
 
 const PLATFORM_LABELS: Record<string, string> = {
   fengshen: '风神数据',
-  lanorange: '蓝橙数据',
+  lanorange_mdr: '蓝橙数据',
   payout: '发薪平台',
   xiaoxiang: '小象灯塔',
 };
@@ -82,6 +95,8 @@ const PAYROLL_SUBVIEW_LABELS: Record<string, string> = {
   batches: '兼职核算',
   deductions: '扣款配置',
   templates: '模板中心',
+  overdue: '超期提审',
+  'price-archive': '价格档案',
 };
 
 export function readAutoJumpPreference(storage?: StorageLike | null): boolean {
@@ -127,18 +142,6 @@ export function buildTaskReturnTarget(state: ShellNavState): TaskReturnTarget | 
     return null;
   }
 
-  if (state.workspaceView === 'approval') {
-    return {
-      label: '返回价格审批',
-      action: { type: 'workspace', view: 'approval' },
-    };
-  }
-  if (state.workspaceView === 'price-export') {
-    return {
-      label: '返回每日价格',
-      action: { type: 'workspace', view: 'price-export' },
-    };
-  }
   if (state.taskKind === 'generate') {
     const report =
       SPECIAL_REPORT_SUBMODULES.find(item => item.id === state.reportId) ||
@@ -200,12 +203,24 @@ export function computeTaskHeaderCounts(records: ReadonlyArray<{ status: string 
   return { activeCount, attentionCount, readyCount };
 }
 
+function parseRecordTimestampMs(value?: string | number): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value > 1e12 ? value : value * 1000;
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const ms = Date.parse(value);
+    if (Number.isFinite(ms)) return ms;
+  }
+  return null;
+}
+
 export function detectTaskNotifications(
   prevSnapshot: ReadonlyMap<string, string> | null,
   nextRecords: ReadonlyArray<TaskNotificationRecord>,
   seenKeys: ReadonlySet<string>,
   options: {
     now?: number;
+    hydratedAt?: number;
     datasetLabel?: (id: string) => string;
   } = {},
 ): {
@@ -225,18 +240,22 @@ export function detectTaskNotifications(
   }
 
   const now = options.now ?? Date.now();
+  const hydratedAt = options.hydratedAt;
   const alerts: TaskStatusAlert[] = [];
 
   for (const record of nextRecords) {
     if (!record?.id) continue;
     const prevStatus = prevSnapshot.get(record.id);
-    if (!prevStatus || prevStatus === record.status) continue;
+    const createdMs = hydratedAt != null ? parseRecordTimestampMs(record.created_at) : null;
+    const isFreshAfterHydration =
+      !prevStatus && hydratedAt != null && createdMs !== null && createdMs >= hydratedAt - 5000;
+    if ((!prevStatus && !isFreshAfterHydration) || prevStatus === record.status) continue;
 
     const dedupeKey = `${record.id}:${record.status}`;
     if (seenKeys.has(dedupeKey)) continue;
 
-    const wasActiveOrWaiting = ACTIVE_OR_WAITING_STATUSES.has(prevStatus);
-    const wasRunning = RUNNING_TASK_STATUSES.has(prevStatus);
+    const wasActiveOrWaiting = isFreshAfterHydration || ACTIVE_OR_WAITING_STATUSES.has(prevStatus || '');
+    const wasRunning = isFreshAfterHydration || RUNNING_TASK_STATUSES.has(prevStatus || '');
     const title = resolveNotificationTitle(record, options.datasetLabel);
     const firstDataset = record.datasets?.[0] || '';
     const primarySystem = firstDataset ? datasetGroup(firstDataset) || 'fengshen' : 'fengshen';
@@ -251,7 +270,7 @@ export function detectTaskNotifications(
         title,
         subtitle: fileCount > 0 ? `已生成 ${fileCount} 个结果文件，可直接打开目录或下载` : '任务执行完成，可查看详情与结果',
         primarySystem,
-        canOpenDir: record.kind !== 'approval' && record.kind !== 'price-export',
+        canOpenDir: true,
         needsAuth: false,
         createdAt: now,
       });

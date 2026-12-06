@@ -87,12 +87,6 @@ class SharedListTests(unittest.TestCase):
         with patch('payroll_control.stop') as payroll,patch('payroll_inputs.workspace',return_value='shared'),patch('payroll_inputs.account',return_value='user'):
             center.stop_record({'kind':'payroll','batch_id':'batch'},request('POST'))
             payroll.assert_called_once_with('shared','batch','user')
-        with patch('lanorange_approvals.stop') as approval:
-            center.stop_record({'kind':'approval','price_id':'approval'},request('POST'))
-            self.assertEqual(approval.call_args.args[:2],('approval',{'confirm':True}))
-        with patch('lanorange_price_export.stop') as export:
-            center.stop_record({'kind':'price-export','price_id':'price'},request('POST'))
-            self.assertEqual(export.call_args.args[:2],('price',{}))
         from unittest.mock import Mock
         manager=Mock();manager.get_run.return_value={'status':'running'};manager.run_owner.return_value='user'
         with patch('download_jobs.get_manager',return_value=manager),patch.object(center,'require_account',return_value={'owner':'user','role':'admin'}):
@@ -123,24 +117,6 @@ class SharedListTests(unittest.TestCase):
         self.assertEqual(center.listing(request(query='system=lanorange'))['total'],0)
         self.assertEqual(center.listing(request(query='system=lanorange'))['counts']['all'],0)
         self.assertEqual(len(center.organize_preview(request())['records']),45)
-
-    def test_price_history_is_unlimited_metadata_without_loading_snapshots(self):
-        path=self.root/'prices.sqlite3'
-        @contextmanager
-        def connection():
-            db=sqlite3.connect(path);db.row_factory=sqlite3.Row
-            try:
-                with db:yield db
-            finally:db.close()
-        with connection() as db:
-            db.execute('CREATE TABLE batches(id TEXT, scope TEXT, created REAL, status TEXT)')
-            db.execute('CREATE TABLE items(batch_id TEXT, status TEXT, snapshot TEXT)')
-            db.executemany('INSERT INTO batches VALUES (?,?,?,?)',[(str(i),'space',i,'completed') for i in range(45)]+[('private','other',99,'completed')])
-            db.execute('INSERT INTO items VALUES (?,?,?)',('0','success','private snapshot never needed'))
-        rows=center.price_summaries(SimpleNamespace(connection=connection),'space','approval')
-        self.assertEqual(len(rows),45)
-        self.assertTrue(all('snapshot' not in row and row['available'] for row in rows))
-        self.assertEqual(next(r for r in rows if r['id']=='0')['completed'],1)
 
     def test_write_origin_and_remote_open_are_rejected(self):
         with self.assertRaises(HTTPException) as error:center.visibility({'ids':['a']},request('POST',origin='http://evil.invalid'))
@@ -175,12 +151,12 @@ class SharedListTests(unittest.TestCase):
             record('dl_1'),
             {**record('gen_1'), 'kind': 'generate', 'datasets': ['payment_binding']},
             {**record('gen_2'), 'kind': 'generate', 'datasets': ['abnormal_riders'], 'cities': ['全部城市']},
-            {**record('lan_1'), 'datasets': ['lanorange_part_price'], 'cities': ['全部城市']},
+            {**record('mdr_1'), 'datasets': ['lcmdr_part_price'], 'cities': ['深圳']},
         ]
         fengshen, _ = center.select_records(rows, set(), {'module': 'fengshen'})
         self.assertEqual(sorted(r['id'] for r in fengshen), ['dl_1', 'gen_1', 'gen_2'])
-        lanorange, _ = center.select_records(rows, set(), {'module': 'lanorange'})
-        self.assertEqual([r['id'] for r in lanorange], ['lan_1'])
+        mdr, _ = center.select_records(rows, set(), {'module': 'lanorange_mdr'})
+        self.assertEqual([r['id'] for r in mdr], ['mdr_1'])
 
     def test_stopped_status_tab_counts_and_filtering(self):
         rows = [
@@ -212,32 +188,20 @@ class SharedListTests(unittest.TestCase):
             center.delete_tasks({'ids': ['a'], 'delete_files': True}, request('POST', origin='http://evil.invalid'))
         self.assertEqual(err.exception.status_code, 403)
 
-        # Hide first, then permanently delete download + approval + price-export records
-        self.rows.extend([
-            {**record('ap_1'), 'kind': 'approval', 'price_id': 'AP001'},
-            {**record('pe_1'), 'kind': 'price-export', 'price_id': 'PE001'},
-        ])
+        # Hide first, then permanently delete download records
         center.visibility({'ids': ['a']}, request('POST'))
         self.assertIn('a', center.hidden_ids())
 
         dl_manager = Mock()
-        ap_manager = Mock()
-        pe_manager = Mock()
         store = Mock()
         with patch('download_jobs.get_manager', return_value=dl_manager), \
-             patch('lanorange_approvals.get_manager', return_value=ap_manager), \
-             patch('lanorange_price_export.manager', return_value=pe_manager), \
-             patch('lanorange_approvals.scope', return_value='shared_scope'), \
-             patch('lanorange_price_export.owner', return_value='shared_scope'), \
              patch('delivery_store.project_store', return_value=store), \
              patch.object(center, 'require_account', return_value={'owner': 'user1', 'role': 'user'}):
-            result = center.delete_tasks({'ids': ['a', 'ap_1', 'pe_1'], 'delete_files': False}, request('POST'))
+            result = center.delete_tasks({'ids': ['a'], 'delete_files': False}, request('POST'))
 
-        self.assertEqual(result['deleted'], 3)
+        self.assertEqual(result['deleted'], 1)
         self.assertIs(result['delete_files'], False)
         dl_manager.purge_runs.assert_called_once_with('user1', ['a'], delete_files=False)
-        ap_manager.delete_batch.assert_called_once_with('shared_scope', 'AP001')
-        pe_manager.delete_export.assert_called_once_with('shared_scope', 'PE001', delete_files=False)
         self.assertNotIn('a', center.hidden_ids())
 
 

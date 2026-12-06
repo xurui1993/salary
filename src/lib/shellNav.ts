@@ -11,14 +11,12 @@ import {
   type PlatformChannelKey,
 } from './workbenchConfig';
 
-export type NavGroupId = 'collection' | 'reports' | 'payroll' | 'approval' | 'history' | 'admin';
+export type NavGroupId = 'collection' | 'reports' | 'payroll' | 'history' | 'admin';
 
 export interface ShellNavState {
   workspaceView:
     | 'create'
     | 'history'
-    | 'approval'
-    | 'price-export'
     | 'pickup'
     | 'accounts'
     | 'platform-auth'
@@ -37,8 +35,6 @@ export type ShellCommandAction =
   | {
       type: 'workspace';
       view:
-        | 'approval'
-        | 'price-export'
         | 'history'
         | 'pickup'
         | 'accounts'
@@ -52,7 +48,6 @@ export type ShellCommandAction =
 
 export type QuickTargetId =
   | 'platform:fengshen'
-  | 'platform:lanorange'
   | 'platform:lanorange_mdr'
   | 'platform:payout'
   | 'platform:xiaoxiang'
@@ -63,8 +58,8 @@ export type QuickTargetId =
   | 'payroll:batches'
   | 'payroll:deductions'
   | 'payroll:templates'
-  | 'workspace:approval'
-  | 'workspace:price-export'
+  | 'payroll:overdue'
+  | 'payroll:price-archive'
   | 'workspace:history'
   | 'workspace:pickup'
   | 'workspace:platform-auth'
@@ -124,7 +119,7 @@ export const SPECIAL_REPORT_SUBMODULES: SpecialReportSubModuleMeta[] = [
     label: '支付绑定',
     shortLabel: '支付绑定',
     hint: '按城市按月关联收薪绑定与发薪档案',
-    subtitle: '自动关联风神收薪绑定与蓝橙、商翼及本来人力档案，输出多城汇总',
+    subtitle: '自动关联风神收薪绑定与蓝橙、白泽商翼档案，输出多城汇总',
     keywords: ['payment', 'binding', 'zfbd', '支付', '绑定', '业务报表', '专项报表'],
   },
   {
@@ -153,7 +148,7 @@ export const SPECIAL_REPORT_SUBMODULES: SpecialReportSubModuleMeta[] = [
   },
 ];
 
-export const RAIL_GROUP_ORDER: NavGroupId[] = ['collection', 'reports', 'payroll', 'approval', 'history'];
+export const RAIL_GROUP_ORDER: NavGroupId[] = ['collection', 'reports', 'payroll', 'history'];
 
 export const QUICK_TARGETS: QuickTargetMeta[] = [
   {
@@ -167,34 +162,14 @@ export const QUICK_TARGETS: QuickTargetMeta[] = [
     action: { type: 'platform', platform: 'fengshen' },
   },
   {
-    id: 'platform:lanorange',
+    id: 'platform:lanorange_mdr',
     groupId: 'collection',
     label: '蓝橙数据',
     shortLabel: '蓝橙',
     moduleLabel: '数据采集',
-    hint: '原雷神人事与兼职价格',
-    accent: 'amber',
-    action: { type: 'platform', platform: 'lanorange' },
-  },
-  {
-    id: 'platform:lanorange_mdr',
-    groupId: 'collection',
-    label: '新蓝橙数据',
-    shortLabel: '新蓝橙',
-    moduleLabel: '数据采集',
-    hint: '新系统人事与兼职价格',
+    hint: '蓝橙人事与兼职价格',
     accent: 'amber',
     action: { type: 'platform', platform: 'lanorange_mdr' },
-  },
-  {
-    id: 'platform:payout',
-    groupId: 'collection',
-    label: '发薪平台',
-    shortLabel: '发薪',
-    moduleLabel: '数据采集',
-    hint: '白泽商翼 · 本来人力',
-    accent: 'emerald',
-    action: { type: 'platform', platform: 'payout' },
   },
   {
     id: 'platform:xiaoxiang',
@@ -247,14 +222,24 @@ export const QUICK_TARGETS: QuickTargetMeta[] = [
     action: { type: 'payroll', subView: 'templates' },
   },
   {
-    id: 'workspace:approval',
+    id: 'payroll:overdue',
     groupId: 'payroll',
-    label: '价格审批',
-    shortLabel: '审批',
+    label: '超期提审',
+    shortLabel: '超期',
     moduleLabel: '薪资核算',
-    hint: '跨页勾选与批量同意',
-    accent: 'amber',
-    action: { type: 'workspace', view: 'approval' },
+    hint: '蓝橙日价查看与纵表导出',
+    accent: 'sapphire',
+    action: { type: 'payroll', subView: 'overdue' },
+  },
+  {
+    id: 'payroll:price-archive',
+    groupId: 'payroll',
+    label: '价格档案',
+    shortLabel: '价格',
+    moduleLabel: '薪资核算',
+    hint: '按月查询骑手单价与导出',
+    accent: 'emerald',
+    action: { type: 'payroll', subView: 'price-archive' },
   },
   {
     id: 'workspace:history',
@@ -337,7 +322,6 @@ export function getActiveNavGroup(state: Pick<ShellNavState, 'workspaceView' | '
   }
   if (state.workspaceView === 'history') return 'collection';
   if (state.workspaceView === 'pickup') return 'history';
-  if (state.workspaceView === 'approval' || state.workspaceView === 'price-export') return 'payroll';
   if (state.taskKind === 'payroll') return 'payroll';
   if (state.taskKind === 'generate') return 'reports';
   return 'collection';
@@ -358,9 +342,6 @@ export function getCurrentQuickTargetId(state: ShellNavState): QuickTargetId {
   }
   if (state.workspaceView === 'history') return 'workspace:history';
   if (groupId === 'history') return 'workspace:pickup';
-  if (state.workspaceView === 'approval' || state.workspaceView === 'price-export') {
-    return 'workspace:approval';
-  }
   if (groupId === 'payroll') {
     return `payroll:${state.payrollSubView}` as QuickTargetId;
   }
@@ -415,14 +396,8 @@ export function getPlatformChannelStatus(
 
   if (platformId === 'payout') {
     const baize = byKey.get('baize');
-    const benlai = byKey.get('benlai');
-    const pair = [baize, benlai].filter(Boolean);
-    const readyCount = pair.filter(item => item!.tone === 'ready').length;
-    if (readyCount === 2) return { tone: 'ready', statusText: '商翼/本来均已连' };
-    if (pair.some(item => item!.tone === 'busy')) return { tone: 'busy', statusText: '通道检查中' };
-    if (readyCount === 1) return { tone: 'ready', statusText: '1/2 通道已连接' };
-    if (pair.some(item => item!.tone === 'warn')) return { tone: 'warn', statusText: '需登录验证' };
-    return { tone: 'idle', statusText: '未连接' };
+    if (!baize) return { tone: 'idle', statusText: '未连接' };
+    return { tone: baize.tone, statusText: baize.statusText };
   }
 
   const chip = byKey.get(platformId);
@@ -450,10 +425,7 @@ export function canMemberAccessDownloadPlatform(
   }
   if (platformId === 'payout') {
     const baizeShared = isPlatformShared('baize', cfg);
-    const benlaiShared = isPlatformShared('benlai', cfg);
-    const baizeOk = !baizeShared || options.permissions.baize_use !== false;
-    const benlaiOk = !benlaiShared || options.permissions.benlai_use !== false;
-    return baizeOk || benlaiOk;
+    return !baizeShared || options.permissions.baize_use !== false;
   }
   const chKey = platformId as PlatformChannelKey;
   if (!isPlatformShared(chKey, cfg)) {
@@ -472,10 +444,8 @@ export function getBreadcrumbModel(
   if (groupId === 'collection') {
     const isHistory = state.workspaceView === 'history';
     const platforms: { id: DownloadPlatform; label: string; hint: string }[] = [
-      { id: 'fengshen', label: resolveSubmoduleLabel('platform:fengshen', '风神数据', cfg), hint: '配送费、违规扣款与考勤源表' },
-      { id: 'lanorange', label: resolveSubmoduleLabel('platform:lanorange', '蓝橙数据', cfg), hint: '人事档案、离职请假与价格表' },
-      { id: 'lanorange_mdr', label: resolveSubmoduleLabel('platform:lanorange_mdr', '新蓝橙数据', cfg), hint: '新系统骑手档案、离职请假与价格表' },
-      { id: 'payout', label: resolveSubmoduleLabel('platform:payout', '发薪平台', cfg), hint: '白泽商翼与本来人力' },
+      { id: 'fengshen', label: resolveSubmoduleLabel('platform:fengshen', '风神数据', cfg), hint: '配送费、违规扣款、考勤源表与天津商翼' },
+      { id: 'lanorange_mdr', label: resolveSubmoduleLabel('platform:lanorange_mdr', '蓝橙数据', cfg), hint: '蓝橙系统骑手档案、离职请假与价格表' },
       { id: 'xiaoxiang', label: resolveSubmoduleLabel('platform:xiaoxiang', '小象灯塔', cfg), hint: '商配送日维度分析与订单明细' },
     ];
     const current = platforms.find(item => item.id === state.downloadPlatform) || platforms[0];
@@ -523,35 +493,41 @@ export function getBreadcrumbModel(
   }
 
   if (groupId === 'payroll') {
-    const isApproval = state.workspaceView === 'approval' || state.workspaceView === 'price-export';
     const subViews: { id: string; label: string; hint: string; active: boolean; action: ShellCommandAction }[] = [
       {
         id: 'batches',
         label: resolveSubmoduleLabel('payroll:batches', '兼职核算', cfg),
         hint: '上传申请表与自动化核算',
-        active: !isApproval && state.payrollSubView === 'batches',
+        active: state.payrollSubView === 'batches',
         action: { type: 'payroll', subView: 'batches' },
       },
       {
         id: 'deductions',
         label: resolveSubmoduleLabel('payroll:deductions', '扣款配置', cfg),
         hint: '站点默认扣款与关键词配置',
-        active: !isApproval && state.payrollSubView === 'deductions',
+        active: state.payrollSubView === 'deductions',
         action: { type: 'payroll', subView: 'deductions' },
       },
       {
         id: 'templates',
         label: resolveSubmoduleLabel('payroll:templates', '模板中心', cfg),
         hint: '闪购与小象标准核算模板',
-        active: !isApproval && state.payrollSubView === 'templates',
+        active: state.payrollSubView === 'templates',
         action: { type: 'payroll', subView: 'templates' },
       },
       {
-        id: 'approval',
-        label: resolveSubmoduleLabel('workspace:approval', '价格审批', cfg),
-        hint: '筛选本人提审并跨页批量审批',
-        active: isApproval,
-        action: { type: 'workspace', view: 'approval' },
+        id: 'overdue',
+        label: resolveSubmoduleLabel('payroll:overdue', '超期提审', cfg),
+        hint: '蓝橙超期提审日价查看与纵表导出',
+        active: state.payrollSubView === 'overdue',
+        action: { type: 'payroll', subView: 'overdue' },
+      },
+      {
+        id: 'price-archive',
+        label: resolveSubmoduleLabel('payroll:price-archive', '价格档案', cfg),
+        hint: '蓝橙兼职价格档案按月查询与导出',
+        active: state.payrollSubView === 'price-archive',
+        action: { type: 'payroll', subView: 'price-archive' },
       },
     ];
     const current = subViews.find(item => item.active) || subViews[0];
@@ -633,7 +609,7 @@ export function buildShellCommands(
   const isPayroll = groupId === 'payroll' && state.workspaceView === 'create';
   const isAdmin = Boolean(options.isAdmin);
   const hasPermissionFilter = Boolean(options.permissions) && !isAdmin;
-  const canUseModule = (mod: 'collection' | 'reports' | 'payroll' | 'approval') => {
+  const canUseModule = (mod: 'collection' | 'reports' | 'payroll') => {
     if (!isAdmin && !isBusinessModuleEnabled(mod, cfg)) return false;
     return !hasPermissionFilter || options.permissions?.[mod] !== false;
   };
@@ -664,37 +640,15 @@ export function buildShellCommands(
         action: { type: 'platform', platform: 'fengshen' },
       });
     }
-    if (canUsePlatform('lanorange')) {
-      commands.push({
-        id: 'nav-lanorange',
-        group: collectionGroupName,
-        label: resolveSubmoduleLabel('platform:lanorange', '蓝橙数据', cfg),
-        subtitle: '骑手档案、兼职价格、离职报备与请假全量采集',
-        keywords: ['lanorange', 'lc', '蓝橙', '雷神', '离职', '请假', '骑手档案'],
-        active: isCollectionPlatform && state.downloadPlatform === 'lanorange',
-        action: { type: 'platform', platform: 'lanorange' },
-      });
-    }
     if (canUsePlatform('lanorange_mdr')) {
       commands.push({
         id: 'nav-lanorange-mdr',
         group: collectionGroupName,
-        label: resolveSubmoduleLabel('platform:lanorange_mdr', '新蓝橙数据', cfg),
-        subtitle: '新蓝橙系统骑手档案、离职请假、兼全职变更、佣金代领与价格档案采集',
-        keywords: ['lanorange_mdr', 'lcmdr', '新蓝橙', '蓝橙新系统', 'mdr', '离职', '请假', '骑手档案'],
+        label: resolveSubmoduleLabel('platform:lanorange_mdr', '蓝橙数据', cfg),
+        subtitle: '蓝橙系统骑手档案、离职请假、兼全职变更、佣金代领与价格档案采集',
+        keywords: ['lanorange_mdr', 'lcmdr', '蓝橙', '新蓝橙', 'mdr', '离职', '请假', '骑手档案'],
         active: isCollectionPlatform && state.downloadPlatform === 'lanorange_mdr',
         action: { type: 'platform', platform: 'lanorange_mdr' },
-      });
-    }
-    if (canUsePlatform('payout')) {
-      commands.push({
-        id: 'nav-payout',
-        group: collectionGroupName,
-        label: resolveSubmoduleLabel('platform:payout', '发薪平台', cfg),
-        subtitle: '商翼员工总表与本来人力灵工档案实时直采',
-        keywords: ['payout', 'fx', 'baize', 'shangyi', 'benlai', '发薪', '白泽', '商翼', '本来'],
-        active: isCollectionPlatform && state.downloadPlatform === 'payout',
-        action: { type: 'platform', platform: 'payout' },
       });
     }
     if (canUsePlatform('xiaoxiang')) {
@@ -763,19 +717,25 @@ export function buildShellCommands(
         active: isPayroll && state.payrollSubView === 'templates',
         action: { type: 'payroll', subView: 'templates' },
       },
+      {
+        id: 'nav-payroll-overdue',
+        group: payrollGroupName,
+        label: resolveSubmoduleLabel('payroll:overdue', '超期提审', cfg),
+        subtitle: '查看新蓝橙超期提审骑手日价，横向转纵向导出匹配公式',
+        keywords: ['overdue', 'cqts', '超期', '提审', '日价', '单价', '新蓝橙'],
+        active: isPayroll && state.payrollSubView === 'overdue',
+        action: { type: 'payroll', subView: 'overdue' },
+      },
+      {
+        id: 'nav-payroll-price-archive',
+        group: payrollGroupName,
+        label: resolveSubmoduleLabel('payroll:price-archive', '价格档案', cfg),
+        subtitle: '按月查询新蓝橙兼职骑手单价并支持全量导出',
+        keywords: ['price', 'archive', 'jgda', '价格档案', '单价', '骑手', '新蓝橙'],
+        active: isPayroll && state.payrollSubView === 'price-archive',
+        action: { type: 'payroll', subView: 'price-archive' },
+      },
     );
-  }
-
-  if (canUseModule('approval')) {
-    commands.push({
-      id: 'nav-approval',
-      group: payrollGroupName,
-      label: resolveSubmoduleLabel('workspace:approval', '价格审批', cfg),
-      subtitle: '筛选本人待审单据，跨页勾选并批量审批',
-      keywords: ['approval', 'sp', '审批', '价格', '蓝橙'],
-      active: state.workspaceView === 'approval',
-      action: { type: 'workspace', view: 'approval' },
-    });
   }
 
   commands.push(
@@ -792,7 +752,7 @@ export function buildShellCommands(
       id: 'nav-platform-auth',
       group: adminGroupName,
       label: resolveSubmoduleLabel('workspace:platform-auth', '授权管理', cfg),
-      subtitle: '管理风神、蓝橙、商翼、小象灯塔、本来人力系统账号与连接巡检',
+      subtitle: '管理风神、新蓝橙、商翼、小象灯塔系统账号与连接巡检',
       keywords: ['auth', 'login', 'platform', 'dl', 'pt', 'sq', '授权管理', '平台授权', '平台', '登录', '授权', '通道', '扫码', '换号', '切换'],
       active: state.workspaceView === 'platform-auth',
       action: { type: 'workspace', view: 'platform-auth' },

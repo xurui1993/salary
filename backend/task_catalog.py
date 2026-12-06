@@ -3,11 +3,11 @@
 # requires its dataset/collector implementation; the page itself stays generic.
 REPORTS = (
     {'id':'payment_binding', 'label':'骑手支付绑定', 'scope':'city_month',
-     'systems':['风神','蓝橙','商翼','本来人力'], 'station_rule':'separation',
+     'systems':['风神','蓝橙','商翼'], 'station_rule':'separation',
      'description':'按城市和月份整理骑手支付绑定信息。',
-     '_source_labels':['风神骑手数据明细','风神骑手绑定','风神骑手信息','蓝橙代领资料','商翼员工资料','本来人力灵工资料']},
+     '_source_labels':['风神骑手数据明细','风神骑手绑定','风神骑手信息','蓝橙佣金代领','商翼员工资料']},
     {'id':'abnormal_followup', 'label':'异常骑手跟进', 'scope':'city_month',
-     'systems':['风神','蓝橙','商翼','本来人力'], 'station_rule':'separation',
+     'systems':['风神','蓝橙','商翼'], 'station_rule':'separation',
      'description':'以支付绑定为基准生成异常骑手跟进表。', '_source_group':'FOLLOWUP_DEPENDENCIES'},
     {'id':'abnormal_riders', 'label':'异常骑手整理', 'scope':'all',
      'systems':['蓝橙'], 'station_rule':'none',
@@ -27,6 +27,8 @@ def intent(payload):
         return {}
     kind = payload['task_kind']
     selected = payload.get('datasets')
+    if kind == 'payroll_source':
+        return {'task_kind': kind}
     if kind not in ('download', 'generate'):
         raise ValueError('请选择资料下载或业务表生成')
     if not isinstance(selected, list) or not selected:
@@ -51,5 +53,5 @@ def category(run):
 def generators():
     import download_service as service
     return [{**{key:value for key,value in report.items() if not key.startswith('_')},
-             'sources': report.get('_source_labels') or [service.DATASETS[key] for key in getattr(service,report['_source_group'])]}
+             'sources': report.get('_source_labels') or [service.DATASETS[key].replace('新蓝橙', '蓝橙') for key in getattr(service,report['_source_group'])]}
             for report in REPORTS]

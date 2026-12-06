@@ -46,26 +46,15 @@ export function getPlatformAuthModalMeta(
 ): PlatformAuthModalMeta {
   const label = displayName || sourceKey;
   switch (sourceKey) {
-    case 'lanorange':
-      return {
-        title: '蓝橙登录验证',
-        tag: '钉钉扫码授权',
-        subtitle: '使用手机钉钉扫描下方安全二维码，确认授权后自动同步企业团队会话。',
-        channelPill: '钉钉安全通道',
-        footnote:
-          '扫码确认后蓝橙站点、审批及账单拉取任务将自动恢复；与新蓝橙通道会话隔离、互不干扰。',
-        defaultStatusText: '请使用手机钉钉扫描下方二维码，确认后自动连接蓝橙',
-        iconKey: 'qr',
-      };
     case 'lanorange_mdr':
       return {
-        title: '新蓝橙登录验证',
+        title: '蓝橙登录验证',
         tag: '账号密码 / 钉钉扫码',
-        subtitle: '默认使用新蓝橙用户名与密码直连登录，也支持切换至钉钉扫码认证。',
+        subtitle: '默认使用蓝橙用户名与密码直连登录，也支持切换至钉钉扫码认证。',
         channelPill: '本机加密会话',
         footnote:
           '勾选记住账号和密码后将使用本机 DPAPI 加密保存，后续自动回填且会话过期时可静默续期。',
-        defaultStatusText: '请输入新蓝橙用户名与密码直接登录，或切换至钉钉扫码',
+        defaultStatusText: '请输入蓝橙用户名与密码直接登录，或切换至钉钉扫码',
         iconKey: 'layers',
       };
     case 'baize':
@@ -78,17 +67,6 @@ export function getPlatformAuthModalMeta(
           '支持小象与闪购等多账号同时在线、独立会话隔离，任务执行时自动匹配对应业务线账号。',
         defaultStatusText: '商翼安全认证通道已就绪，请输入企业账号、密码与算式答案',
         iconKey: 'users',
-      };
-    case 'benlai':
-      return {
-        title: '本来人力登录验证',
-        tag: '商户账号认证',
-        subtitle: '输入本来人力商户号/手机号与登录密码，验证通过后自动同步发薪通道会话。',
-        channelPill: '本机加密会话',
-        footnote:
-          '登录成功后可选择保存本机加密凭据，保障发薪平台签约状态与实名核验任务连续运行。',
-        defaultStatusText: '本来人力安全认证通道已就绪，请输入商户号/手机号与登录密码',
-        iconKey: 'building',
       };
     case 'xiaoxiang':
       return {
@@ -132,9 +110,6 @@ export function normalizePlatformAuthStatusText(
       return meta.defaultStatusText;
     }
     return '商翼安全认证通道已就绪，请输入企业账号、密码与算式答案';
-  }
-  if (trimmed.includes('请在内部表单完成本来人力登录')) {
-    return '本来人力安全认证通道已就绪，请输入商户号/手机号与登录密码';
   }
   return trimmed;
 }
@@ -293,11 +268,11 @@ export function UnifiedPlatformAuthModal({
     if (!onPasswordLogin || mdrSubmitting) return;
     const uname = mdrUsername.trim();
     if (!uname) {
-      setMdrLocalError('请输入新蓝橙用户名');
+      setMdrLocalError('请输入蓝橙用户名');
       return;
     }
     if (!mdrPassword && !usingSavedMdrPassword) {
-      setMdrLocalError('请输入新蓝橙登录密码');
+      setMdrLocalError('请输入蓝橙登录密码');
       return;
     }
     setMdrLocalError('');
@@ -490,7 +465,7 @@ export function UnifiedPlatformAuthModal({
                     autoComplete="username"
                     value={mdrUsername}
                     onChange={e => setMdrUsername(e.target.value)}
-                    placeholder="请输入新蓝橙用户名"
+                    placeholder="请输入蓝橙用户名"
                     disabled={mdrSubmitting || pending}
                     className="w-full h-10 pl-9 pr-3 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[13px] text-[var(--wbx-text)] focus:border-[var(--wbx-primary)] focus:outline-none"
                   />
@@ -513,7 +488,7 @@ export function UnifiedPlatformAuthModal({
                     placeholder={
                       usingSavedMdrPassword
                         ? '已保存加密密码（留空则直接登录）'
-                        : '请输入新蓝橙登录密码'
+                        : '请输入蓝橙登录密码'
                     }
                     disabled={mdrSubmitting || pending}
                     className="w-full h-10 pl-9 pr-10 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[13px] text-[var(--wbx-text)] focus:border-[var(--wbx-primary)] focus:outline-none"
@@ -552,7 +527,7 @@ export function UnifiedPlatformAuthModal({
                   ) : (
                     <ShieldCheck size={16} />
                   )}
-                  <span>{mdrSubmitting ? '正在登录新蓝橙…' : '立即登录'}</span>
+                  <span>{mdrSubmitting ? '正在登录蓝橙…' : '立即登录'}</span>
                 </button>
               </div>
             </form>

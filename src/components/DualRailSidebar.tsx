@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  BadgeDollarSign,
   Building2,
   CalendarClock,
   Compass,
@@ -11,11 +10,11 @@ import {
   FolderDown,
   FolderKanban,
   KeyRound,
-  Layers,
   Radar,
   Settings2,
   ShieldCheck,
   SlidersHorizontal,
+  Tag,
   UserSearch,
   UsersRound,
   WalletCards,
@@ -49,8 +48,6 @@ export interface DualRailSidebarProps {
   workspaceView:
     | 'create'
     | 'history'
-    | 'approval'
-    | 'price-export'
     | 'pickup'
     | 'accounts'
     | 'platform-auth'
@@ -67,8 +64,6 @@ export interface DualRailSidebarProps {
   systemStats?: SystemResourceStatsInput | null;
   activeDownloadCount: number;
   payrollBadge: { label: string; tone: 'active' | 'warn' | 'ready' | 'done' } | null;
-  approvalActiveCount: number;
-  approvalPendingCount?: number;
   totalActiveCount: number;
   taskAttentionCount?: number;
   hasLogErrors?: boolean;
@@ -110,8 +105,6 @@ export const DualRailSidebar = React.memo(function DualRailSidebar({
   systemStats,
   activeDownloadCount,
   payrollBadge,
-  approvalActiveCount,
-  approvalPendingCount = 0,
   totalActiveCount,
   taskAttentionCount = 0,
   onExecuteAction,
@@ -139,28 +132,12 @@ export const DualRailSidebar = React.memo(function DualRailSidebar({
       channel: getPlatformChannelStatus('fengshen', platformStatuses),
     },
     {
-      id: 'platform:lanorange',
-      label: resolveSubmoduleLabel('platform:lanorange', '蓝橙数据', globalConfig),
-      icon: <Layers size={15.5} />,
-      active: workspaceView === 'create' && activeGroup === 'collection' && downloadPlatform === 'lanorange',
-      action: { type: 'platform', platform: 'lanorange' },
-      channel: getPlatformChannelStatus('lanorange', platformStatuses),
-    },
-    {
       id: 'platform:lanorange_mdr',
-      label: resolveSubmoduleLabel('platform:lanorange_mdr', '新蓝橙数据', globalConfig),
+      label: resolveSubmoduleLabel('platform:lanorange_mdr', '蓝橙数据', globalConfig),
       icon: <Building2 size={15.5} />,
       active: workspaceView === 'create' && activeGroup === 'collection' && downloadPlatform === 'lanorange_mdr',
       action: { type: 'platform', platform: 'lanorange_mdr' },
       channel: getPlatformChannelStatus('lanorange_mdr', platformStatuses),
-    },
-    {
-      id: 'platform:payout',
-      label: resolveSubmoduleLabel('platform:payout', '发薪平台', globalConfig),
-      icon: <UsersRound size={15.5} />,
-      active: workspaceView === 'create' && activeGroup === 'collection' && downloadPlatform === 'payout',
-      action: { type: 'platform', platform: 'payout' },
-      channel: getPlatformChannelStatus('payout', platformStatuses),
     },
     {
       id: 'platform:xiaoxiang',
@@ -219,11 +196,18 @@ export const DualRailSidebar = React.memo(function DualRailSidebar({
       action: { type: 'payroll', subView: 'templates' },
     },
     {
-      id: 'workspace:approval',
-      label: resolveSubmoduleLabel('workspace:approval', '价格审批', globalConfig),
-      icon: <BadgeDollarSign size={15.5} />,
-      active: workspaceView === 'approval' || workspaceView === 'price-export',
-      action: { type: 'workspace', view: 'approval' },
+      id: 'payroll:overdue',
+      label: resolveSubmoduleLabel('payroll:overdue', '超期提审', globalConfig),
+      icon: <CalendarClock size={15.5} />,
+      active: workspaceView === 'create' && activeGroup === 'payroll' && payrollSubView === 'overdue',
+      action: { type: 'payroll', subView: 'overdue' },
+    },
+    {
+      id: 'payroll:price-archive',
+      label: resolveSubmoduleLabel('payroll:price-archive', '价格档案', globalConfig),
+      icon: <Tag size={15.5} />,
+      active: workspaceView === 'create' && activeGroup === 'payroll' && payrollSubView === 'price-archive',
+      action: { type: 'payroll', subView: 'price-archive' },
     },
   ];
 
@@ -244,12 +228,10 @@ export const DualRailSidebar = React.memo(function DualRailSidebar({
     (isAdmin || isBusinessModuleEnabled('reports', globalConfig)) && canUse('reports')
       ? reportItems
       : [];
-  const visiblePayrollItems = payrollItems.filter(item => {
-    if (item.id === 'workspace:approval') {
-      return (isAdmin || isBusinessModuleEnabled('approval', globalConfig)) && canUse('approval');
-    }
-    return (isAdmin || isBusinessModuleEnabled('payroll', globalConfig)) && canUse('payroll');
-  });
+  const visiblePayrollItems =
+    (isAdmin || isBusinessModuleEnabled('payroll', globalConfig)) && canUse('payroll')
+      ? payrollItems
+      : [];
 
   const platformCluster = getPlatformStatusCluster(platformStatuses);
   const platformReadyCount = platformCluster.filter(item => item.tone === 'ready').length;

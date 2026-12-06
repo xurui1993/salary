@@ -38,8 +38,8 @@ test('navigation history stack tracks back/forward transitions, deduplicates con
   assert.equal(fwd.target, 'payroll:batches');
 
   // Navigating to a new destination clears forward branch
-  const branched = pushNavHistory(fwd.nextState, 'workspace:approval');
-  assert.deepEqual(branched.entries, ['platform:fengshen', 'payroll:batches', 'workspace:approval']);
+  const branched = pushNavHistory(fwd.nextState, 'workspace:history');
+  assert.deepEqual(branched.entries, ['platform:fengshen', 'payroll:batches', 'workspace:history']);
   assert.equal(canStepForward(branched), false);
 });
 
@@ -49,7 +49,6 @@ test('resolveDispatchIslandState selects running, error, and idle modes with acc
     progress: 64.6,
     progressText: '正在核算宁波站点账单',
     activeDownloadCount: 0,
-    approvalActiveCount: 0,
     errorLogCount: 2,
     readyChannelCount: 3,
     totalChannelCount: 5,
@@ -66,7 +65,6 @@ test('resolveDispatchIslandState selects running, error, and idle modes with acc
     progress: 0,
     progressText: '',
     activeDownloadCount: 2,
-    approvalActiveCount: 0,
     errorLogCount: 0,
     readyChannelCount: 5,
     totalChannelCount: 5,
@@ -81,7 +79,6 @@ test('resolveDispatchIslandState selects running, error, and idle modes with acc
     progress: 0,
     progressText: '',
     activeDownloadCount: 0,
-    approvalActiveCount: 0,
     errorLogCount: 3,
     readyChannelCount: 4,
     totalChannelCount: 5,
@@ -95,7 +92,6 @@ test('resolveDispatchIslandState selects running, error, and idle modes with acc
     progress: 0,
     progressText: '',
     activeDownloadCount: 0,
-    approvalActiveCount: 0,
     errorLogCount: 0,
     readyChannelCount: 2,
     totalChannelCount: 5,

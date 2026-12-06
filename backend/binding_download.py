@@ -32,27 +32,27 @@ def city_key(value):
 
 
 def approved_proxies(frame, city, month):
-    required = {'城市名称', '代领月份', '流程状态', '启停用', '骑手身份证', '代领人身份证'}
-    if not required.issubset(frame.columns):
-        raise BillCollectionError('蓝橙代领原始文件缺少月份、城市、状态或身份证字段')
     frame = frame.fillna('').copy()
     frame.columns = frame.columns.map(lambda value: str(value).strip())
+    required = {'城市名称', '代领月份', '流程状态', '启停用', '骑手身份证号', '代领人身份证号'}
+    if not required.issubset(frame.columns):
+        raise BillCollectionError('新蓝橙佣金代领原始文件缺少月份、城市、状态或身份证号字段')
     for column in required:
         frame[column] = frame[column].astype(str).str.strip()
     frame = frame.loc[frame['城市名称'].map(city_key).eq(city_key(city))
                       & frame['代领月份'].str[:7].eq(month)
-                      & frame['流程状态'].isin(['审核通过', '审批中']) & frame['启停用'].eq('启用')].copy()
+                      & frame['流程状态'].isin(['审批通过', '审批中']) & frame['启停用'].eq('启用')].copy()
     # Resolve workflow priority before considering the lower-priority payee.
     # Conflicting recipients within the chosen priority remain a hard failure.
-    approved = set(frame.loc[frame['流程状态'].eq('审核通过'), '骑手身份证'].str.upper())
-    frame = frame.loc[frame['流程状态'].eq('审核通过') | ~frame['骑手身份证'].str.upper().isin(approved)].copy()
-    for column in ('骑手身份证', '代领人身份证'):
+    approved = set(frame.loc[frame['流程状态'].eq('审批通过'), '骑手身份证号'].str.upper())
+    frame = frame.loc[frame['流程状态'].eq('审批通过') | ~frame['骑手身份证号'].str.upper().isin(approved)].copy()
+    for column in ('骑手身份证号', '代领人身份证号'):
         frame[column] = frame[column].str.upper()
         if not frame[column].str.fullmatch(r'\d{17}[\dX]').all():
-            raise BillCollectionError('已通过或审批中且启用的代领记录身份证缺失或格式异常，请核对蓝橙资料')
-    if frame.groupby('骑手身份证')['代领人身份证'].nunique().gt(1).any():
-        raise BillCollectionError('同城市同月份骑手存在不同代领人，已停止该城市生成，请核对蓝橙代领记录')
-    return frame.drop_duplicates().drop_duplicates(subset=['骑手身份证', '代领人身份证']).reset_index(drop=True)
+            raise BillCollectionError('已通过或审批中且启用的代领记录身份证号缺失或格式异常，请核对新蓝橙资料')
+    if frame.groupby('骑手身份证号')['代领人身份证号'].nunique().gt(1).any():
+        raise BillCollectionError('同城市同月份骑手存在不同代领人，已停止该城市生成，请核对新蓝橙佣金代领记录')
+    return frame.drop_duplicates().drop_duplicates(subset=['骑手身份证号', '代领人身份证号']).reset_index(drop=True)
 
 
 def eligible_details(frame, plan):
@@ -87,8 +87,8 @@ def eligible_details(frame, plan):
 
 
 @profiled('payment_binding', 4, 'raw')
-def generate_binding(paths, employees, proxies, plan, raw, log, cancelled, benlai=None,
-                     full_binding_dir=None, write_full_binding=False, binding_platforms=None):
+def generate_binding(paths, employees, proxies, plan, raw, log, cancelled,
+                     full_binding_dir=None, write_full_binding=False):
     from salary_bind_processor import _read_file_fast, run_salary_bind_gen
     raw = Path(raw)
     inputs, outputs = raw / 'inputs', raw / 'generated'
@@ -105,10 +105,6 @@ def generate_binding(paths, employees, proxies, plan, raw, log, cancelled, benla
                     '薪资代领.csv': selected_proxies.fillna('').astype(str).copy()}
         sources = [(paths['rider_info'], '骑手信息.csv'), (paths['receive_account'], '收薪账户.csv'),
                    (employees, 'merchantFreelancer_白泽全量.csv')]
-        benlai_cities = []
-        if benlai is not None:
-            benlai_file, benlai_cities = benlai
-            sources.append((benlai_file, 'benlaiFreelancer_本来人力全量.xlsx'))
         with ThreadPoolExecutor(max_workers=4) as readers:
             futures = [(name, readers.submit(copy_context().run, read_frame, source, _read_file_fast))
                        for source, name in sources]
@@ -116,10 +112,9 @@ def generate_binding(paths, employees, proxies, plan, raw, log, cancelled, benla
                 prepared[name] = future.result()
         atomic_json(inputs / 'input_manifest.json', {'mode': 'verified_in_memory',
                     'source_files_retained': True, 'detail_rows': len(details), 'proxy_rows': len(selected_proxies)})
-    scope = {'month': plan.month, 'start': plan.start, 'end': plan.end, 'benlai_cities': list(benlai_cities),
+    scope = {'month': plan.month, 'start': plan.start, 'end': plan.end,
              'full_binding_dir': str(full_binding_dir) if full_binding_dir else '',
              'write_full_binding': bool(write_full_binding),
-             'binding_platforms': dict(binding_platforms or {}),
              'team_cities': {re.sub(r'[\s\u200b\u200c\u200d\u2060\ufeff]+', '', str(team)).replace('（', '(').replace('）', ')'):
                              plan.city for team in details['团队名称'].unique()}}
     final = {}
@@ -146,15 +141,7 @@ def generate_binding(paths, employees, proxies, plan, raw, log, cancelled, benla
         stats = {'overall': {key: value for key, value in zero.items() if key != 'stations'},
                  'cities': {plan.city: dict(zero)}}
     city_stats = stats['cities'][plan.city]
-    benlai_keys = {re.sub(r'\s+', '', str(value)).removesuffix('市') for value in benlai_cities}
-    auto_platform = '本来人力' if re.sub(r'\s+', '', plan.city).removesuffix('市') in benlai_keys else '商翼'
-    override = (binding_platforms or {}).get(plan.city)
-    if override in ('商翼', '本来人力'):
-        city_stats['bind_platform'] = override
-        if override != auto_platform:
-            log(f'[提示] {plan.city} 绑定平台按用户配置使用 {override}（自动判定为 {auto_platform}）')
-    elif city_stats.get('bind_platform') not in ('商翼', '本来人力'):
-        city_stats['bind_platform'] = auto_platform
+    city_stats['bind_platform'] = '商翼'
     for field in ('fengshen_bind_count', 'shangyi_bind_count'):
         stats['cities'][plan.city][field] = stats['overall'][field]
     stats.update(month=f'{plan.month[:4]}年{plan.month[5:]}月',

@@ -97,16 +97,12 @@ def generate_binding_process(spec):
         cancelled = _cancelled_for(spec)
         paths, filter_seconds = filter_sources(spec, log)
         plan = SimpleNamespace(**spec['plan'])
-        benlai = None
-        if spec.get('benlai'):
-            benlai = (Path(spec['benlai'][0]), list(spec['benlai'][1]))
         with generation_context(cache):
             file, stats = generate_binding(
                 paths, Path(spec['employees']), Path(spec['proxies']), plan, Path(spec['directory']),
-                log, cancelled, benlai=benlai,
+                log, cancelled,
                 full_binding_dir=Path(spec['full_binding_dir']) if spec.get('full_binding_dir') else None,
-                write_full_binding=bool(spec.get('write_full_binding')),
-                binding_platforms=spec.get('binding_platforms') or {})
+                write_full_binding=bool(spec.get('write_full_binding')))
         return {'file': str(file), 'stats': stats, 'logs': logs, 'filter_seconds': filter_seconds}
     except Exception as exc:
         return {'error': str(exc) or type(exc).__name__, 'error_type': type(exc).__name__,
@@ -132,16 +128,12 @@ def generate_binding_and_followup_process(spec):
         try:
             paths, filter_seconds = filter_sources(spec, b_log)
             plan = SimpleNamespace(**spec['plan'])
-            benlai = None
-            if spec.get('benlai'):
-                benlai = (Path(spec['benlai'][0]), list(spec['benlai'][1]))
             with generation_context(cache, exchange):
                 binding_file, stats = generate_binding(
                     paths, Path(spec['employees']), Path(spec['proxies']), plan, Path(spec['directory']),
-                    b_log, cancelled, benlai=benlai,
+                    b_log, cancelled,
                     full_binding_dir=Path(spec['full_binding_dir']) if spec.get('full_binding_dir') else None,
-                    write_full_binding=bool(spec.get('write_full_binding')),
-                    binding_platforms=spec.get('binding_platforms') or {})
+                    write_full_binding=bool(spec.get('write_full_binding')))
         except Exception as exc:
             return {
                 'binding': {

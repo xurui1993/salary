@@ -311,8 +311,7 @@ def external_delivery(key, created, label, output, move=True, store=None):
 def approval_delivery(manager, scope, key, store=None):
     """Serialize an existing approval receipt. Does not send an approval."""
     if store is None:
-        from lanorange_approvals import ROOT
-        store=project_store() if manager.path.resolve()==ROOT.resolve() else DeliveryStore(manager.path.parent/'deliveries.sqlite3',manager.path.parent/'deliveries')
+        store = project_store()
     batch=manager.batch(scope,key)
     content=manager.export(scope,key)
     base=store.private/'staging';base.mkdir(parents=True,exist_ok=True)

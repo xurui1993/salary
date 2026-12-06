@@ -36,7 +36,7 @@ def _now_iso() -> str:
 
 def _managed_files(source: str, primary_files: list[Path]) -> list[Path]:
     files = list(primary_files)
-    if source in ('baize', 'benlai'):
+    if source == 'baize':
         try:
             cred = sources.credentials_path(source)
             if cred not in files:

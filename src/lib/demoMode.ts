@@ -1,13 +1,12 @@
 import { useEffect, useState } from 'react';
 
-export type PlatformKey = 'fengshen' | 'lanorange' | 'baize' | 'xiaoxiang' | 'benlai';
+export type PlatformKey = 'fengshen' | 'lanorange_mdr' | 'baize' | 'xiaoxiang';
 
 export const PLATFORM_KEYS: readonly PlatformKey[] = [
   'fengshen',
-  'lanorange',
+  'lanorange_mdr',
   'baize',
   'xiaoxiang',
-  'benlai',
 ] as const;
 
 export interface PlatformAuthLike {

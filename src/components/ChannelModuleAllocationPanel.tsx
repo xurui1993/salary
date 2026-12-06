@@ -137,10 +137,8 @@ export function ChannelModuleAllocationPanel({
 
   const trimmedQuery = searchQuery.trim();
 
-  const resolveModuleDisplayLabel = (modKey: BusinessModuleKey, fallback: string) =>
-    modKey === 'approval'
-      ? resolveSubmoduleLabel('workspace:approval', fallback, globalConfig)
-      : resolveModuleGroupLabel(modKey, globalConfig);
+  const resolveModuleDisplayLabel = (modKey: BusinessModuleKey, _fallback: string) =>
+    resolveModuleGroupLabel(modKey, globalConfig);
 
   const platformLanes: DualLaneSpec[] = [
     {

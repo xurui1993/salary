@@ -63,8 +63,6 @@ interface ShareInfo {
 const KIND_LABEL: Record<string, string> = {
   download: '资料下载',
   generate: '业务报表',
-  approval: '价格审批',
-  'price-export': '每日价格',
   payroll: '薪资核算',
   payroll_source: '核算资料',
 };
@@ -501,7 +499,6 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
           <div className="mt-3 space-y-2.5">
             {visibleRecords.map(record => {
               const files = taskDownloadableFiles(record);
-              const special = record.kind === 'approval' || record.kind === 'price-export';
               const bundle = taskBundleTarget(record);
               const meta = [
                 formatPickupTime(record.updated_at || record.created_at),
@@ -515,7 +512,7 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
                       <h3 className="truncate text-sm font-semibold text-[var(--wbx-text)]" title={displayTitle(record)}>{displayTitle(record)}</h3>
                       <p className="mt-0.5 text-xs text-[var(--wbx-text-muted)] tabular-nums">{meta}</p>
                     </div>
-                    {!special && files.length > 1 && bundle && (
+                    {files.length > 1 && bundle && (
                       <button
                         type="button"
                         className="wbx-btn wbx-btn--sm"
@@ -529,14 +526,7 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
                   </div>
 
                   <ul className="mt-2 divide-y divide-[var(--wbx-border)] rounded-lg bg-[var(--wbx-surface-subtle)]">
-                    {special && (
-                      <FileRow
-                        name={taskFileTarget(record)?.name || '审批结果'}
-                        busy={busy === `file:${record.id}`}
-                        onDownload={() => void download(taskFileTarget(record), `file:${record.id}`)}
-                      />
-                    )}
-                    {!special && files.map((file, index) => {
+                    {files.map((file, index) => {
                       const target = taskFileTarget(record, file);
                       const key = `file:${record.id}:${file.id || index}`;
                       return (
@@ -548,7 +538,7 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
                         />
                       );
                     })}
-                    {!special && files.length === 0 && (
+                    {files.length === 0 && (
                       <li className="px-3 py-2 text-xs text-[var(--wbx-text-muted)]">该任务暂无可单独下载的成品，请使用打包下载。</li>
                     )}
                   </ul>

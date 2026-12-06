@@ -53,20 +53,18 @@ import { UnifiedPlatformAuthModal } from './UnifiedPlatformAuthModal';
 
 const PLATFORM_ICONS: Record<ConnectionChipKey, React.ComponentType<{ className?: string; size?: number }>> = {
   fengshen: Compass,
-  lanorange: Layers,
   lanorange_mdr: Layers,
   baize: UsersRound,
   xiaoxiang: Radar,
-  benlai: Building2,
 };
 
 const ACCENT_ICON_STYLES: Record<string, string> = {
-  sky: 'bg-gradient-to-b from-sky-50 to-sky-100/70 text-[var(--wbx-primary)] ring-1 ring-inset ring-sky-200/70',
-  amber: 'bg-gradient-to-b from-amber-50 to-amber-100/70 text-[var(--wbx-warn)] ring-1 ring-inset ring-amber-200/75',
-  cyan: 'bg-gradient-to-b from-cyan-50 to-cyan-100/70 text-cyan-700 ring-1 ring-inset ring-cyan-200/75',
-  emerald: 'bg-gradient-to-b from-emerald-50 to-emerald-100/70 text-[var(--wbx-success)] ring-1 ring-inset ring-emerald-200/75',
-  violet: 'bg-gradient-to-b from-violet-50 to-violet-100/70 text-[var(--wbx-plat-xiaoxiang)] ring-1 ring-inset ring-violet-200/75',
-  indigo: 'bg-gradient-to-b from-indigo-50 to-indigo-100/70 text-[var(--wbx-primary)] ring-1 ring-inset ring-indigo-200/75',
+  sky: 'bg-[var(--wbx-plat-fengshen-soft)] text-[var(--wbx-plat-fengshen)] ring-1 ring-inset ring-[var(--wbx-plat-fengshen-border)]',
+  amber: 'bg-[var(--wbx-plat-lanorange-soft)] text-[var(--wbx-plat-lanorange)] ring-1 ring-inset ring-[var(--wbx-plat-lanorange-border)]',
+  cyan: 'bg-[var(--wbx-plat-lanorange-soft)] text-[var(--wbx-plat-lanorange)] ring-1 ring-inset ring-[var(--wbx-plat-lanorange-border)]',
+  emerald: 'bg-[var(--wbx-plat-payout-soft)] text-[var(--wbx-plat-payout)] ring-1 ring-inset ring-[var(--wbx-plat-payout-border)]',
+  violet: 'bg-[var(--wbx-plat-xiaoxiang-soft)] text-[var(--wbx-plat-xiaoxiang)] ring-1 ring-inset ring-[var(--wbx-plat-xiaoxiang-border)]',
+  indigo: 'bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] ring-1 ring-inset ring-[var(--wbx-primary-border)]',
 };
 
 export interface PlatformAuthCenterPageProps {
@@ -615,7 +613,7 @@ export function PlatformAuthCenterPage({
         15000,
       ).catch(() => null);
       if (refreshed) updateStatus(source, refreshed);
-      onToastRef.current?.('新蓝橙账号密码登录成功', 'success');
+      onToastRef.current?.('蓝橙账号密码登录成功', 'success');
       setActiveSessionKey(null);
       onRefreshAll();
     } finally {
@@ -1256,8 +1254,14 @@ export function PlatformAuthCenterPage({
                       </span>
                     </div>
 
-                    {/* 双列高密度精致卡片网格 */}
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+                    {/* 对称响应式平台卡片网格：3项个人通道宽屏3列对称，2项共享通道2列对称 */}
+                    <div
+                      className={`grid grid-cols-1 gap-3.5 ${
+                        section.items.length === 3
+                          ? 'md:grid-cols-2 xl:grid-cols-3'
+                          : 'lg:grid-cols-2'
+                      }`}
+                    >
                       {section.items.map(card => {
                         const { entry, badge, accounts } = card;
                         const Icon = PLATFORM_ICONS[entry.key] || Compass;
@@ -1277,8 +1281,8 @@ export function PlatformAuthCenterPage({
                             }`}
                           >
                             {/* 卡片上半部：平台标识 + 状态与克制主操作 */}
-                            <div className="flex items-start justify-between gap-3">
-                              <div className="flex items-start gap-3 min-w-0">
+                            <div className="flex flex-wrap items-start justify-between gap-2.5">
+                              <div className="flex items-start gap-3 min-w-[168px] flex-1">
                                 <span
                                   className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
                                     ACCENT_ICON_STYLES[entry.accent] || ACCENT_ICON_STYLES.sky
@@ -1288,9 +1292,9 @@ export function PlatformAuthCenterPage({
                                   <Icon size={18} />
                                 </span>
 
-                                <div className="min-w-0 pt-0.5">
-                                  <div className="flex items-center gap-2 min-w-0">
-                                    <h3 className="text-[15px] font-bold text-[var(--wbx-text)] tracking-tight truncate">
+                                <div className="min-w-0 flex-1 pt-0.5">
+                                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                    <h3 className="text-[15px] font-bold text-[var(--wbx-text)] tracking-tight">
                                       {entry.displayName}
                                     </h3>
                                     <span className="text-[11px] font-medium text-[var(--wbx-text-secondary)] bg-[var(--wbx-surface-muted)] px-1.5 py-0.5 rounded shrink-0">
@@ -1313,7 +1317,7 @@ export function PlatformAuthCenterPage({
                               </div>
 
                               {/* 右侧：状态指示 + 连通性刷新 + 登录/添加按钮 */}
-                              <div className="flex items-center gap-1.5 shrink-0">
+                              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                                 <span
                                   className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[11.5px] font-medium tabular-nums ${
                                     badge.tone === 'ready'

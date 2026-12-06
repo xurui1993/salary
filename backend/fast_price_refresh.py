@@ -1,0 +1,571 @@
+"""高速 OOXML 兼职价格重刷引擎：仅修改「日单量」「配送所得表」和 styles.xml，其余超大子表原样字节透传。"""
+from __future__ import annotations
+
+from collections import defaultdict
+from copy import deepcopy
+from datetime import datetime
+import os
+from pathlib import Path
+import re
+import struct
+import xml.etree.ElementTree as ET
+import zipfile
+
+MAIN_NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+REL_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+ET.register_namespace('', MAIN_NS)
+ET.register_namespace('r', REL_NS)
+
+_M = f'{{{MAIN_NS}}}'
+_R = f'{{{REL_NS}}}'
+_CELL_REF_RE = re.compile(r'^([A-Z]+)(\d+)$')
+
+
+def _col_letters_to_idx(letters: str) -> int:
+    idx = 0
+    for ch in letters:
+        idx = idx * 26 + (ord(ch) - 64)
+    return idx
+
+
+def _idx_to_col_letters(idx: int) -> str:
+    chars: list[str] = []
+    n = idx
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        chars.append(chr(65 + rem))
+    return ''.join(reversed(chars))
+
+
+def _norm_single_val(s: str) -> str:
+    s = s.strip()
+    if not s or s.lower() in ('none', 'nan'):
+        return ''
+    try:
+        f = float(s)
+        if f.is_integer():
+            return str(int(f))
+        return f'{f:.6f}'.rstrip('0').rstrip('.')
+    except ValueError:
+        return s
+
+
+def _norm_compare(val) -> str:
+    if val is None:
+        return ''
+    s = str(val).strip()
+    if not s or s.lower() in ('none', 'nan'):
+        return ''
+    if ';' in s or '；' in s:
+        parts = [_norm_single_val(p) for p in re.split(r'[;；]', s) if p.strip()]
+        return ';'.join(parts)
+    return _norm_single_val(s)
+
+
+def _fmt_price_label(val) -> str:
+    norm = _norm_compare(val)
+    return norm if norm else '无单价'
+
+
+def _is_summary_row(col1_val, col2_val, col3_val) -> bool:
+    for v in (col1_val, col2_val, col3_val):
+        s = str(v or '').strip()
+        if any(k in s for k in ('合计', '总计', '小计')):
+            return True
+    return False
+
+
+def _values_changed(old_val, new_val) -> bool:
+    return _norm_compare(old_val) != _norm_compare(new_val)
+
+
+def _cell_value(cell: ET.Element):
+    t = cell.attrib.get('t', '')
+    if t == 'inlineStr':
+        is_el = cell.find(f'{_M}is')
+        if is_el is None:
+            return ''
+        parts = [el.text or '' for el in is_el.iter(f'{_M}t')]
+        return ''.join(parts)
+    v_el = cell.find(f'{_M}v')
+    if v_el is None or v_el.text is None:
+        return None
+    raw = v_el.text
+    if t in ('str', 'e', 'b'):
+        return raw
+    try:
+        f = float(raw)
+        return int(f) if f.is_integer() else f
+    except ValueError:
+        return raw
+
+
+def _set_cell_value(cell: ET.Element, value) -> None:
+    # 清除原有公式/值/inlineStr子节点
+    for tag in (f'{_M}f', f'{_M}v', f'{_M}is'):
+        el = cell.find(tag)
+        if el is not None:
+            cell.remove(el)
+    if value is None or value == '':
+        cell.attrib.pop('t', None)
+        return
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        cell.attrib.pop('t', None)
+        v_el = ET.SubElement(cell, f'{_M}v')
+        v_el.text = str(value)
+    else:
+        cell.attrib['t'] = 'inlineStr'
+        is_el = ET.SubElement(cell, f'{_M}is')
+        t_el = ET.SubElement(is_el, f'{_M}t')
+        text = str(value)
+        if text != text.strip() or '\n' in text:
+            t_el.set('{http://www.w3.org/XML/1998/namespace}space', 'preserve')
+        t_el.text = text
+
+
+def _get_or_create_cell(row_el: ET.Element, row_idx: int, col_idx: int) -> ET.Element:
+    target_ref = f'{_idx_to_col_letters(col_idx)}{row_idx}'
+    existing = list(row_el.findall(f'{_M}c'))
+    insert_pos = len(existing)
+    for pos, c in enumerate(existing):
+        ref = c.attrib.get('r', '')
+        if ref == target_ref:
+            return c
+        m = _CELL_REF_RE.match(ref)
+        if m and _col_letters_to_idx(m.group(1)) > col_idx:
+            insert_pos = pos
+            break
+    cell = ET.Element(f'{_M}c', {'r': target_ref})
+    row_el.insert(insert_pos, cell)
+    return cell
+
+
+def _row_cells_map(row_el: ET.Element) -> dict[int, ET.Element]:
+    out: dict[int, ET.Element] = {}
+    fallback = 1
+    for c in row_el.findall(f'{_M}c'):
+        ref = c.attrib.get('r', '')
+        m = _CELL_REF_RE.match(ref)
+        if m:
+            col_idx = _col_letters_to_idx(m.group(1))
+            fallback = col_idx + 1
+        else:
+            col_idx = fallback
+            fallback += 1
+        out[col_idx] = c
+    return out
+
+
+class _StyleAppender:
+    """在原 styles.xml 末尾追加红字/无背景样式，不改变任何已有 style index（0..N-1）。"""
+
+    def __init__(self, styles_bytes: bytes):
+        self.root = ET.fromstring(styles_bytes)
+        self.fonts_el = self.root.find(f'{_M}fonts')
+        self.fills_el = self.root.find(f'{_M}fills')
+        self.xfs_el = self.root.find(f'{_M}cellXfs')
+        self.fonts = list(self.fonts_el.findall(f'{_M}font')) if self.fonts_el is not None else []
+        self.fills = list(self.fills_el.findall(f'{_M}fill')) if self.fills_el is not None else []
+        self.xfs = list(self.xfs_el.findall(f'{_M}xf')) if self.xfs_el is not None else []
+        self._red_font_cache: dict[int, int] = {}
+        self._red_xf_cache: dict[int, int] = {}
+        self._nofill_xf_cache: dict[int, int] = {}
+        self.modified = False
+
+    def _is_red_fill_id(self, fill_id: int) -> bool:
+        if not (0 <= fill_id < len(self.fills)):
+            return False
+        pf = self.fills[fill_id].find(f'{_M}patternFill')
+        if pf is None or pf.attrib.get('patternType') in (None, '', 'none'):
+            return False
+        for tag in (f'{_M}fgColor', f'{_M}bgColor'):
+            el = pf.find(tag)
+            if el is not None:
+                rgb = str(el.attrib.get('rgb') or '').upper()
+                if rgb in ('FFFF0000', '00FF0000', 'FF0000'):
+                    return True
+        return False
+
+    def _ensure_red_font(self, font_id: int) -> int:
+        if font_id in self._red_font_cache:
+            return self._red_font_cache[font_id]
+        if self.fonts_el is None:
+            self.fonts_el = ET.SubElement(self.root, f'{_M}fonts', {'count': '0'})
+        if 0 <= font_id < len(self.fonts):
+            new_font = deepcopy(self.fonts[font_id])
+        else:
+            new_font = ET.Element(f'{_M}font')
+        for old_c in list(new_font.findall(f'{_M}color')):
+            new_font.remove(old_c)
+        ET.SubElement(new_font, f'{_M}color', {'rgb': 'FFFF0000'})
+        new_id = len(self.fonts)
+        self.fonts.append(new_font)
+        self.fonts_el.append(new_font)
+        self.fonts_el.set('count', str(len(self.fonts)))
+        self._red_font_cache[font_id] = new_id
+        self.modified = True
+        return new_id
+
+    def red_font_style(self, orig_s: int) -> int:
+        if orig_s in self._red_xf_cache:
+            return self._red_xf_cache[orig_s]
+        if self.xfs_el is None:
+            self.xfs_el = ET.SubElement(self.root, f'{_M}cellXfs', {'count': '0'})
+        if 0 <= orig_s < len(self.xfs):
+            new_xf = deepcopy(self.xfs[orig_s])
+        else:
+            new_xf = ET.Element(f'{_M}xf', {'numFmtId': '0', 'fontId': '0', 'fillId': '0', 'borderId': '0'})
+        old_font_id = int(new_xf.attrib.get('fontId', '0') or '0')
+        new_font_id = self._ensure_red_font(old_font_id)
+        new_xf.set('fontId', str(new_font_id))
+        new_xf.set('applyFont', '1')
+        new_s = len(self.xfs)
+        self.xfs.append(new_xf)
+        self.xfs_el.append(new_xf)
+        self.xfs_el.set('count', str(len(self.xfs)))
+        self._red_xf_cache[orig_s] = new_s
+        self.modified = True
+        return new_s
+
+    def no_fill_style(self, orig_s: int) -> int:
+        """仅清除原本为红色的单元格填充，保留模板自带的非红色背景（如蓝色汇总行等）。"""
+        if orig_s in self._nofill_xf_cache:
+            return self._nofill_xf_cache[orig_s]
+        if not (0 <= orig_s < len(self.xfs)):
+            return orig_s
+        cur_xf = self.xfs[orig_s]
+        fill_id = int(cur_xf.attrib.get('fillId', '0') or '0')
+        if fill_id == 0 or not self._is_red_fill_id(fill_id):
+            self._nofill_xf_cache[orig_s] = orig_s
+            return orig_s
+        new_xf = deepcopy(cur_xf)
+        new_xf.set('fillId', '0')
+        new_xf.set('applyFill', '1')
+        new_s = len(self.xfs)
+        self.xfs.append(new_xf)
+        self.xfs_el.append(new_xf)
+        self.xfs_el.set('count', str(len(self.xfs)))
+        self._nofill_xf_cache[orig_s] = new_s
+        self.modified = True
+        return new_s
+
+    def to_bytes(self) -> bytes:
+        return ET.tostring(self.root, encoding='utf-8', xml_declaration=True)
+
+
+def _rewrite_zip_fast(src_path: str, dst_path: str, replacements: dict[str, bytes]) -> None:
+    """使用标准 zipfile 重写压缩包：替换少量修改的 XML，其余条目原样流式复制（compresslevel=1 极速兼容）。"""
+    with zipfile.ZipFile(src_path, 'r') as zin, zipfile.ZipFile(
+        dst_path, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=1
+    ) as zout:
+        for info in zin.infolist():
+            if info.filename in replacements:
+                zout.writestr(info.filename, replacements[info.filename], compress_type=zipfile.ZIP_DEFLATED)
+                continue
+            new_info = zipfile.ZipInfo(filename=info.filename, date_time=info.date_time)
+            new_info.compress_type = zipfile.ZIP_DEFLATED
+            new_info.external_attr = info.external_attr
+            new_info.create_system = info.create_system
+            with zin.open(info, 'r') as src_stream, zout.open(new_info, 'w', force_zip64=(info.file_size > zipfile.ZIP64_LIMIT)) as dst_stream:
+                while True:
+                    chunk = src_stream.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    dst_stream.write(chunk)
+
+
+def can_use_fast_ooxml_refresh(salary_file: str) -> bool:
+    """检查工作簿是否适合走高速 OOXML 局部替换路径（无 sharedStrings.xml 且存在日单量与配送所得表）。"""
+    try:
+        with zipfile.ZipFile(salary_file, 'r') as z:
+            names = set(z.namelist())
+            if 'xl/sharedStrings.xml' in names or 'xl/styles.xml' not in names:
+                return False
+            return 'xl/workbook.xml' in names and 'xl/_rels/workbook.xml.rels' in names
+    except Exception:
+        return False
+
+
+def _resolve_sheet_paths(z: zipfile.ZipFile) -> dict[str, str]:
+    wb_xml = ET.fromstring(z.read('xl/workbook.xml'))
+    rels_xml = ET.fromstring(z.read('xl/_rels/workbook.xml.rels'))
+    rmap = {el.attrib['Id']: el.attrib['Target'] for el in rels_xml}
+    out: dict[str, str] = {}
+    for sh in wb_xml.findall(f'.//{_M}sheet'):
+        name = sh.attrib.get('name', '')
+        rid = sh.attrib.get(f'{_R}id', '')
+        tgt = rmap.get(rid, '').lstrip('/')
+        if not tgt.startswith('xl/'):
+            tgt = 'xl/' + tgt
+        out[name] = tgt
+    return out
+
+
+def _norm_date(val) -> str:
+    if val is None:
+        return ''
+    s = str(val).strip().split(' ')[0].replace('/', '-')
+    try:
+        parts = s.split('-')
+        if len(parts) >= 3:
+            return f'{parts[0]}-{int(parts[1]):02d}-{int(parts[2]):02d}'
+    except Exception:
+        pass
+    return s
+
+
+def _format_dates_streak(date_strs: list[str]) -> str:
+    if not date_strs:
+        return ''
+    d_objs = []
+    for d in date_strs:
+        try:
+            d_objs.append(datetime.strptime(d, '%Y-%m-%d'))
+        except Exception:
+            pass
+    if not d_objs:
+        return '；'.join(date_strs)
+    d_objs = sorted(set(d_objs))
+    streaks = []
+    cur = [d_objs[0]]
+    for i in range(1, len(d_objs)):
+        if (d_objs[i] - cur[-1]).days == 1:
+            cur.append(d_objs[i])
+        else:
+            streaks.append(cur)
+            cur = [d_objs[i]]
+    streaks.append(cur)
+    parts = []
+    for st in streaks:
+        if st[0] == st[-1]:
+            parts.append(f'{st[0].day}日')
+        else:
+            parts.append(f'{st[0].day}日-{st[-1].day}日')
+    return '、'.join(parts)
+
+
+def _to_numeric(val_str: str):
+    if not val_str:
+        return val_str
+    try:
+        f = float(val_str)
+        return int(f) if f.is_integer() else f
+    except ValueError:
+        return val_str
+
+
+def apply_fast_price_refresh(
+    salary_file: str,
+    price_mapping_idcard: dict[str, str],
+    price_mapping_id: dict[str, str],
+    price_mapping_name: dict[str, str],
+) -> tuple[bool, str, dict[str, int]]:
+    """
+    高速刷新工资表中「日单量」和「配送所得表」蓝橙单价与备注：
+    - 仅变动单元格字体标红（保留原字体样式）
+    - 清除「配送所得表 → 薪资方案」列红色背景填充
+    - 其余超大子表按原始压缩字节直接透传
+    """
+    with zipfile.ZipFile(salary_file, 'r') as z:
+        sheet_paths = _resolve_sheet_paths(z)
+        if '日单量' not in sheet_paths or '配送所得表' not in sheet_paths:
+            return False, '工资表缺少必选子表（日单量 / 配送所得表）', {}
+        daily_path = sheet_paths['日单量']
+        income_path = sheet_paths['配送所得表']
+        daily_bytes = z.read(daily_path)
+        income_bytes = z.read(income_path)
+        styles_bytes = z.read('xl/styles.xml')
+
+    styles = _StyleAppender(styles_bytes)
+
+    # 1. 处理「日单量」
+    daily_root = ET.fromstring(daily_bytes)
+    daily_sheet_data = daily_root.find(f'{_M}sheetData')
+    if daily_sheet_data is None:
+        return False, '日单量子表结构异常', {}
+
+    daily_rows = list(daily_sheet_data.findall(f'{_M}row'))
+    header_map: dict[int, str] = {}
+    if daily_rows:
+        for col_idx, cell in _row_cells_map(daily_rows[0]).items():
+            header_map[col_idx] = str(_cell_value(cell) or '').strip()
+
+    max_col = max(header_map.keys()) if header_map else 9
+    header_vals = [header_map.get(c, '') for c in range(1, max_col + 1)]
+    date_col = next((i + 1 for i, c in enumerate(header_vals) if '账单' in c or '时间' in c or ('列' in c and i == 0)), 1)
+    team_col = next(
+        (i + 1 for i, c in enumerate(header_vals) if '团队名称' in c),
+        next((i + 1 for i, c in enumerate(header_vals) if ('团队' in c and 'id' not in c.lower()) or ('列' in c and i == 1)), 2),
+    )
+    idcard_col = next((i + 1 for i, c in enumerate(header_vals) if '身份证' in c or '证件' in c), None)
+    id_col = next((i + 1 for i, c in enumerate(header_vals) if 'id' in c.lower() or '编号' in c or ('列' in c and i == 2)), 3)
+    name_col = next((i + 1 for i, c in enumerate(header_vals) if ('名' in c and ('骑手' in c or '员工' in c)) or ('列' in c and i == 3)), 4)
+    price_col = next((i + 1 for i, c in enumerate(header_vals) if '价格' in c or '单价' in c or '蓝橙' in c), 9)
+
+    rider_prices_dict: dict[str, set[str]] = defaultdict(set)
+    rider_price_dates_dict: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    no_price_records: list[tuple[str, str, str, str]] = []
+    daily_changed = 0
+
+    for row_el in daily_rows[1:]:
+        r_idx = int(row_el.attrib.get('r', '0') or '0')
+        if r_idx < 2:
+            continue
+        cmap = _row_cells_map(row_el)
+        b_date_raw = str(_cell_value(cmap[date_col]) if date_col in cmap else '' or '').strip()
+        if not b_date_raw or b_date_raw == 'None':
+            continue
+        b_date = _norm_date(b_date_raw)
+        team_name = str(_cell_value(cmap[team_col]) if team_col in cmap else '' or '').replace(' ', '').replace('\u3000', '').replace('\xa0', '').replace('\n', '').replace('\t', '').strip()
+        r_id = str(_cell_value(cmap[id_col]) if id_col in cmap else '' or '').replace('.0', '').strip()
+        r_name = str(_cell_value(cmap[name_col]) if name_col in cmap else '' or '').strip()
+        idcard = str(_cell_value(cmap[idcard_col]) if (idcard_col and idcard_col in cmap) else '' or '').strip().upper()
+
+        price = None
+        if idcard:
+            price = price_mapping_idcard.get(f'{b_date}_{team_name}_{idcard}')
+        if not price:
+            price = price_mapping_id.get(f'{b_date}_{team_name}_{r_id}')
+        if not price:
+            price = price_mapping_name.get(f'{b_date}_{team_name}_{r_name}')
+
+        if price is not None and str(price).strip() != '' and str(price).lower() != 'nan':
+            try:
+                pf = float(price)
+                price = '无单价' if pf == 0.0 else (int(pf) if pf.is_integer() else pf)
+            except ValueError:
+                pass
+        else:
+            price = '无单价'
+        if not price or str(price).strip() == '' or str(price).lower() == 'nan':
+            price = '无单价'
+
+        p_cell = cmap.get(price_col) or _get_or_create_cell(row_el, r_idx, price_col)
+        old_val = _cell_value(p_cell)
+        _set_cell_value(p_cell, price)
+        if _values_changed(old_val, price):
+            orig_s = int(p_cell.attrib.get('s', '0') or '0')
+            p_cell.set('s', str(styles.red_font_style(orig_s)))
+            daily_changed += 1
+
+        rider_key = f'{team_name}_{r_id}'
+        rider_prices_dict[rider_key].add(str(price))
+        rider_price_dates_dict[rider_key][str(price)].append(b_date)
+        if price == '无单价':
+            no_price_records.append((b_date, team_name, r_id, r_name))
+
+    grouped = defaultdict(list)
+    for rec in no_price_records:
+        grouped[(rec[1], rec[2], rec[3])].append(rec[0])
+    noprice_lookup = {f'{k[0]}_{k[1]}': _format_dates_streak(v) + '无单价' for k, v in grouped.items()}
+
+    # 2. 处理「配送所得表」
+    income_root = ET.fromstring(income_bytes)
+    income_sheet_data = income_root.find(f'{_M}sheetData')
+    if income_sheet_data is None:
+        return False, '配送所得表结构异常', {}
+
+    income_rows = list(income_sheet_data.findall(f'{_M}row'))
+    remark_col_idx = -1
+    leishen_price_col_idx = -1
+    plan_col_idx = -1
+
+    for row_el in income_rows:
+        r_idx = int(row_el.attrib.get('r', '0') or '0')
+        if r_idx > 5:
+            break
+        for c_idx, cell in _row_cells_map(row_el).items():
+            txt = str(_cell_value(cell) or '').strip()
+            if '备注' in txt:
+                remark_col_idx = c_idx
+            elif '蓝橙单价' in txt:
+                leishen_price_col_idx = c_idx
+            elif '薪资方案' in txt and plan_col_idx == -1:
+                plan_col_idx = c_idx
+
+    income_price_changed = 0
+    income_remark_changed = 0
+
+    for row_el in income_rows:
+        r_idx = int(row_el.attrib.get('r', '0') or '0')
+        if r_idx < 4:
+            continue
+        cmap = _row_cells_map(row_el)
+        col1_val = _cell_value(cmap[1]) if 1 in cmap else None
+        team_val = str(_cell_value(cmap[2]) if 2 in cmap else '' or '').strip()
+        id_val = str(_cell_value(cmap[3]) if 3 in cmap else '' or '').replace('.0', '').strip()
+
+        # 跳过合计/总计/小计行以及无骑手ID的非数据行，避免破坏汇总行格式与内容
+        if _is_summary_row(col1_val, team_val, id_val) or not id_val:
+            continue
+
+        if plan_col_idx != -1 and plan_col_idx in cmap:
+            p_cell = cmap[plan_col_idx]
+            orig_s = int(p_cell.attrib.get('s', '0') or '0')
+            clean_s = styles.no_fill_style(orig_s)
+            if clean_s != orig_s:
+                p_cell.set('s', str(clean_s))
+
+        lookup_key = f'{team_val}_{id_val}'
+        price_changed = False
+        old_p = None
+        final_price = '无单价'
+
+        if lookup_key in rider_prices_dict:
+            prices_set = set(rider_prices_dict[lookup_key])
+            prices_set.discard('无单价')
+            if not prices_set:
+                final_price = '无单价'
+            else:
+                plist = sorted(prices_set)
+                final_price = _to_numeric(plist[0]) if len(plist) == 1 else ';'.join(str(_to_numeric(str(x))) for x in plist)
+
+        if leishen_price_col_idx != -1:
+            ic_cell = cmap.get(leishen_price_col_idx) or _get_or_create_cell(row_el, r_idx, leishen_price_col_idx)
+            old_p = _cell_value(ic_cell)
+            if _values_changed(old_p, final_price):
+                _set_cell_value(ic_cell, final_price)
+                orig_s = int(ic_cell.attrib.get('s', '0') or '0')
+                ic_cell.set('s', str(styles.red_font_style(orig_s)))
+                income_price_changed += 1
+                price_changed = True
+
+        # 仅当重刷后单价发生改变时，覆盖备注列为「价格变动原单价X，变更单价Y」并标红字；未变动行保留原备注与原字体颜色
+        if price_changed and remark_col_idx != -1:
+            old_label = _fmt_price_label(old_p)
+            new_label = _fmt_price_label(final_price)
+            new_remark = f'价格变动原单价{old_label}，变更单价{new_label}'
+            rm_cell = cmap.get(remark_col_idx) or _get_or_create_cell(row_el, r_idx, remark_col_idx)
+            _set_cell_value(rm_cell, new_remark)
+            orig_s = int(rm_cell.attrib.get('s', '0') or '0')
+            rm_cell.set('s', str(styles.red_font_style(orig_s)))
+            income_remark_changed += 1
+
+    replacements = {
+        daily_path: ET.tostring(daily_root, encoding='utf-8', xml_declaration=True),
+        income_path: ET.tostring(income_root, encoding='utf-8', xml_declaration=True),
+    }
+    if styles.modified:
+        replacements['xl/styles.xml'] = styles.to_bytes()
+
+    tmp_out = f'{salary_file}.fast_refresh_tmp.xlsx'
+    try:
+        _rewrite_zip_fast(salary_file, tmp_out, replacements)
+        os.replace(tmp_out, salary_file)
+    finally:
+        if os.path.exists(tmp_out):
+            try:
+                os.remove(tmp_out)
+            except OSError:
+                pass
+
+    stats = {
+        'daily_changed': daily_changed,
+        'income_price_changed': income_price_changed,
+        'income_remark_changed': income_remark_changed,
+    }
+    summary = (
+        f'单价更新完成：日单量变动 {daily_changed} 处、配送所得表蓝橙单价变动 {income_price_changed} 处、'
+        f'备注变动 {income_remark_changed} 处（变动单元格已标红字，未填充红色背景）'
+    )
+    return True, summary, stats

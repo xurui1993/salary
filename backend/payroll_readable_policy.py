@@ -21,7 +21,8 @@ def collect(folder,state,manager):
         run=manager.get_run(state['download_owner'],job)
         scope=state.get('job_scopes',{}).get(job,'all')
         for item in run['items']:
-            if item['dataset'] in LABELS:latest[(scope,item['dataset'])]=(job,run,item)
+            mapped='lanorange_part_price' if item['dataset']=='lcmdr_part_price' else item['dataset']
+            if mapped in LABELS:latest[(scope,mapped)]=(job,run,item)
     for kind,old in list(state['items'].items()):
         # Files are staged under a dedicated directory so skipped/corrupt optional
         # sources cannot be rediscovered by the calculation engine's file scanner.
@@ -35,7 +36,7 @@ def collect(folder,state,manager):
             if dataset!=kind:continue
             if item.get('error'):reasons.append(source_reason(item['error']))
             for info in run.get('files',[]):
-                if info.get('dataset')!=kind or info.get('artifact_role'):continue
+                if info.get('dataset') not in (kind, item.get('dataset')) or info.get('artifact_role'):continue
                 try:
                     path,_=manager.get_file(state['download_owner'],job,info['id'],verify_integrity=False)
                     validate_upload(Path(path),kind,readability_only=True)

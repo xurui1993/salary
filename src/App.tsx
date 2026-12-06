@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useRef } from "react";
+import React, { Suspense, lazy, useState, useEffect, useLayoutEffect, useRef } from "react";
 import {createUploadArchive} from './lib/uploadArchive';
 import { uploadSource } from "./lib/uploadSource";
 import {pendingQueueSubmission,prepareQueueSubmission,sendQueueSubmission} from './lib/payrollQueueSubmit';
@@ -6,7 +6,8 @@ import {planPayrollUpload} from './lib/payrollUploadPlan';
 import { THEMES } from "./constants";
 import { LogEntry, AppConfig } from "./types";
 import { FengshenLoginModal, FengshenAuthStatus } from "./components/FengshenLoginModal";
-import { CorePage, TaskItem } from "./components/CorePage";
+import { requestFengshenAuth } from "./lib/fengshenAuthApi";
+import type { TaskItem } from "./components/CorePage";
 import {
   X,
   Menu,
@@ -24,20 +25,12 @@ import type { PayrollPreparationState } from './components/PayrollPreparation';
 import type { RunResult } from './components/RunResultCard';
 import { restorePayrollSourceMode } from './payrollSource';
 import { FengshenDownloadCenter } from "./components/FengshenDownloadCenter";
-import * as XLSX from "xlsx";
 import { getWorkspaceId } from "./utils";
 import { WorkbenchDrawer } from "./components/WorkbenchDrawer";
-import { SystemConnections } from "./components/SystemConnections";
 import { fetchWithPreflight } from "./lib/authPreflight";
-import { HeaderApprovalNotifier } from "./components/HeaderApprovalNotifier";
 import { TaskStatusNotifier } from "./components/TaskStatusNotifier";
 import { BaizeAuthModal } from "./components/BaizeAuthModal";
-import { LanorangeApprovals } from "./components/LanorangeApprovals";
-import { LanorangePriceExports } from "./components/LanorangePriceExports";
-import { FilePickup } from "./components/FilePickup";
-import { StationDeductionManager } from "./components/StationDeductionManager";
 import {useStationDirectory,stationCountText} from './lib/useStationDirectory';
-import { SystemTemplatesPanel, preloadSystemTemplates } from "./components/SystemTemplatesPanel";
 import { initialTaskKind, TASK_KIND_LABELS, type TaskKind } from "./lib/taskCatalog";
 import {
   COLLECTION_SUB_VIEWS,
@@ -49,8 +42,6 @@ import { DOWNLOAD_PLATFORMS,type DownloadPlatform } from './lib/downloadModules'
 import { PlatformDock } from './components/PlatformDock';
 import { DualRailSidebar } from './components/DualRailSidebar';
 import { HeaderBreadcrumb } from './components/HeaderBreadcrumb';
-import { CommandPaletteModal } from './components/CommandPaletteModal';
-import { TerminalPanel } from './components/TerminalPanel';
 import {
   buildShellCommands,
   getBreadcrumbModel,
@@ -65,6 +56,7 @@ import {
 } from './lib/demoMode';
 import {
   buildTaskReturnTarget,
+  computeTaskHeaderCounts,
   detectTaskNotifications,
   readAutoJumpPreference,
   writeAutoJumpPreference,
@@ -74,10 +66,20 @@ import {
 } from './lib/taskWorkflow';
 import { arePlatformStatusMapsEqual } from './lib/perfUtils';
 import { AuthLoadingSplash, AuthPortal } from './components/AuthPortal';
-import { AccountManagementPage, NoModuleAccessNotice } from './components/AccountManagementPage';
-import { GlobalConfigPage } from './components/GlobalConfigPage';
-import { PlatformAuthCenterPage } from './components/PlatformAuthCenterPage';
-import { ScheduledTasksPage } from './components/ScheduledTasksPage';
+
+const CorePage = lazy(() => import('./components/CorePage').then(m => ({ default: m.CorePage })));
+const FilePickup = lazy(() => import('./components/FilePickup').then(m => ({ default: m.FilePickup })));
+const StationDeductionManager = lazy(() => import('./components/StationDeductionManager').then(m => ({ default: m.StationDeductionManager })));
+const SystemTemplatesPanel = lazy(() => import('./components/SystemTemplatesPanel').then(m => ({ default: m.SystemTemplatesPanel })));
+const OverdueReviewPanel = lazy(() => import('./components/OverdueReviewPanel').then(m => ({ default: m.OverdueReviewPanel })));
+const PriceArchivePanel = lazy(() => import('./components/PriceArchivePanel').then(m => ({ default: m.PriceArchivePanel })));
+const AccountManagementPage = lazy(() => import('./components/AccountManagementPage').then(m => ({ default: m.AccountManagementPage })));
+const NoModuleAccessNotice = lazy(() => import('./components/AccountManagementPage').then(m => ({ default: m.NoModuleAccessNotice })));
+const GlobalConfigPage = lazy(() => import('./components/GlobalConfigPage').then(m => ({ default: m.GlobalConfigPage })));
+const PlatformAuthCenterPage = lazy(() => import('./components/PlatformAuthCenterPage').then(m => ({ default: m.PlatformAuthCenterPage })));
+const ScheduledTasksPage = lazy(() => import('./components/ScheduledTasksPage').then(m => ({ default: m.ScheduledTasksPage })));
+const CommandPaletteModal = lazy(() => import('./components/CommandPaletteModal').then(m => ({ default: m.CommandPaletteModal })));
+const TerminalPanel = lazy(() => import('./components/TerminalPanel').then(m => ({ default: m.TerminalPanel })));
 import {
   DEFAULT_DISPLAY_CONFIG,
   applyDisplayAdaptationToDocument,
@@ -427,8 +429,6 @@ function AuthenticatedWorkbench({
   const [workspaceView, setWorkspaceView] = useState<
     | 'create'
     | 'history'
-    | 'approval'
-    | 'price-export'
     | 'pickup'
     | 'accounts'
     | 'platform-auth'
@@ -438,7 +438,8 @@ function AuthenticatedWorkbench({
   const [downloadPlatform,setDownloadPlatform]=useState<DownloadPlatform>(()=>{
     try{
       const saved=localStorage.getItem('workbench_download_platform');
-      if (saved === 'baize' || saved === 'benlai') return 'payout';
+      if (saved === 'baize' || saved === 'payout') return 'fengshen';
+      if (saved === 'lanorange') return 'lanorange_mdr';
       return DOWNLOAD_PLATFORMS.find(value=>value.id===saved)?.id||'fengshen';
     }catch{return 'fengshen';}
   });
@@ -454,12 +455,6 @@ function AuthenticatedWorkbench({
   const platformMeta=DOWNLOAD_PLATFORMS.find(value=>value.id===downloadPlatform)!;
   const platformLabel=platformMeta.label;
   const platformNavLabel=platformMeta.navLabel;
-  const [approvalActiveCount,setApprovalActiveCount]=useState(0);
-  const [approvalPendingCount,setApprovalPendingCount]=useState(0);
-  const [priceRecordId,setPriceRecordId]=useState<string|undefined>();
-  const canApproval =
-    hasModulePermission(currentUser, 'approval') &&
-    (isAdmin || isBusinessModuleEnabled('approval', globalConfig));
   const canCollection =
     hasModulePermission(currentUser, 'collection') &&
     (isAdmin || isBusinessModuleEnabled('collection', globalConfig));
@@ -470,33 +465,6 @@ function AuthenticatedWorkbench({
     hasModulePermission(currentUser, 'payroll') &&
     (isAdmin || isBusinessModuleEnabled('payroll', globalConfig));
   const canManageSharedAuth = hasModulePermission(currentUser, 'shared_auth_manage');
-
-  useEffect(()=>{
-    if (!canApproval) {
-      setApprovalActiveCount(0);
-      return;
-    }
-    let disposed=false;const controller=new AbortController();
-    const read=()=>{
-      if (document.visibilityState !== 'visible') return;
-      fetchWithAuth('/api/fengshen-downloads/lanorange-approvals/activity',{signal:controller.signal})
-        .then(r=>r.ok?r.json():null)
-        .then(value=>{
-          if(!disposed && value){
-            const next = value.active ? 1 : 0;
-            setApprovalActiveCount(prev => (prev === next ? prev : next));
-          }
-        })
-        .catch(()=>{});
-    };
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') void read();
-    };
-    void read();
-    const timer=setInterval(read,12000);
-    document.addEventListener('visibilitychange', onVisibility);
-    return()=>{disposed=true;controller.abort();clearInterval(timer);document.removeEventListener('visibilitychange', onVisibility);};
-  },[workspaceId, canApproval]);
   const [taskKind, setTaskKind] = useState<TaskKind>(() => {
     const initial = initialTaskKind();
     if (initial === 'payroll' && !canPayroll) {
@@ -514,12 +482,10 @@ function AuthenticatedWorkbench({
     return initial;
   });
   useEffect(() => {
-    if (!canCollection && !canReports && !canPayroll && canApproval && workspaceView === 'create') {
-      setWorkspaceView('approval');
-    } else if (!canCollection && !canReports && !canPayroll && !canApproval && workspaceView === 'create') {
+    if (!canCollection && !canReports && !canPayroll && workspaceView === 'create') {
       setWorkspaceView('history');
     }
-  }, [canCollection, canReports, canPayroll, canApproval]);
+  }, [canCollection, canReports, canPayroll]);
   const [taskFormLocked, setTaskFormLocked] = useState(false);
   const [activeDownloadCount, setActiveDownloadCount] = useState(0);
   const [taskAttentionCount, setTaskAttentionCount] = useState(0);
@@ -530,7 +496,11 @@ function AuthenticatedWorkbench({
   const [taskAlerts, setTaskAlerts] = useState<TaskStatusAlert[]>([]);
   const [baizeAuthOpen, setBaizeAuthOpen] = useState(false);
   const taskSnapshotRef = useRef<Map<string, string> | null>(null);
+  const taskHydratedAtRef = useRef<number | null>(null);
+  const submittedTaskIdsRef = useRef<Map<string, number>>(new Map());
   const payrollQueueSnapshotRef = useRef<Map<string, string> | null>(null);
+  const payrollHydratedAtRef = useRef<number | null>(null);
+  const fengshenAuthStatusRef = useRef<FengshenAuthStatus | null>(null);
   const payrollFetchRef = useRef(fetchWithAuth);
   payrollFetchRef.current = fetchWithAuth;
   const seenTaskAlertKeysRef = useRef<Set<string>>(new Set());
@@ -560,8 +530,6 @@ function AuthenticatedWorkbench({
     view:
       | 'create'
       | 'history'
-      | 'approval'
-      | 'price-export'
       | 'pickup'
       | 'accounts'
       | 'platform-auth'
@@ -606,10 +574,8 @@ function AuthenticatedWorkbench({
   useEffect(() => {
     const PLATFORM_NAMES: Record<string, string> = {
       fengshen: '风神',
-      lanorange: '蓝橙',
       lanorange_mdr: '新蓝橙',
       baize: '商翼',
-      benlai: '本来人力',
       xiaoxiang: '小象灯塔',
     };
     const onStatuses = (event: Event) => {
@@ -668,8 +634,8 @@ function AuthenticatedWorkbench({
     batches: false,
     deductions: false,
     templates: false,
-    approval: false,
-    priceExport: false,
+    overdue: false,
+    priceArchive: false,
     pickup: false,
     scheduledTasks: false,
     accounts: false,
@@ -679,10 +645,8 @@ function AuthenticatedWorkbench({
     if (payrollSubView === 'batches') mountedPanelsRef.current.batches = true;
     else if (payrollSubView === 'deductions') mountedPanelsRef.current.deductions = true;
     else if (payrollSubView === 'templates') mountedPanelsRef.current.templates = true;
-  } else if (workspaceView === 'approval') {
-    mountedPanelsRef.current.approval = true;
-  } else if (workspaceView === 'price-export') {
-    mountedPanelsRef.current.priceExport = true;
+    else if (payrollSubView === 'overdue') mountedPanelsRef.current.overdue = true;
+    else if (payrollSubView === 'price-archive') mountedPanelsRef.current.priceArchive = true;
   } else if (workspaceView === 'pickup') {
     mountedPanelsRef.current.pickup = true;
   } else if (workspaceView === 'scheduled-tasks') {
@@ -695,12 +659,12 @@ function AuthenticatedWorkbench({
   const mountedPanels = mountedPanelsRef.current;
 
   useEffect(() => {
-    if (!canPayroll) return;
+    if (!canPayroll || taskKind !== 'payroll') return;
     const timer = setTimeout(() => {
-      void preloadSystemTemplates(false);
+      void import('./components/SystemTemplatesPanel').then(m => m.preloadSystemTemplates(false));
     }, 600);
     return () => clearTimeout(timer);
-  }, [canPayroll]);
+  }, [canPayroll, taskKind]);
   const openTaskCenterFromCurrent = (options?: { focusId?: string; highlightId?: string }) => {
     const returnTarget = buildTaskReturnTarget({
       workspaceView,
@@ -734,52 +698,49 @@ function AuthenticatedWorkbench({
   };
 
   const executeShellAction = (action: ShellCommandAction) => {
-    if (action.type === 'platform') {
-      setTaskReturnTarget(null);
-      openDownloadModule(action.platform);
-      setMobileNavOpen(false);
-      return;
-    }
-    if (action.type === 'report') {
-      setTaskReturnTarget(null);
-      openReportModule(action.reportId);
-      setMobileNavOpen(false);
-      return;
-    }
-    if (action.type === 'payroll') {
-      setTaskReturnTarget(null);
-      setPayrollSubView(action.subView);
-      setTaskKind('payroll');
-      navigateWorkspace('create');
-      setMobileNavOpen(false);
-      return;
-    }
-    if (action.type === 'workspace') {
-      if (action.view === 'history') {
-        openTaskCenterFromCurrent();
-      } else {
+    setMobileNavOpen(false);
+    React.startTransition(() => {
+      if (action.type === 'platform') {
         setTaskReturnTarget(null);
-        setPriceRecordId(undefined);
-        navigateWorkspace(action.view);
+        openDownloadModule(action.platform);
+        return;
       }
-      setMobileNavOpen(false);
-      return;
-    }
-    if (action.type === 'open-dock') {
-      navigateWorkspace('platform-auth');
-      if (action.source) {
-        window.dispatchEvent(new CustomEvent('workbench:connections', { detail: action.source }));
+      if (action.type === 'report') {
+        setTaskReturnTarget(null);
+        openReportModule(action.reportId);
+        return;
       }
-      setMobileNavOpen(false);
-      return;
-    }
-    if (action.type === 'open-logs') {
-      setLogDrawerOpen(true);
-      return;
-    }
-    if (action.type === 'toggle-sidebar') {
-      toggleSidebarCollapsed();
-    }
+      if (action.type === 'payroll') {
+        setTaskReturnTarget(null);
+        setPayrollSubView(action.subView);
+        setTaskKind('payroll');
+        navigateWorkspace('create');
+        return;
+      }
+      if (action.type === 'workspace') {
+        if (action.view === 'history') {
+          openTaskCenterFromCurrent();
+        } else {
+          setTaskReturnTarget(null);
+          navigateWorkspace(action.view);
+        }
+        return;
+      }
+      if (action.type === 'open-dock') {
+        navigateWorkspace('platform-auth');
+        if (action.source) {
+          window.dispatchEvent(new CustomEvent('workbench:connections', { detail: action.source }));
+        }
+        return;
+      }
+      if (action.type === 'open-logs') {
+        setLogDrawerOpen(true);
+        return;
+      }
+      if (action.type === 'toggle-sidebar') {
+        toggleSidebarCollapsed();
+      }
+    });
   };
   const [downloadNavigation, setDownloadNavigation] = useState({ view: 'create' as 'create' | 'history', version: 0 });
   const uploadSubmission = useRef(false);
@@ -872,6 +833,7 @@ function AuthenticatedWorkbench({
   const [downloadAccountId, setDownloadAccountId] = useState<string | undefined>();
   useEffect(() => { setFengshenLoginRequest(0); }, [workspaceId]);
   const [fengshenAuthStatus, setFengshenAuthStatus] = useState<FengshenAuthStatus | null>(null);
+  fengshenAuthStatusRef.current = fengshenAuthStatus;
   const [fengshenAuthEvent, setFengshenAuthEvent] = useState<FengshenAuthStatus | null>(null);
 
   useEffect(() => {
@@ -1143,24 +1105,160 @@ function AuthenticatedWorkbench({
     records: TaskNotificationRecord[],
     summary: { activeCount: number; attentionCount: number; readyCount: number },
   ) => {
+    setActiveDownloadCount(summary.activeCount);
     setTaskAttentionCount(summary.attentionCount);
+    if (taskSnapshotRef.current === null && taskHydratedAtRef.current === null) {
+      taskHydratedAtRef.current = Date.now();
+    }
+    // 保留刚提交但尚未落盘返回的任务 ID，避免快失败/快完成任务漏掉通知
+    const nowTs = Date.now();
+    const seededPrev = taskSnapshotRef.current ? new Map(taskSnapshotRef.current) : null;
+    if (seededPrev) {
+      for (const [subId, exp] of submittedTaskIdsRef.current.entries()) {
+        if (exp <= nowTs) {
+          submittedTaskIdsRef.current.delete(subId);
+        } else if (!seededPrev.has(subId)) {
+          seededPrev.set(subId, 'queued');
+        }
+      }
+    }
     const { alerts, nextSnapshot } = detectTaskNotifications(
-      taskSnapshotRef.current,
+      seededPrev,
       records,
       seenTaskAlertKeysRef.current,
+      { hydratedAt: taskHydratedAtRef.current ?? undefined },
     );
+    // 已出现在列表中的提交 ID 移除临时跟踪；未出现的继续保活直到过期
+    for (const [subId, exp] of submittedTaskIdsRef.current.entries()) {
+      if (nextSnapshot.has(subId) || exp <= nowTs) {
+        submittedTaskIdsRef.current.delete(subId);
+      } else {
+        nextSnapshot.set(subId, 'queued');
+      }
+    }
     taskSnapshotRef.current = nextSnapshot;
-    if (alerts.length > 0) {
-      for (const item of alerts) {
+    const isFengshenExportInlineActive =
+      fengshenAuthStatusRef.current?.purpose === 'export' &&
+      !!fengshenAuthStatusRef.current?.challenge_id &&
+      fengshenAuthStatusRef.current?.state !== 'ready';
+    const filteredAlerts = alerts.filter(item => {
+      if (
+        isFengshenExportInlineActive &&
+        item.status === 'waiting_login' &&
+        item.primarySystem === 'fengshen'
+      ) {
+        return false;
+      }
+      return true;
+    });
+    if (filteredAlerts.length > 0) {
+      for (const item of filteredAlerts) {
         seenTaskAlertKeysRef.current.add(item.key);
       }
       setTaskAlerts(prev => {
         const existingKeys = new Set(prev.map(item => item.key));
-        const fresh = alerts.filter(item => !existingKeys.has(item.key));
+        const fresh = filteredAlerts.filter(item => !existingKeys.has(item.key));
         return [...fresh, ...prev].slice(0, 4);
       });
     }
   };
+
+  // 全局任务中心后台轮询：无论当前停留在哪个页面，所有数据采集/业务报表任务的完成与失败都能及时弹出右下角通知
+  useEffect(() => {
+    if (!canCollection && !canReports && !isAdmin) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let busy = false;
+    let hasActiveNow = false;
+
+    const schedule = (active: boolean, immediateDelayMs?: number) => {
+      if (disposed) return;
+      clearTimeout(timer);
+      if (document.visibilityState !== 'visible') return;
+      const delay = immediateDelayMs ?? (active ? 2000 : 6000);
+      timer = setTimeout(() => void poll(active), delay);
+    };
+
+    const poll = async (forceFresh = false) => {
+      if (disposed || busy) return;
+      if (document.visibilityState !== 'visible') return;
+      busy = true;
+      try {
+        const params = new URLSearchParams({
+          page: '1',
+          page_size: '50',
+          archived: '0',
+        });
+        if (forceFresh || submittedTaskIdsRef.current.size > 0) {
+          params.set('fresh', '1');
+        }
+        const response = await payrollFetchRef.current(
+          `/api/workbench/task-center?${params}`,
+          { cache: 'no-store', signal: AbortSignal.timeout(15000) },
+        );
+        if (!response.ok || disposed) {
+          schedule(hasActiveNow);
+          return;
+        }
+        const data = await response.json();
+        if (disposed) return;
+        const records = Array.isArray(data.records)
+          ? (data.records as TaskNotificationRecord[])
+          : [];
+        const computed = computeTaskHeaderCounts(records);
+        const activeCount = Math.max(computed.activeCount, Number(data.counts?.active) || 0);
+        const summary = {
+          activeCount,
+          attentionCount: computed.attentionCount,
+          readyCount: computed.readyCount,
+        };
+        hasActiveNow = activeCount > 0 || submittedTaskIdsRef.current.size > 0;
+        handleTaskRecordsPolled(records, summary);
+        schedule(hasActiveNow);
+      } catch {
+        schedule(false);
+      } finally {
+        busy = false;
+      }
+    };
+
+    const onTaskSubmitted = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ id?: string; runs?: Array<{ id?: string }> }>).detail;
+      const exp = Date.now() + 30000;
+      const ids = new Set<string>();
+      if (detail?.id) ids.add(String(detail.id));
+      if (Array.isArray(detail?.runs)) {
+        for (const r of detail.runs) {
+          if (r?.id) ids.add(String(r.id));
+        }
+      }
+      for (const id of ids) {
+        submittedTaskIdsRef.current.set(id, exp);
+        if (taskSnapshotRef.current && !taskSnapshotRef.current.has(id)) {
+          taskSnapshotRef.current.set(id, 'queued');
+        }
+      }
+      hasActiveNow = true;
+      schedule(true, 600);
+    };
+
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        clearTimeout(timer);
+        void poll(true);
+      }
+    };
+
+    window.addEventListener('workbench:task-submitted', onTaskSubmitted);
+    document.addEventListener('visibilitychange', onVisible);
+    void poll(false);
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      window.removeEventListener('workbench:task-submitted', onTaskSubmitted);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [workspaceId, canCollection, canReports, isAdmin]);
 
   // 兼职核算只在批次最终成功/失败时通知；准备资料与下载阶段不打扰。
   useEffect(() => {
@@ -1172,7 +1270,7 @@ function AuthenticatedWorkbench({
     const schedule = (active: boolean) => {
       if (disposed) return;
       clearTimeout(timer);
-      const delay = document.visibilityState === 'visible' && active ? 5000 : 30000;
+      const delay = document.visibilityState === 'visible' && active ? 3000 : 12000;
       timer = setTimeout(() => void poll(), delay);
     };
     const poll = async () => {
@@ -1194,9 +1292,12 @@ function AuthenticatedWorkbench({
           if (task?.id) next.set(String(task.id), String(task.status || ''));
         }
         const previous = payrollQueueSnapshotRef.current;
+        if (previous === null && payrollHydratedAtRef.current === null) {
+          payrollHydratedAtRef.current = Date.now();
+        }
         payrollQueueSnapshotRef.current = next;
         const waitSystems: Record<string, string> = {
-          白泽: 'baize', 风神: 'fengshen', 蓝橙: 'lanorange', 本来人力: 'benlai',
+          白泽: 'baize', 风神: 'fengshen', 新蓝橙: 'lanorange_mdr',
         };
         const waitCards: TaskStatusAlert[] = [];
         for (const task of tasks) {
@@ -1237,11 +1338,18 @@ function AuthenticatedWorkbench({
         });
         if (previous) {
           const alerts: TaskStatusAlert[] = [];
+          const hydratedAt = payrollHydratedAtRef.current;
           for (const task of tasks) {
             const id = String(task?.id || '');
             const status = String(task?.status || '');
             const before = id ? previous.get(id) : undefined;
-            if (!id || !before || before === status || !activeStatuses.has(before)) continue;
+            const createdMs = task?.created_at ? Date.parse(String(task.created_at)) : NaN;
+            const freshCompletedOrFailed =
+              !before &&
+              hydratedAt !== null &&
+              Number.isFinite(createdMs) &&
+              createdMs >= hydratedAt - 5000;
+            if (!id || before === status || (!freshCompletedOrFailed && (!before || !activeStatuses.has(before)))) continue;
             if (status !== 'completed' && status !== 'error' && status !== 'interrupted') continue;
             const key = `payroll:${id}:${status}`;
             if (seenTaskAlertKeysRef.current.has(key)) continue;
@@ -1297,16 +1405,69 @@ function AuthenticatedWorkbench({
     };
   }, [workspaceId, canPayroll]);
 
+  const dismissedExportChallengeRef = useRef<Set<string>>(new Set());
+
   // 风神短信自动发送 / 各平台登录态失效右下角弹窗与系统通知
   useEffect(() => {
     const onFengshenAuthAlert = (ev: Event) => {
-      const detail = (ev as CustomEvent<FengshenAuthStatus>).detail;
-      if (!detail || !detail.challenge_id) return;
+      const detail = (ev as CustomEvent<FengshenAuthStatus & { __forceShow?: boolean }>).detail;
+      if (!detail) return;
+      if (detail.state === 'ready' || !detail.challenge_id) {
+        dismissedExportChallengeRef.current.clear();
+        setTaskAlerts(prev => prev.filter(item => !item.key.startsWith('auth:fengshen:')));
+        return;
+      }
+      const isExport = detail.purpose === 'export';
+      if (isExport) {
+        const alertKey = `auth:fengshen:export:${detail.challenge_id}`;
+        if (detail.__forceShow) {
+          dismissedExportChallengeRef.current.delete(detail.challenge_id);
+        } else if (dismissedExportChallengeRef.current.has(detail.challenge_id)) {
+          return;
+        }
+        const subtitle =
+          detail.stage === 'verifying'
+            ? '正在提交安全验证码，请稍候…'
+            : detail.stage === 'sending'
+              ? '正在发送导出安全验证码…'
+              : detail.message || '骑手信息导出需安全校验，验证码已自动发送至平台绑定手机，请输入 6 位验证码';
+        const item: TaskStatusAlert = {
+          key: alertKey,
+          taskId: '',
+          kind: 'blocked',
+          status: 'waiting_login',
+          title: '风神导出安全验证',
+          subtitle,
+          primarySystem: 'fengshen',
+          canOpenDir: false,
+          needsAuth: false,
+          createdAt: Date.now(),
+          inlineAuth: {
+            challengeId: detail.challenge_id,
+            stage: detail.stage || 'sms_sent',
+            phoneMask: detail.phone_mask || '',
+            canSend: detail.can_send,
+            canVerify: detail.can_verify,
+            retryAfter: detail.retry_after || 0,
+            purpose: 'export',
+            busy: detail.busy,
+          },
+        };
+        setTaskAlerts(prev => {
+          const idx = prev.findIndex(x => x.key === alertKey);
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = { ...prev[idx], ...item, createdAt: prev[idx].createdAt };
+            return next;
+          }
+          return [item, ...prev.filter(x => !x.key.startsWith('auth:fengshen:export:'))].slice(0, 4);
+        });
+        return;
+      }
       const alertKey = `auth:fengshen:${detail.challenge_id}:${detail.stage || ''}`;
       if (seenTaskAlertKeysRef.current.has(alertKey)) return;
       seenTaskAlertKeysRef.current.add(alertKey);
-      const isExport = detail.purpose === 'export';
-      const title = isExport ? '风神导出安全验证' : '风神登录态已失效';
+      const title = '风神登录态已失效';
       const subtitle =
         detail.stage === 'sms_sent'
           ? detail.message || '短信验证码已自动发送至绑定手机，请输入 6 位验证码'
@@ -1326,8 +1487,91 @@ function AuthenticatedWorkbench({
       setTaskAlerts(prev => [item, ...prev.filter(x => x.key !== alertKey)].slice(0, 4));
     };
     window.addEventListener('workbench:fengshen-auth-alert', onFengshenAuthAlert);
-    return () => window.removeEventListener('workbench:fengshen-auth-alert', onFengshenAuthAlert);
+    const onTaskAlert = (event: Event) => {
+      const detail = (event as CustomEvent<TaskStatusAlert>).detail;
+      if (!detail || !detail.key) return;
+      setTaskAlerts(prev => [detail, ...prev.filter(item => item.key !== detail.key)].slice(0, 4));
+    };
+    window.addEventListener('workbench:task-alert', onTaskAlert);
+    return () => {
+      window.removeEventListener('workbench:fengshen-auth-alert', onFengshenAuthAlert);
+      window.removeEventListener('workbench:task-alert', onTaskAlert);
+    };
   }, []);
+
+  const handleVerifyInlineExportAuth = async (
+    alert: TaskStatusAlert,
+    code: string,
+  ): Promise<{ ok: boolean; message?: string }> => {
+    const challengeId = alert.inlineAuth?.challengeId;
+    if (!challengeId) {
+      return { ok: false, message: '验证会话已过期，请刷新任务状态' };
+    }
+    const result = await requestFengshenAuth<{ ok?: boolean; message?: string }>(
+      workspaceId,
+      'verify',
+      { challenge_id: challengeId, code },
+      fetch,
+      true,
+    );
+    try {
+      const latest = await requestFengshenAuth<FengshenAuthStatus>(
+        workspaceId,
+        'status',
+        undefined,
+        fetch,
+        true,
+      );
+      setFengshenAuthStatus(latest);
+      if (latest.state === 'ready' || !latest.challenge_id) {
+        dismissedExportChallengeRef.current.clear();
+        setTaskAlerts(prev => prev.filter(item => !item.key.startsWith('auth:fengshen:')));
+        showToast('风神导出安全验证已通过，任务继续执行', 'success');
+        return { ok: true, message: '验证通过' };
+      }
+      window.dispatchEvent(new CustomEvent('workbench:fengshen-auth-alert', { detail: latest }));
+    } catch {
+      // Status refresh is best-effort; FengshenLoginModal poller will also sync.
+    }
+    if (result?.ok) {
+      showToast(result.message || '验证码已提交，正在恢复导出', 'success');
+      return { ok: true, message: result.message || '验证码已提交，正在校验…' };
+    }
+    return { ok: false, message: result?.message || '验证码校验失败，请核对后重试' };
+  };
+
+  const handleResendInlineExportAuth = async (
+    alert: TaskStatusAlert,
+  ): Promise<{ ok: boolean; message?: string }> => {
+    const challengeId = alert.inlineAuth?.challengeId;
+    if (!challengeId) {
+      return { ok: false, message: '验证会话已过期，请刷新任务状态' };
+    }
+    const result = await requestFengshenAuth<{ ok?: boolean; message?: string }>(
+      workspaceId,
+      'send',
+      { challenge_id: challengeId, phone: '' },
+      fetch,
+      true,
+    );
+    try {
+      const latest = await requestFengshenAuth<FengshenAuthStatus>(
+        workspaceId,
+        'status',
+        undefined,
+        fetch,
+        true,
+      );
+      setFengshenAuthStatus(latest);
+      window.dispatchEvent(new CustomEvent('workbench:fengshen-auth-alert', { detail: latest }));
+    } catch {
+      // Best-effort refresh.
+    }
+    return {
+      ok: !!result?.ok,
+      message: result?.message || (result?.ok ? '验证码已重新发送' : '重发验证码失败'),
+    };
+  };
 
   const handleOpenAlertDirectory = async (alert: TaskStatusAlert) => {
     try {
@@ -1844,9 +2088,7 @@ function AuthenticatedWorkbench({
           platformStatuses={platformStatuses}
           activeDownloadCount={activeDownloadCount}
           payrollBadge={getPayrollSidebarBadge(payrollPreparation?.status, isRunning)}
-          approvalActiveCount={approvalActiveCount}
-          approvalPendingCount={approvalPendingCount}
-          totalActiveCount={activeDownloadCount + (isRunning ? 1 : 0) + approvalActiveCount}
+          totalActiveCount={activeDownloadCount + (isRunning ? 1 : 0)}
           taskAttentionCount={taskAttentionCount}
           onExecuteAction={executeShellAction}
           onToggleCollapse={toggleSidebarCollapsed}
@@ -1870,7 +2112,7 @@ function AuthenticatedWorkbench({
             );
             const errorLogCount = logs.filter(entry => entry.level === 'ERROR').length;
             const totalActiveCount =
-              activeDownloadCount + (isRunning ? 1 : 0) + approvalActiveCount;
+              activeDownloadCount + (isRunning ? 1 : 0);
 
             return (
               <header className="wb-header wbx-header">
@@ -1911,24 +2153,8 @@ function AuthenticatedWorkbench({
                 <div
                   className="wb-header-actions wbx-header__tools"
                   role="group"
-                  aria-label="全局审批待办通知与空间账户"
+                  aria-label="主题切换与空间账户"
                 >
-                  {canApproval && (
-                    <HeaderApprovalNotifier
-                      apiFetch={fetchWithAuth}
-                      workspaceId={workspaceId}
-                      isApprovalViewActive={workspaceView === 'approval'}
-                      onNavigateApproval={() => navigateWorkspace('approval')}
-                      onOpenLanorangeAuth={() =>
-                        window.dispatchEvent(
-                          new CustomEvent('workbench:connections', { detail: 'lanorange' }),
-                        )
-                      }
-                      onPendingCountChange={setApprovalPendingCount}
-                      onShowToast={showToast}
-                    />
-                  )}
-
                   <HeaderThemeSwitcher
                     preference={themePreference}
                     resolvedTheme={resolvedTheme}
@@ -2077,46 +2303,9 @@ function AuthenticatedWorkbench({
               </section>
             )}
 
-            {mountedPanels.approval && (
-              <div
-                className="wbx-route-stage"
-                hidden={workspaceView !== 'approval'}
-                aria-hidden={workspaceView !== 'approval' || undefined}
-              >
-                <KeepAliveStage active={workspaceView === 'approval'}>
-                  <LanorangeApprovals
-                    active={workspaceView === 'approval'}
-                    focusId={priceRecordId}
-                    apiFetch={fetchWithAuth}
-                    workspaceId={workspaceId}
-                    onActiveCount={setApprovalActiveCount}
-                    onSwitchView={view => navigateWorkspace(view)}
-                  />
-                </KeepAliveStage>
-              </div>
-            )}
-            {mountedPanels.priceExport && (
-              <div
-                className="wbx-route-stage"
-                hidden={workspaceView !== 'price-export'}
-                aria-hidden={workspaceView !== 'price-export' || undefined}
-              >
-                <KeepAliveStage active={workspaceView === 'price-export'}>
-                  <LanorangePriceExports
-                    active={workspaceView === 'price-export'}
-                    focusId={priceRecordId}
-                    apiFetch={fetchWithAuth}
-                    workspaceId={workspaceId}
-                    onActiveCount={setApprovalActiveCount}
-                    onSwitchView={view => navigateWorkspace(view)}
-                  />
-                </KeepAliveStage>
-              </div>
-            )}
+            <Suspense fallback={<div className="p-6 text-sm text-[var(--wbx-text-muted)]">正在加载页面模块…</div>}>
             {(() => {
               const downloadCenterHidden =
-                workspaceView === 'approval' ||
-                workspaceView === 'price-export' ||
                 workspaceView === 'pickup' ||
                 workspaceView === 'accounts' ||
                 workspaceView === 'platform-auth' ||
@@ -2158,7 +2347,6 @@ function AuthenticatedWorkbench({
                       onViewChange={setWorkspaceView}
                       onFormLock={setTaskFormLocked}
                       onNavigateGenerate={handleNavigateGenerate}
-                      onOpenPrice={(view,id)=>{setPriceRecordId(id);navigateWorkspace(view);}}
                       prefill={downloadPrefill}
                       onActiveCountChange={setActiveDownloadCount}
                       onOpenFengshenLogin={() => setFengshenLoginRequest(value => value + 1)}
@@ -2386,7 +2574,42 @@ function AuthenticatedWorkbench({
                   </KeepAliveStage>
                 </div>
               )}
+
+              {mountedPanels.overdue && (
+                <div
+                  className="wbx-route-stage"
+                  hidden={payrollSubView !== 'overdue'}
+                  aria-hidden={payrollSubView !== 'overdue' || undefined}
+                >
+                  <KeepAliveStage
+                    active={workspaceView === 'create' && taskKind === 'payroll' && payrollSubView === 'overdue'}
+                  >
+                    <OverdueReviewPanel
+                      apiFetch={fetchWithAuth}
+                      active={workspaceView === 'create' && taskKind === 'payroll' && payrollSubView === 'overdue'}
+                    />
+                  </KeepAliveStage>
+                </div>
+              )}
+
+              {mountedPanels.priceArchive && (
+                <div
+                  className="wbx-route-stage"
+                  hidden={payrollSubView !== 'price-archive'}
+                  aria-hidden={payrollSubView !== 'price-archive' || undefined}
+                >
+                  <KeepAliveStage
+                    active={workspaceView === 'create' && taskKind === 'payroll' && payrollSubView === 'price-archive'}
+                  >
+                    <PriceArchivePanel
+                      apiFetch={fetchWithAuth}
+                      active={workspaceView === 'create' && taskKind === 'payroll' && payrollSubView === 'price-archive'}
+                    />
+                  </KeepAliveStage>
+                </div>
+              )}
             </section>
+            </Suspense>
             </div>
           </main>
         </div>
@@ -2397,42 +2620,44 @@ function AuthenticatedWorkbench({
           bodyClassName="wbx-drawer__body--flush"
           onClose={() => setLogDrawerOpen(false)}
         >
-          <TerminalPanel
-            logs={logs}
-            progress={progress}
-            progressText={progressText}
-            isRunning={isRunning}
-            showFooterProgress
-            embeddedInDrawer
-            onClear={() => setLogs([], 'core')}
-          />
+          <Suspense fallback={<div className="p-4 text-xs text-[var(--wbx-text-muted)]">正在加载日志终端…</div>}>
+            <TerminalPanel
+              logs={logs}
+              progress={progress}
+              progressText={progressText}
+              isRunning={isRunning}
+              showFooterProgress
+              embeddedInDrawer
+              onClear={() => setLogs([], 'core')}
+            />
+          </Suspense>
         </WorkbenchDrawer>
       )}
 
-      <CommandPaletteModal
-        open={cmdkOpen}
-        commands={
-          cmdkOpen
-            ? buildShellCommands(
-                {
-                  workspaceView,
-                  taskKind,
-                  downloadPlatform,
-                  payrollSubView,
-                  reportId: activeReportId,
-                },
-                {
-                  sidebarCollapsed: sidebarIsCollapsed,
-                  isAdmin,
-                  permissions: currentUser.permissions,
-                  globalConfig,
-                },
-              )
-            : EMPTY_SHELL_COMMANDS
-        }
-        onClose={() => setCmdkOpen(false)}
-        onExecute={executeShellAction}
-      />
+      {cmdkOpen && (
+        <Suspense fallback={null}>
+          <CommandPaletteModal
+            open={cmdkOpen}
+            commands={buildShellCommands(
+              {
+                workspaceView,
+                taskKind,
+                downloadPlatform,
+                payrollSubView,
+                reportId: activeReportId,
+              },
+              {
+                sidebarCollapsed: sidebarIsCollapsed,
+                isAdmin,
+                permissions: currentUser.permissions,
+                globalConfig,
+              },
+            )}
+            onClose={() => setCmdkOpen(false)}
+            onExecute={executeShellAction}
+          />
+        </Suspense>
+      )}
 
       <UploadProgressOverlay status={uploadStatus} appTheme={appTheme} />
       <FengshenLoginModal
@@ -2456,7 +2681,13 @@ function AuthenticatedWorkbench({
       
       <TaskStatusNotifier
         alerts={taskAlerts}
-        onDismiss={key => setTaskAlerts(prev => prev.filter(item => item.key !== key))}
+        onDismiss={key => {
+          if (key.startsWith('auth:fengshen:export:')) {
+            const challengeId = key.slice('auth:fengshen:export:'.length);
+            if (challengeId) dismissedExportChallengeRef.current.add(challengeId);
+          }
+          setTaskAlerts(prev => prev.filter(item => item.key !== key));
+        }}
         onOpenTask={alert =>
           alert.payrollBatchId
             ? openPayrollBatch(alert.payrollBatchId)
@@ -2472,6 +2703,8 @@ function AuthenticatedWorkbench({
             setDockOpen(true);
           }
         }}
+        onVerifyInlineAuth={(alert, code) => handleVerifyInlineExportAuth(alert, code)}
+        onResendInlineAuth={alert => handleResendInlineExportAuth(alert)}
       />
 
       {toastMsg && (

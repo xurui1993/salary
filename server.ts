@@ -171,10 +171,28 @@ async function startServer() {
     }
     // Own the frontend port before starting Python. A second launch must not
     // spawn a backend and discover the frontend conflict only afterwards.
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen({ port: PORT, host: listenHost, exclusive: true }, resolve);
-    });
+    const tryListen = (opts: { port: number; host?: string; ipv6Only?: boolean; exclusive: boolean }) =>
+      new Promise<void>((resolve, reject) => {
+        const onError = (err: Error) => reject(err);
+        server.once("error", onError);
+        server.listen(opts, () => {
+          server.off("error", onError);
+          resolve();
+        });
+      });
+    if (process.env.HOST) {
+      await tryListen({ port: PORT, host: listenHost, exclusive: true });
+    } else {
+      try {
+        await tryListen({ port: PORT, host: "::", ipv6Only: false, exclusive: true });
+      } catch (err: any) {
+        if (err && (err.code === "EAFNOSUPPORT" || err.code === "EADDRNOTAVAIL" || err.code === "EINVAL")) {
+          await tryListen({ port: PORT, host: "0.0.0.0", exclusive: true });
+        } else {
+          throw err;
+        }
+      }
+    }
   } catch (error) {
     releaseStartupLock();
     server.close();

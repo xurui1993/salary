@@ -108,14 +108,6 @@ def initialize_workspace_storage(wid: str, root: Path | str | None = None) -> Pa
             else:
                 target_cfg.write_text("[]", encoding="utf-8")
 
-        template_bp = base / "data" / "binding_platforms.json"
-        target_bp = ws_data / "binding_platforms.json"
-        if not target_bp.exists() and template_bp.is_file() and not template_bp.is_symlink():
-            try:
-                shutil.copy2(template_bp, target_bp)
-            except OSError:
-                pass
-
         (base / "uploads" / wid).mkdir(parents=True, exist_ok=True)
         (base / "outputs" / "workspaces" / wid / "fengshen_downloads").mkdir(parents=True, exist_ok=True)
         if root is None:
