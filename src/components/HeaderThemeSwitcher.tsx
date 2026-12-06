@@ -132,11 +132,11 @@ export function HeaderThemeSwitcher({
                       />
                       <span
                         className="block w-[78%] h-1 rounded-full opacity-35"
-                        style={{ backgroundColor: option.mode === 'dark' || option.id === 'ink-ivory' ? '#E2E8F0' : '#44403C' }}
+                        style={{ backgroundColor: option.mode === 'dark' ? '#E2E8F0' : '#475569' }}
                       />
                       <span
                         className="block w-[62%] h-1 rounded-full opacity-25"
-                        style={{ backgroundColor: option.mode === 'dark' || option.id === 'ink-ivory' ? '#E2E8F0' : '#44403C' }}
+                        style={{ backgroundColor: option.mode === 'dark' ? '#E2E8F0' : '#475569' }}
                       />
                     </div>
                     <div className="flex-1 p-1.5 flex flex-col gap-1">
@@ -227,7 +227,7 @@ export function HeaderThemeSwitcher({
                     跟随系统外观
                   </span>
                   <span className="block text-[10.5px] text-[var(--wbx-text-muted)] mt-0.5">
-                    浅色用墨玉双色 · 深色用曜石暗夜
+                    浅色用云岩钴蓝 · 深色用曜石暗夜
                   </span>
                 </span>
               </span>

@@ -27,18 +27,18 @@ export const DEFAULT_THEME_PREFERENCE: ThemePreference = 'ink-ivory';
 export const THEME_OPTIONS: readonly ThemeOptionMeta[] = [
   {
     id: 'ink-ivory',
-    label: '墨玉双色',
-    enName: 'Ink & Ivory',
-    summary: '深墨侧栏 · 纯净冷白舞台',
+    label: '云岩钴蓝',
+    enName: 'Slate Frost',
+    summary: '瓷雾岩灰 · 普鲁士钴蓝',
     mode: 'light',
     preview: {
-      sidebar: '#12161F',
-      sidebarBorder: '#232A38',
-      canvas: '#F4F5F7',
+      sidebar: '#F5F8FC',
+      sidebarBorder: '#E1E7F0',
+      canvas: '#EEF1F6',
       card: '#FFFFFF',
-      cardBorder: '#E2E6EC',
-      accent: '#2563EB',
-      ink: '#111827',
+      cardBorder: '#E2E7EF',
+      accent: '#1E49B8',
+      ink: '#0F172A',
     },
   },
   {

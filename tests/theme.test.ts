@@ -12,7 +12,7 @@ import {
 } from '../src/lib/theme';
 import { HeaderThemeSwitcher } from '../src/components/HeaderThemeSwitcher';
 
-test('default theme preference is ink-ivory (墨玉双色)', () => {
+test('default theme preference is ink-ivory (云岩钴蓝)', () => {
   assert.equal(DEFAULT_THEME_PREFERENCE, 'ink-ivory');
   assert.equal(resolveTheme(DEFAULT_THEME_PREFERENCE, false), 'ink-ivory');
   assert.equal(resolveTheme(DEFAULT_THEME_PREFERENCE, true), 'ink-ivory');

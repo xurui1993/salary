@@ -5296,14 +5296,14 @@
 }
 
 .wbx-ded-sheet__row.is-selected {
-  background: #f5faff;
+  background: var(--wbx-primary-soft);
 }
 
 .wbx-ded-sheet__row.is-selected .wbx-ded-sheet__td-check,
 .wbx-ded-sheet__row.is-selected .wbx-ded-sheet__td-station,
 .wbx-ded-sheet__row.is-selected .wbx-ded-sheet__td-kw,
 .wbx-ded-sheet__row.is-selected .wbx-ded-sheet__td-ops {
-  background: #f5faff;
+  background: var(--wbx-primary-soft);
 }
 
 .wbx-ded-sheet__row td {
@@ -5750,10 +5750,8 @@
 }
 
 .pq-kpi-card.is-warn {
-  border-color: rgba(245, 158, 11, 0.28);
-  background:
-    radial-gradient(200px 90px at 100% 0%, rgba(245, 158, 11, 0.11) 0%, rgba(245, 158, 11, 0) 78%),
-    linear-gradient(135deg, rgba(255, 252, 242, 0.94) 0%, var(--wbx-surface) 100%);
+  border-color: var(--wbx-warn-border);
+  background: var(--wbx-warn-soft);
 }
 
 .pq-kpi-card__label {
@@ -5924,12 +5922,12 @@
 
 .pq-timeline__item.is-warn {
   border-left-color: var(--wbx-warn);
-  background: linear-gradient(180deg, rgba(255, 252, 244, 0.94) 0%, var(--wbx-surface) 100%);
+  background: var(--wbx-warn-soft);
 }
 
 .pq-timeline__item.is-error {
   border-left-color: var(--wbx-danger);
-  background: linear-gradient(180deg, rgba(255, 245, 245, 0.94) 0%, var(--wbx-surface) 100%);
+  background: var(--wbx-danger-soft);
 }
 
 .pq-timeline__item time {

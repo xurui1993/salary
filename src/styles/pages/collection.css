@@ -23,12 +23,9 @@
   gap: 16px 24px;
   padding: 18px 22px;
   border-radius: 18px;
-  background:var(--wbx-surface);
+  background: var(--wbx-surface);
   border: 1px solid var(--wbx-border);
-  box-shadow:
-    0 12px 30px -10px rgba(14, 116, 144, 0.08),
-    0 2px 6px rgba(15, 23, 42, 0.025),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  box-shadow: var(--wbx-shadow-sm);
   contain: layout style;
   overflow: hidden;
 }
@@ -261,7 +258,7 @@
 .wbx-steps2 .wb-inline-city-chip {
   border-radius: 10px;
   border: 1px solid var(--wbx-border);
-  background: var(--wbx-surface);
+  background: var(--wbx-surface-subtle);
   font-size: 13px;
   font-weight: 500;
   color: var(--wbx-text);
@@ -269,34 +266,36 @@
 }
 
 .wbx-steps2 .wb-inline-city-chip:hover:not(:disabled) {
-  border-color: var(--wbx-primary-border);
-  background: var(--wbx-primary-soft);
+  border-color: var(--wbx-border-strong);
+  background: var(--wbx-surface);
+  box-shadow: var(--wbx-shadow-xs);
 }
 
 .wbx-steps2 .wb-inline-city-chip.is-selected {
-  border-color: rgba(0, 156, 224, 0.48);
+  border-color: var(--wbx-selected-border, var(--wbx-primary-border));
   background: var(--wbx-primary-soft);
-  color: var(--wbx-primary);
+  color: var(--wbx-text);
   font-weight: 600;
-  box-shadow: 0 2px 8px -2px rgba(0, 156, 224, 0.14);
+  box-shadow: var(--wbx-shadow-xs);
 }
 
 .wbx-steps2 .wb-month-card-3 {
   border-radius: 11px;
   border: 1px solid var(--wbx-border);
-  background: var(--wbx-surface);
+  background: var(--wbx-surface-subtle);
   transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
 }
 
 .wbx-steps2 .wb-month-card-3:hover:not(:disabled) {
-  border-color: var(--wbx-primary-border);
-  background: var(--wbx-primary-soft);
+  border-color: var(--wbx-border-strong);
+  background: var(--wbx-surface);
+  box-shadow: var(--wbx-shadow-xs);
 }
 
 .wbx-steps2 .wb-month-card-3.is-selected {
-  border-color: rgba(0, 156, 224, 0.48);
+  border-color: var(--wbx-selected-border, var(--wbx-primary-border));
   background: var(--wbx-primary-soft);
-  box-shadow: 0 2px 8px -2px rgba(0, 156, 224, 0.14);
+  box-shadow: var(--wbx-shadow-xs);
 }
 
 .wbx-steps2 .wb-month-card-title {
@@ -408,13 +407,10 @@
 .wbx-step {
   margin: 0;
   border: 1px solid var(--wbx-border);
-  border-radius: 18px;
+  border-radius: 16px;
   background: var(--wbx-surface);
   padding: 20px 22px;
-  box-shadow:
-    0 12px 32px -10px rgba(14, 116, 144, 0.07),
-    0 2px 6px rgba(15, 23, 42, 0.025),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  box-shadow: var(--wbx-shadow-sm);
   contain: layout style;
   min-width: 0;
   transition: border-color var(--wbx-dur-fast) var(--wbx-ease),
@@ -455,14 +451,14 @@
   align-items: center;
   justify-content: center;
   min-width: 24px;
-  height: 23px;
+  height: 22px;
   padding: 0 7px;
-  border-radius: 7px;
-  background: var(--wbx-primary-soft);
-  border: 1px solid var(--wbx-primary-border);
-  color: var(--wbx-primary);
+  border-radius: 6px;
+  background: var(--wbx-surface-muted);
+  border: 1px solid var(--wbx-border);
+  color: var(--wbx-text-secondary);
   font-family: var(--wbx-font-mono);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.01em;
   font-variant-numeric: tabular-nums;
@@ -590,7 +586,7 @@
 .wbx-dc-cat.is-active {
   background: transparent;
   border-bottom-color: var(--wbx-primary);
-  color: var(--wbx-primary);
+  color: var(--wbx-text);
   font-weight: 600;
 }
 
@@ -671,6 +667,12 @@
 
 .wbx-dc-grid.is-two-col {
   grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (min-width: 1500px) {
+  .wbx-dc-grid.is-two-col {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 .wbx-dc-grid.is-single-wide {
@@ -769,10 +771,10 @@
   align-items: flex-start;
   gap: 11px;
   padding: 14px 15px;
-  border-radius: 13px;
+  border-radius: 12px;
   border: 1px solid var(--wbx-border);
-  background: var(--wbx-surface);
-  box-shadow: 0 3px 10px -3px rgba(15, 23, 42, 0.045), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  background: var(--wbx-surface-subtle);
+  box-shadow: none;
   cursor: pointer;
   min-width: 0;
   transition: border-color var(--wbx-dur-fast) var(--wbx-ease),
@@ -782,19 +784,22 @@
 }
 
 .wbx-dc-card:hover:not(.is-disabled) {
-  border-color: var(--wbx-primary-border);
+  border-color: var(--wbx-border-strong);
   background: var(--wbx-surface);
-  box-shadow: 0 10px 22px -8px rgba(0, 156, 224, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  transform: translateY(-1.5px);
+  box-shadow: var(--wbx-shadow-xs);
+  transform: translateY(-1px);
 }
 
 .wbx-dc-card.is-selected {
-  border-color: rgba(0, 156, 224, 0.55);
-  background: linear-gradient(145deg, rgba(236, 250, 255, 0.95) 0%, var(--wbx-surface) 100%);
-  box-shadow:
-    0 8px 20px -6px rgba(0, 156, 224, 0.2),
-    0 0 0 1px rgba(0, 174, 236, 0.15),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  border-color: var(--wbx-selected-border, var(--wbx-primary-border));
+  background: var(--wbx-primary-soft);
+  box-shadow: var(--wbx-shadow-xs);
+}
+
+.wbx-dc-card.is-selected:hover:not(.is-disabled) {
+  border-color: var(--wbx-selected-border, var(--wbx-primary));
+  background: var(--wbx-primary-soft-hover);
+  box-shadow: var(--wbx-shadow-xs);
 }
 
 .wbx-dc-card.is-disabled {
@@ -877,7 +882,7 @@
 }
 
 .wbx-dc-card.is-selected .wbx-dc-card__title {
-  color: var(--wbx-primary);
+  color: var(--wbx-text);
   font-weight: 600;
 }
 
@@ -932,13 +937,10 @@
   flex-direction: column;
   gap: 15px;
   padding: 19px 20px;
-  background:var(--wbx-surface);
+  background: var(--wbx-surface);
   border: 1px solid var(--wbx-border);
-  border-radius: 18px;
-  box-shadow:
-    0 12px 32px -10px rgba(14, 116, 144, 0.08),
-    0 2px 6px rgba(15, 23, 42, 0.025),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  border-radius: 16px;
+  box-shadow: var(--wbx-shadow-sm);
   contain: layout style;
 }
 
@@ -3610,51 +3612,47 @@
 
 /* 城市与月份选择卡片（Step 02 / Step 03）冰晶触感微光优化 */
 .wb-inline-city-chip {
-  border-radius: 11px;
+  border-radius: 10px;
   border: 1px solid var(--wbx-border);
-  background: var(--wbx-surface);
-  box-shadow: 0 2px 6px -2px rgba(15, 23, 42, 0.03), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  background: var(--wbx-surface-subtle);
+  box-shadow: none;
   transition: transform 140ms ease, border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
 }
 
 .wb-inline-city-chip:hover:not(:disabled) {
   transform: translateY(-1px);
-  border-color: var(--wbx-primary-border);
+  border-color: var(--wbx-border-strong);
   background: var(--wbx-surface);
-  box-shadow: 0 6px 14px -6px rgba(0, 156, 224, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  box-shadow: var(--wbx-shadow-xs);
 }
 
 .wb-inline-city-chip.is-selected {
-  border-color: rgba(0, 174, 236, 0.56);
-  background: linear-gradient(135deg, rgba(235, 249, 255, 0.96) 0%, var(--wbx-surface) 100%);
-  color: var(--wbx-primary);
+  border-color: var(--wbx-selected-border, var(--wbx-primary-border));
+  background: var(--wbx-primary-soft);
+  color: var(--wbx-text);
   font-weight: 600;
-  box-shadow:
-    0 0 0 1px rgba(0, 174, 236, 0.18),
-    0 6px 16px -6px rgba(0, 156, 224, 0.2),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  box-shadow: var(--wbx-shadow-xs);
 }
 
 .wb-month-card-3 {
-  border-radius: 12px;
+  border-radius: 11px;
   border: 1px solid var(--wbx-border);
-  background: var(--wbx-surface);
-  box-shadow: 0 2px 6px -2px rgba(15, 23, 42, 0.03), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  background: var(--wbx-surface-subtle);
+  box-shadow: none;
   transition: transform 140ms ease, border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
 }
 
 .wb-month-card-3:hover:not(:disabled) {
   transform: translateY(-1px);
-  border-color: var(--wbx-primary-border);
+  border-color: var(--wbx-border-strong);
+  background: var(--wbx-surface);
+  box-shadow: var(--wbx-shadow-xs);
 }
 
 .wb-month-card-3.is-selected {
-  border-color: rgba(0, 174, 236, 0.58);
-  background: linear-gradient(135deg, rgba(235, 249, 255, 0.96) 0%, var(--wbx-surface) 100%);
-  box-shadow:
-    0 0 0 1px rgba(0, 174, 236, 0.2),
-    0 8px 18px -6px rgba(0, 156, 224, 0.2),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  border-color: var(--wbx-selected-border, var(--wbx-primary-border));
+  background: var(--wbx-primary-soft);
+  box-shadow: var(--wbx-shadow-xs);
 }
 
 /* ─── 专项报表 · 异常名单（固定全局口径 & 输出内容卡片）空间磨砂胶囊升级 ─── */

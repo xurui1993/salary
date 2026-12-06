@@ -1710,17 +1710,13 @@
 }
 
 .wbx-ap-kpi-card.is-success {
-  border-color: rgba(16, 185, 129, 0.25);
-  background:
-    radial-gradient(200px 90px at 100% 0%, rgba(16, 185, 129, 0.1) 0%, rgba(16, 185, 129, 0) 78%),
-    linear-gradient(135deg, rgba(242, 253, 249, 0.94) 0%, var(--wbx-surface) 100%);
+  border-color: var(--wbx-success-border);
+  background: var(--wbx-success-soft);
 }
 
 .wbx-ap-kpi-card.is-warn {
-  border-color: rgba(245, 158, 11, 0.28);
-  background:
-    radial-gradient(200px 90px at 100% 0%, rgba(245, 158, 11, 0.11) 0%, rgba(245, 158, 11, 0) 78%),
-    linear-gradient(135deg, rgba(255, 252, 242, 0.94) 0%, var(--wbx-surface) 100%);
+  border-color: var(--wbx-warn-border);
+  background: var(--wbx-warn-soft);
 }
 
 .wbx-ap-kpi-card__label {
@@ -1818,8 +1814,8 @@
 }
 
 .wbx-approvals__status-pill.is-blocked {
-  border: 1px solid rgba(225, 29, 72, 0.22);
-  background: rgba(255, 241, 242, 0.92);
+  border: 1px solid var(--wbx-danger-border);
+  background: var(--wbx-danger-soft);
   color: var(--wbx-danger);
 }
 

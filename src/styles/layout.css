@@ -34,7 +34,7 @@
   height: calc(100dvh - var(--wbx-shell-pad-y2, 24px));
   display: flex;
   flex-direction: column;
-  border-radius: 18px;
+  border-radius: 16px;
   background: var(--wbx-sidebar-bg);
   border: 1px solid var(--wbx-sidebar-border);
   box-shadow: var(--wbx-sidebar-shadow);
@@ -268,6 +268,7 @@
   border-color: var(--wbx-sidebar-item-active-border);
   color: var(--wbx-sidebar-item-active);
   font-weight: 600;
+  box-shadow: var(--wbx-sidebar-active-shadow, var(--wbx-shadow-xs));
 }
 
 .wbx-snav-icon {

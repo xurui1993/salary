@@ -1,8 +1,8 @@
 /*
  * L1 设计令牌层 —— 四套企业级高质感主题系统
  *
- * 1. ink-ivory (默认 · 墨玉双色): 深石墨黑侧栏 + 纯净冷灰画布 + 1px 清晰白卡 + 深钴蓝主色
- * 2. alabaster (暖瓷雅灰): 建筑感暖石画布 + 象牙白卡 + 深松青主色
+ * 1. ink-ivory (默认 · 云岩钴蓝): 建筑感冷雾岩灰侧栏 + 柔和浅灰画布 + 1px 纯白卡片 + 深钴蓝主色
+ * 2. alabaster (暖瓷雅灰): 温润暖石侧栏与画布 + 象牙白卡 + 深松青主色
  * 3. obsidian  (曜石暗夜): 极简深曜石控制台 + 顶部微高光边 + 冰川蓝主色
  * 4. midnight  (深海岩蓝): 低疲劳深岩蓝工作台 + 柔和晴蓝主色
  *
@@ -10,111 +10,121 @@
  */
 :root,
 :root[data-theme="ink-ivory"] {
-  /* 60-30-10 表面与画布 */
-  --wbx-canvas-bg: #F4F5F7;
-  --wbx-canvas-image: none;
-  --wbx-bg: #F4F5F7;
-  --wbx-bg-subtle: #EFF1F5;
+  /* 60-30-10 表面与画布：微冷矿石雾画布 -> 瓷雾侧栏 -> 纯白工作台（阶差 ≤ 4.5%） */
+  --wbx-canvas-bg: #EEF1F6;
+  --wbx-canvas-image:
+    radial-gradient(1200px 440px at 62% -14%, rgba(30, 64, 175, 0.055), transparent 68%),
+    radial-gradient(760px 360px at 8% -6%, rgba(15, 23, 42, 0.028), transparent 60%);
+  --wbx-bg: #EEF1F6;
+  --wbx-bg-subtle: #E6EBF2;
   --wbx-surface: #FFFFFF;
   --wbx-surface-solid: #FFFFFF;
   --wbx-surface-elevated: #FFFFFF;
-  --wbx-surface-subtle: #F8F9FB;
+  --wbx-surface-subtle: #F8FAFC;
   --wbx-surface-glass: rgba(255, 255, 255, 0.92);
-  --wbx-surface-glass-strong: rgba(255, 255, 255, 0.97);
-  --wbx-surface-muted: #EFF1F5;
-  --wbx-surface-hover: #F5F7FA;
-  --wbx-surface-active: rgba(37, 99, 235, 0.08);
+  --wbx-surface-glass-strong: rgba(255, 255, 255, 0.98);
+  --wbx-surface-muted: #EEF2F7;
+  --wbx-surface-hover: #F3F6FB;
+  --wbx-surface-active: rgba(30, 73, 184, 0.075);
   --wbx-input-bg: #FFFFFF;
-  --wbx-table-head-bg: #F7F8FA;
-  --wbx-table-row-hover: #F5F7FB;
+  --wbx-table-head-bg: #F6F8FB;
+  --wbx-table-row-hover: #F3F6FB;
   --wbx-backdrop: rgba(15, 23, 42, 0.42);
 
-  /* 文字色阶（高清晰企业金融对比度） */
-  --wbx-text: #111827;
-  --wbx-text-secondary: #4B5563;
-  --wbx-text-muted: #6B7280;
-  --wbx-text-subtle: #8B95A5;
+  /* 文字色阶（高清晰金融终端对比度） */
+  --wbx-text: #0F172A;
+  --wbx-text-secondary: #475569;
+  --wbx-text-muted: #64748B;
+  --wbx-text-subtle: #8B97A8;
 
   /* 清晰 1px 建筑结构线 */
-  --wbx-border: rgba(15, 23, 42, 0.085);
-  --wbx-border-strong: rgba(15, 23, 42, 0.15);
-  --wbx-border-glass: rgba(15, 23, 42, 0.08);
-  --wbx-border-focus: #2563EB;
+  --wbx-border: rgba(15, 23, 42, 0.075);
+  --wbx-border-strong: rgba(15, 23, 42, 0.135);
+  --wbx-border-glass: rgba(15, 23, 42, 0.075);
+  --wbx-border-focus: #1E49B8;
 
-  /* 10% 品牌主色：沉稳深钴蓝 */
-  --wbx-primary: #2563EB;
-  --wbx-primary-bright: #3B82F6;
-  --wbx-primary-hover: #1D4ED8;
-  --wbx-primary-soft: rgba(37, 99, 235, 0.085);
-  --wbx-primary-soft-hover: rgba(37, 99, 235, 0.14);
-  --wbx-primary-border: rgba(37, 99, 235, 0.28);
-  --wbx-primary-solid: #2563EB;
-  --wbx-primary-solid-hover: #1D4ED8;
+  /* 10% 品牌主色：沉静普鲁士钴蓝（去廉价模板亮蓝感，克制且高级） */
+  --wbx-primary: #1E49B8;
+  --wbx-primary-bright: #3B66D6;
+  --wbx-primary-hover: #163A98;
+  --wbx-primary-soft: rgba(30, 73, 184, 0.055);
+  --wbx-primary-soft-hover: rgba(30, 73, 184, 0.105);
+  --wbx-primary-border: rgba(30, 73, 184, 0.24);
+  --wbx-selected-border: rgba(30, 73, 184, 0.44);
+  --wbx-primary-solid: #1B43AB;
+  --wbx-primary-solid-hover: #14358C;
   --wbx-primary-text: #FFFFFF;
-  --wbx-primary-btn-bg: linear-gradient(180deg, #2B6BF3 0%, #1D58D8 100%);
-  --wbx-primary-btn-hover: linear-gradient(180deg, #2563EB 0%, #1E40AF 100%);
-  --wbx-primary-btn-border: #1D4ED8;
-  --wbx-primary-shadow: 0 4px 12px -2px rgba(37, 99, 235, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  --wbx-primary-btn-bg: linear-gradient(180deg, #1F4CC0 0%, #173C9E 100%);
+  --wbx-primary-btn-hover: linear-gradient(180deg, #1A42AD 0%, #123185 100%);
+  --wbx-primary-btn-border: #163893;
+  --wbx-primary-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.14),
+    0 6px 16px -4px rgba(27, 67, 171, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
   --wb-accent: var(--wbx-primary);
 
-  /* 左侧深石墨黑导航栏（墨玉双色灵魂） */
-  --wbx-sidebar-bg: linear-gradient(180deg, #12161F 0%, #0E121A 100%);
-  --wbx-sidebar-border: rgba(255, 255, 255, 0.07);
-  --wbx-sidebar-shadow: 0 14px 36px -14px rgba(15, 23, 42, 0.32), 0 4px 12px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  --wbx-sidebar-divider: rgba(255, 255, 255, 0.07);
-  --wbx-sidebar-title: #F8FAFC;
-  --wbx-sidebar-sub: #8A94A6;
-  --wbx-sidebar-group: #6E788B;
-  --wbx-sidebar-item: #B7C0CE;
-  --wbx-sidebar-item-hover-bg: rgba(255, 255, 255, 0.065);
-  --wbx-sidebar-item-hover: #F8FAFC;
-  --wbx-sidebar-item-active-bg: rgba(59, 130, 246, 0.18);
-  --wbx-sidebar-item-active-border: rgba(96, 165, 250, 0.34);
-  --wbx-sidebar-item-active: #FFFFFF;
-  --wbx-sidebar-icon: #7D8799;
-  --wbx-sidebar-icon-active: #60A5FA;
-  --wbx-sidebar-badge-bg: rgba(96, 165, 250, 0.16);
-  --wbx-sidebar-badge-text: #93C5FD;
-  --wbx-sidebar-res-bg: rgba(255, 255, 255, 0.045);
-  --wbx-sidebar-res-border: rgba(255, 255, 255, 0.08);
-  --wbx-sidebar-res-label: #94A3B8;
-  --wbx-sidebar-res-val: #F1F5F9;
+  /* 左侧瓷雾岩灰导航栏（清透建筑质感，与纯白舞台和微冷画布自然过渡、零割裂） */
+  --wbx-sidebar-bg: linear-gradient(180deg, #F9FBFE 0%, #F3F6FB 100%);
+  --wbx-sidebar-border: rgba(15, 23, 42, 0.075);
+  --wbx-sidebar-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.03),
+    0 8px 22px -12px rgba(15, 23, 42, 0.065),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --wbx-sidebar-divider: rgba(15, 23, 42, 0.065);
+  --wbx-sidebar-title: #0F172A;
+  --wbx-sidebar-sub: #64748B;
+  --wbx-sidebar-group: #8592A6;
+  --wbx-sidebar-item: #3B4759;
+  --wbx-sidebar-item-hover-bg: rgba(15, 23, 42, 0.042);
+  --wbx-sidebar-item-hover: #0F172A;
+  --wbx-sidebar-item-active-bg: #FFFFFF;
+  --wbx-sidebar-item-active-border: rgba(15, 23, 42, 0.085);
+  --wbx-sidebar-item-active: #0F172A;
+  --wbx-sidebar-active-shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 3px 8px -3px rgba(15, 23, 42, 0.05);
+  --wbx-sidebar-icon: #738297;
+  --wbx-sidebar-icon-active: #1E49B8;
+  --wbx-sidebar-badge-bg: rgba(15, 23, 42, 0.06);
+  --wbx-sidebar-badge-text: #334155;
+  --wbx-sidebar-res-bg: rgba(255, 255, 255, 0.86);
+  --wbx-sidebar-res-border: rgba(15, 23, 42, 0.075);
+  --wbx-sidebar-res-label: #64748B;
+  --wbx-sidebar-res-val: #0F172A;
 
-  /* 品牌 SVG 徽标令牌（适配墨玉深侧栏） */
-  --wbx-logo-bg: rgba(255, 255, 255, 0.07);
-  --wbx-logo-border: rgba(255, 255, 255, 0.14);
+  /* 品牌 SVG 徽标：深曜石底配云白+钴蓝线框，在浅瓷侧栏中形成精致视觉锚点 */
+  --wbx-logo-bg: #111827;
+  --wbx-logo-border: rgba(15, 23, 42, 0.22);
   --wbx-logo-ink: #F8FAFC;
   --wbx-logo-accent: #60A5FA;
   --wbx-logo-muted: #94A3B8;
 
   /* 顶栏令牌 */
-  --wbx-topbar-bg: rgba(255, 255, 255, 0.94);
-  --wbx-topbar-border: rgba(15, 23, 42, 0.08);
-  --wbx-topbar-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  --wbx-topbar-bg: rgba(255, 255, 255, 0.92);
+  --wbx-topbar-border: rgba(15, 23, 42, 0.075);
+  --wbx-topbar-shadow: 0 1px 2px rgba(15, 23, 42, 0.03), 0 6px 16px -10px rgba(15, 23, 42, 0.055);
 
   /* 四大平台专属语义色 */
-  --wbx-plat-fengshen: #2563EB;
-  --wbx-plat-fengshen-soft: rgba(37, 99, 235, 0.085);
-  --wbx-plat-fengshen-border: rgba(37, 99, 235, 0.24);
+  --wbx-plat-fengshen: #1E49B8;
+  --wbx-plat-fengshen-soft: rgba(30, 73, 184, 0.07);
+  --wbx-plat-fengshen-border: rgba(30, 73, 184, 0.22);
 
-  --wbx-plat-lanorange: #D97706;
+  --wbx-plat-lanorange: #C26A08;
   --wbx-plat-lanorange-soft: #FFFBEB;
   --wbx-plat-lanorange-border: #FDE68A;
 
-  --wbx-plat-payout: #059669;
+  --wbx-plat-payout: #047857;
   --wbx-plat-payout-soft: #ECFDF5;
   --wbx-plat-payout-border: #A7F3D0;
 
-  --wbx-plat-xiaoxiang: #7C3AED;
+  --wbx-plat-xiaoxiang: #6D28D9;
   --wbx-plat-xiaoxiang-soft: #F5F3FF;
   --wbx-plat-xiaoxiang-border: #DDD6FE;
 
   /* 语义状态五元组 */
-  --wbx-success: #059669;
+  --wbx-success: #047857;
   --wbx-success-soft: #ECFDF5;
   --wbx-success-border: #A7F3D0;
 
-  --wbx-warn: #D97706;
+  --wbx-warn: #B45309;
   --wbx-warn-soft: #FFFBEB;
   --wbx-warn-border: #FDE68A;
 
@@ -122,12 +132,12 @@
   --wbx-danger-soft: #FEF2F2;
   --wbx-danger-border: #FECACA;
 
-  --wbx-progress: #2563EB;
-  --wbx-progress-soft: rgba(37, 99, 235, 0.085);
-  --wbx-progress-border: rgba(37, 99, 235, 0.24);
+  --wbx-progress: #1E49B8;
+  --wbx-progress-soft: rgba(30, 73, 184, 0.075);
+  --wbx-progress-border: rgba(30, 73, 184, 0.22);
 
-  --wbx-neutral: #4B5563;
-  --wbx-neutral-soft: #F1F3F6;
+  --wbx-neutral: #475569;
+  --wbx-neutral-soft: #EEF2F7;
   --wbx-neutral-border: rgba(15, 23, 42, 0.11);
 
   /* 排版字体栈与字号阶梯 */
@@ -169,10 +179,10 @@
   --wbx-blur-card: none;
 
   --wbx-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
-  --wbx-shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.04), 0 4px 14px -4px rgba(15, 23, 42, 0.045);
-  --wbx-shadow-md: 0 8px 24px -6px rgba(15, 23, 42, 0.08), 0 2px 6px -2px rgba(15, 23, 42, 0.035);
+  --wbx-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.035), 0 6px 18px -10px rgba(15, 23, 42, 0.075);
+  --wbx-shadow-md: 0 10px 26px -8px rgba(15, 23, 42, 0.09), 0 2px 6px -2px rgba(15, 23, 42, 0.04);
   --wbx-shadow-pop: 0 20px 44px -12px rgba(15, 23, 42, 0.16), 0 4px 12px -4px rgba(15, 23, 42, 0.06);
-  --wbx-focus: 0 0 0 3px rgba(37, 99, 235, 0.22);
+  --wbx-focus: 0 0 0 3px rgba(30, 73, 184, 0.2);
 
   /* 交互动效时长 */
   --wbx-dur-fast: 150ms;
@@ -243,6 +253,7 @@
   --wbx-primary-soft: rgba(15, 118, 110, 0.09);
   --wbx-primary-soft-hover: rgba(15, 118, 110, 0.15);
   --wbx-primary-border: rgba(15, 118, 110, 0.28);
+  --wbx-selected-border: rgba(15, 118, 110, 0.46);
   --wbx-primary-solid: #0F766E;
   --wbx-primary-solid-hover: #115E59;
   --wbx-primary-text: #FFFFFF;
@@ -265,6 +276,7 @@
   --wbx-sidebar-item-active-bg: #FCFBF8;
   --wbx-sidebar-item-active-border: rgba(15, 118, 110, 0.26);
   --wbx-sidebar-item-active: #0F766E;
+  --wbx-sidebar-active-shadow: 0 1px 3px rgba(28, 25, 23, 0.06);
   --wbx-sidebar-icon: #78716C;
   --wbx-sidebar-icon-active: #0F766E;
   --wbx-sidebar-badge-bg: rgba(15, 118, 110, 0.12);
@@ -340,6 +352,7 @@
   --wbx-primary-soft: rgba(56, 189, 248, 0.13);
   --wbx-primary-soft-hover: rgba(56, 189, 248, 0.2);
   --wbx-primary-border: rgba(56, 189, 248, 0.34);
+  --wbx-selected-border: rgba(56, 189, 248, 0.52);
   --wbx-primary-solid: #0284C7;
   --wbx-primary-solid-hover: #0369A1;
   --wbx-primary-text: #FFFFFF;
@@ -361,6 +374,7 @@
   --wbx-sidebar-item-active-bg: rgba(56, 189, 248, 0.14);
   --wbx-sidebar-item-active-border: rgba(56, 189, 248, 0.32);
   --wbx-sidebar-item-active: #E0F2FE;
+  --wbx-sidebar-active-shadow: var(--wbx-shadow-xs);
   --wbx-sidebar-icon: #778399;
   --wbx-sidebar-icon-active: #38BDF8;
   --wbx-sidebar-badge-bg: rgba(56, 189, 248, 0.16);
@@ -462,6 +476,7 @@
   --wbx-primary-soft: rgba(96, 165, 250, 0.14);
   --wbx-primary-soft-hover: rgba(96, 165, 250, 0.22);
   --wbx-primary-border: rgba(96, 165, 250, 0.36);
+  --wbx-selected-border: rgba(96, 165, 250, 0.54);
   --wbx-primary-solid: #2563EB;
   --wbx-primary-solid-hover: #1D4ED8;
   --wbx-primary-text: #FFFFFF;
@@ -483,6 +498,7 @@
   --wbx-sidebar-item-active-bg: rgba(96, 165, 250, 0.16);
   --wbx-sidebar-item-active-border: rgba(96, 165, 250, 0.34);
   --wbx-sidebar-item-active: #EFF6FF;
+  --wbx-sidebar-active-shadow: var(--wbx-shadow-xs);
   --wbx-sidebar-icon: #7E92B0;
   --wbx-sidebar-icon-active: #60A5FA;
   --wbx-sidebar-badge-bg: rgba(96, 165, 250, 0.18);
