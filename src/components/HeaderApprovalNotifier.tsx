@@ -353,7 +353,7 @@ export function HeaderApprovalNotifier({
                   待审 {pendingCount}
                 </span>
               </div>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-[var(--wbx-text-muted)] mt-0.5">
                 {isLanorangeLoggedIn
                   ? `${actorLabel ? `账号：${actorLabel} · ` : ''}可同意 ${eligibleCount} 条${
                       lastCheckedAt ? ` · 更新于 ${lastCheckedAt}` : ''

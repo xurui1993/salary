@@ -105,20 +105,20 @@ export const PayrollPreparation = React.memo(function PayrollPreparation({value,
     <details className="wb-advanced"><summary>资料准备性能记录</summary><PayrollPerformancePanel value={value.performance} /></details>
     <div className="flex items-center justify-between flex-wrap gap-2">
       <div>
-        <h3 className="font-medium text-slate-900">资料准备 · {{pending_download: '待准备', preparing: '准备中', waiting_materials: '等待处理', ready: '已就绪', calculating: '核算中', calculated: '已核算'}[value.status] || value.status}</h3>
-        <p className="text-xs text-slate-500">{value.mode === 'xiaoxiang' ? '美团灯塔 · 自动获取本批次资料' : `淘宝闪购 · 月账单 ${value.plan.month} 整月（风神 + 蓝橙联动）`}</p>
+        <h3 className="font-medium text-[var(--wbx-text)]">资料准备 · {{pending_download: '待准备', preparing: '准备中', waiting_materials: '等待处理', ready: '已就绪', calculating: '核算中', calculated: '已核算'}[value.status] || value.status}</h3>
+        <p className="text-xs text-[var(--wbx-text-muted)]">{value.mode === 'xiaoxiang' ? '美团灯塔 · 自动获取本批次资料' : `淘宝闪购 · 月账单 ${value.plan.month} 整月（风神 + 蓝橙联动）`}</p>
       </div>
 
       {/* 快捷搜素与状态筛选栏 */}
       <div className="flex items-center gap-2 text-xs">
         <div className="relative">
-          <Search className="w-3.5 h-3.5 absolute left-2.5 top-2 text-slate-400" />
+          <Search className="w-3.5 h-3.5 absolute left-2.5 top-2 text-[var(--wbx-text-subtle)]" />
           <input
             type="text"
             placeholder="搜资料名称..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="pl-7 pr-2 py-1 text-xs border border-slate-200 rounded-lg bg-white w-32 focus:outline-hidden focus:ring-1 focus:ring-blue-500"
+            className="pl-7 pr-2 py-1 text-xs border border-[var(--wbx-border)] rounded-lg bg-[var(--wbx-surface)] w-32 focus:outline-hidden focus:ring-1 focus:ring-[var(--wbx-primary-soft)]"
           />
         </div>
         {Object.entries(value.items).some(([kind, item]) => kind !== 'delivery_fee' && !['ready', 'omitted'].includes(item.status)) && (
@@ -126,7 +126,7 @@ export const PayrollPreparation = React.memo(function PayrollPreparation({value,
             type="button"
             disabled={pending}
             onClick={() => setConfirmOmitAll(true)}
-            className="px-2.5 py-1 text-xs font-semibold rounded-lg border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 flex items-center gap-1 shrink-0"
+            className="px-2.5 py-1 text-xs font-semibold rounded-lg border border-[var(--wbx-warn-border)] bg-[var(--wbx-warn-soft)] text-[var(--wbx-warn)] hover:bg-[var(--wbx-warn-soft)] flex items-center gap-1 shrink-0"
             title="仅作用于本批次可选缺项，确认后标注为未提供"
           >
             本批次可选缺项均不提供
@@ -187,7 +187,7 @@ export const PayrollPreparation = React.memo(function PayrollPreparation({value,
       {filterStatus === 'pending' && requiredMissing > 0 && optionalMissing > 0 && <button type="button" className="wb-button" aria-expanded={showOptional} onClick={()=>setShowOptional(v=>!v)}>{showOptional ? '收起可选缺项' : `展开可选待处理资料（${optionalMissing}）`}</button>}
       <div className="space-y-2 mt-2">
         {filteredItems.length === 0 ? (
-          <p className="text-xs text-slate-400 py-4 text-center">{filterStatus === 'pending' && !missing ? '缺项已处理；本次操作齐套后继续核算，已就绪资料可切换筛选查看。' : '无匹配资料项'}</p>
+          <p className="text-xs text-[var(--wbx-text-subtle)] py-4 text-center">{filterStatus === 'pending' && !missing ? '缺项已处理；本次操作齐套后继续核算，已就绪资料可切换筛选查看。' : '无匹配资料项'}</p>
         ) : (
           filteredItems.map(([kind, item]) => {
             const sysTag = inferDatasetSystemTag(kind, value.mode);
@@ -200,8 +200,8 @@ export const PayrollPreparation = React.memo(function PayrollPreparation({value,
                 <div className="wb-checklist-header">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className={`wb-sys-badge is-${sysKey}`}>{sysTag}</span>
-                    <span className="font-semibold text-sm text-slate-900">{item.label}</span>
-                    <span className={`text-[11px] px-1.5 py-0.5 rounded font-mono ${isRequired ? 'bg-rose-50 text-rose-600 border border-rose-200' : 'bg-slate-100 text-slate-600'}`}>
+                    <span className="font-semibold text-sm text-[var(--wbx-text)]">{item.label}</span>
+                    <span className={`text-[11px] px-1.5 py-0.5 rounded font-mono ${isRequired ? 'bg-[var(--wbx-danger-soft)] text-[var(--wbx-danger)] border border-[var(--wbx-danger-border)]' : 'bg-[var(--wbx-surface-muted)] text-[var(--wbx-text-secondary)]'}`}>
                       {isRequired ? '必需资料' : '可选'}
                     </span>
                   </div>
@@ -213,7 +213,7 @@ export const PayrollPreparation = React.memo(function PayrollPreparation({value,
 
                 {item.error && item.status === 'failed' && /登录|认证|会话|权限/.test(item.error) && <button type="button" className="wb-button" onClick={() => window.dispatchEvent(new CustomEvent('workbench:connections',{detail:sysKey === 'dengta' ? 'xiaoxiang' : sysKey}))}>检查平台连接</button>}
                 {item.error && item.status === 'failed' && (
-                  <p className="text-xs text-rose-700 bg-rose-50/80 p-2 rounded border border-rose-200">{item.error}</p>
+                  <p className="text-xs text-[var(--wbx-danger)] bg-[var(--wbx-danger-soft)] p-2 rounded border border-[var(--wbx-danger-border)]">{item.error}</p>
                 )}
 
                 {!busy && (item.status === 'failed' || (value.status === 'pending_download' && item.status === 'pending')) && (
@@ -244,11 +244,11 @@ export const PayrollPreparation = React.memo(function PayrollPreparation({value,
                     </label>
                     {!isRequired && (
                       confirmOmitKind === kind ? (
-                        <div className="inline-flex items-center gap-1.5 bg-amber-50 border border-amber-300 p-1 rounded text-xs">
-                          <span className="text-amber-800">确认不提供？核算将标注缺失</span>
+                        <div className="inline-flex items-center gap-1.5 bg-[var(--wbx-warn-soft)] border border-[var(--wbx-warn-border)] p-1 rounded text-xs">
+                          <span className="text-[var(--wbx-warn)]">确认不提供？核算将标注缺失</span>
                           <button
                             type="button"
-                            className="text-xs text-rose-600 font-semibold px-1.5 py-0.5 rounded hover:bg-rose-100"
+                            className="text-xs text-[var(--wbx-danger)] font-semibold px-1.5 py-0.5 rounded hover:bg-[var(--wbx-danger-soft)]"
                             disabled={pending}
                             onClick={() => {
                               setConfirmOmitKind(null);
@@ -259,7 +259,7 @@ export const PayrollPreparation = React.memo(function PayrollPreparation({value,
                           </button>
                           <button
                             type="button"
-                            className="text-xs text-slate-500 px-1 py-0.5 rounded hover:bg-slate-100"
+                            className="text-xs text-[var(--wbx-text-muted)] px-1 py-0.5 rounded hover:bg-[var(--wbx-surface-hover)]"
                             onClick={() => setConfirmOmitKind(null)}
                           >
                             取消
@@ -268,7 +268,7 @@ export const PayrollPreparation = React.memo(function PayrollPreparation({value,
                       ) : (
                         <button
                           type="button"
-                          className="wb-link text-xs text-slate-500 hover:text-slate-700"
+                          className="wb-link text-xs text-[var(--wbx-text-muted)] hover:text-[var(--wbx-text-secondary)]"
                           disabled={pending}
                           onClick={() => setConfirmOmitKind(kind)}
                         >
@@ -285,11 +285,11 @@ export const PayrollPreparation = React.memo(function PayrollPreparation({value,
       </div>
     </details>
 
-    {error && <p role="alert" className="text-sm text-rose-600">{error}</p>}
+    {error && <p role="alert" className="text-sm text-[var(--wbx-danger)]">{error}</p>}
     {!busy && value.status === 'pending_download' && <div className="wb-action-bar"><span className="wb-muted">{value.plan.city} · {missing} 项待准备</span><button className="wb-primary" disabled={pending} onClick={onContinue}>下载本批次缺项</button><button className="wb-button" disabled={pending} onClick={() => void findReusable()}>查找本批次可复用资料</button></div>}
     {reusable && <div className="wb-reusable"><p className="wb-muted">仅列出城市、周期完全匹配且已完成的资料。引用后保留来源及文件校验记录。</p>{!reusable.length && <p className="wb-muted">暂无符合条件的已有资料，可下载或手动补传。</p>}{reusable.map(file => <div className="wb-row wb-space" key={`${file.run_id}:${file.file_id}`}><span className="wb-file-name">{file.name}<small className="block wb-muted">{file.created_at}</small></span><button className="wb-button" disabled={pending} onClick={() => void reuse(file)}>引用此文件到本批次</button></div>)}</div>}
     {!busy && value.status === 'ready' && <div className="wb-action-bar"><span className="wb-muted">资料已就绪 · 核对本次扣款金额和站点归属</span><button disabled={pending} onClick={onContinue} className="wb-primary">确认扣款清单</button></div>}
-    {!busy && value.status === 'preparing' && <button disabled={pending} onClick={onContinue} className="rounded border border-blue-600 text-blue-700 bg-blue-50 px-4 py-2">继续检查原下载任务</button>}
+    {!busy && value.status === 'preparing' && <button disabled={pending} onClick={onContinue} className="rounded border border-blue-600 text-[var(--wbx-primary)] bg-[var(--wbx-primary-soft)] px-4 py-2">继续检查原下载任务</button>}
     {value.jobs.length > 0 && <details className="wb-advanced"><summary>资料处理记录</summary><p className="wb-muted">关联下载：{value.jobs.map(id => id.slice(0, 6).toUpperCase()).join('、')}。认证与恢复沿用原任务。</p></details>}
   </section>;
 });

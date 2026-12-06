@@ -427,7 +427,7 @@ export function SourceLoginPanel({
       <div className="wb-auth-session wbx-auth-panel">
         <div className="wb-auth-progress wbx-auth-progress-card" role="status">
           <div className="wbx-auth-progress-card__head">
-            <Loader2 size={18} className="wbx-fs-spin text-[#00AEEC]" />
+            <Loader2 size={18} className="wbx-fs-spin text-[var(--wbx-primary)]" />
             <p className="wb-auth-progress-title">
               {submitted?.account
                 ? `企业账号 ${submitted.account} 已提交，正在验证并跳转…`
@@ -674,7 +674,7 @@ export function SourceLoginPanel({
 
           {!fields.length ? (
             <div className="wbx-auth-empty-form" role="status">
-              <Loader2 size={18} className="wbx-fs-spin text-[#00AEEC]" />
+              <Loader2 size={18} className="wbx-fs-spin text-[var(--wbx-primary)]" />
               <p className="wb-muted">
                 {source === 'xiaoxiang' && desktop.form_detection === 'not_detected'
                   ? '正在等待官方登录页面就绪；如窗口已关闭，请重新点击登录（灯塔登录已保留，无需重新发送短信）。'

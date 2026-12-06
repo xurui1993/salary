@@ -84,6 +84,12 @@ import {
   detectScreenEnvironment,
 } from './lib/displayAdaptation';
 import { HeaderAccountBar, WorkspaceInspectBanner } from './components/HeaderAccountBar';
+import { HeaderThemeSwitcher } from './components/HeaderThemeSwitcher';
+import {
+  useWorkbenchTheme,
+  type ResolvedTheme,
+  type ThemePreference,
+} from './lib/theme';
 import {
   fetchWorkspaceSession,
   hasModulePermission,
@@ -119,6 +125,11 @@ const KeepAliveStage = React.memo(
 );
 
 export default function App() {
+  const {
+    preference: themePreference,
+    resolvedTheme,
+    setPreference: setThemePreference,
+  } = useWorkbenchTheme();
   const [session, setSession] = useState<WorkspaceSessionState | null>(null);
   const [loadingSession, setLoadingSession] = useState(true);
   const [sessionBootError, setSessionBootError] = useState(false);
@@ -217,6 +228,9 @@ export default function App() {
       session={session}
       onSessionUpdate={setSession}
       onRefreshSession={refreshSession}
+      themePreference={themePreference}
+      resolvedTheme={resolvedTheme}
+      onSelectTheme={setThemePreference}
     />
   );
 }
@@ -225,10 +239,16 @@ function AuthenticatedWorkbench({
   session,
   onSessionUpdate,
   onRefreshSession,
+  themePreference,
+  resolvedTheme,
+  onSelectTheme,
 }: {
   session: WorkspaceSessionState;
   onSessionUpdate: React.Dispatch<React.SetStateAction<WorkspaceSessionState | null>>;
   onRefreshSession: () => Promise<void>;
+  themePreference: ThemePreference;
+  resolvedTheme: ResolvedTheme;
+  onSelectTheme: (next: ThemePreference) => void;
 }) {
   const currentUser = session.user!;
   const globalConfig = useGlobalWorkbenchConfig();
@@ -1909,6 +1929,12 @@ function AuthenticatedWorkbench({
                     />
                   )}
 
+                  <HeaderThemeSwitcher
+                    preference={themePreference}
+                    resolvedTheme={resolvedTheme}
+                    onSelect={onSelectTheme}
+                  />
+
                   <HeaderAccountBar
                     user={currentUser}
                     workspaces={session.workspaces}
@@ -1980,22 +2006,22 @@ function AuthenticatedWorkbench({
               }}
             />
             {missingCityTeams.length > 0 && (
-              <section className="mb-4 rounded-xl border border-amber-300 bg-amber-50/95 p-4 shadow-xs" role="alert" aria-label="未匹配城市团队警告">
+              <section className="mb-4 rounded-xl border border-[var(--wbx-warn-border)] bg-[var(--wbx-warn-soft)] p-4 shadow-xs" role="alert" aria-label="未匹配城市团队警告">
                 <div className="flex items-center justify-between mb-2">
                   <div className="flex items-center gap-2">
-                    <span className="text-amber-600 font-bold text-base">⚠️</span>
-                    <h3 className="text-sm font-bold text-slate-900">发现未匹配城市团队</h3>
+                    <span className="text-[var(--wbx-warn)] font-bold text-base">⚠️</span>
+                    <h3 className="text-sm font-bold text-[var(--wbx-text)]">发现未匹配城市团队</h3>
                   </div>
                   <button 
                     onClick={handleCancelMissingCities}
-                    className="p-1 rounded-lg hover:bg-amber-100 text-slate-500 text-xs"
+                    className="p-1 rounded-lg hover:bg-[var(--wbx-warn-soft)] text-[var(--wbx-text-muted)] text-xs"
                     title="取消并关闭"
                   >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
                 
-                <p className="text-xs mb-3 text-slate-600">
+                <p className="text-xs mb-3 text-[var(--wbx-text-secondary)]">
                   检测到以下团队在配置文件中没有对应的城市映射，请手动指定其归属城市以继续核算流程：
                 </p>
                 <p className="wb-muted">{directoryMessage}</p>
@@ -2003,8 +2029,8 @@ function AuthenticatedWorkbench({
 
                 <div className="flex flex-col gap-2 max-h-48 overflow-y-auto custom-scrollbar pr-1 mb-3">
                   {missingCityTeams.map((team) => (
-                    <div key={team} className="p-2.5 rounded-lg border flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white border-amber-200">
-                      <span className="text-xs font-medium break-all text-slate-800">
+                    <div key={team} className="p-2.5 rounded-lg border flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-[var(--wbx-surface)] border-[var(--wbx-warn-border)]">
+                      <span className="text-xs font-medium break-all text-[var(--wbx-text)]">
                         {team}
                       </span>
                       
@@ -2016,7 +2042,7 @@ function AuthenticatedWorkbench({
                             [team]: e.target.value
                           }));
                         }}
-                        className="text-xs rounded-md border px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-sky-700 max-w-full sm:max-w-[200px] border-slate-300 bg-white text-slate-800"
+                        className="text-xs rounded-md border px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-sky-700 max-w-full sm:max-w-[200px] border-[var(--wbx-border-strong)] bg-[var(--wbx-surface)] text-[var(--wbx-text)]"
                       >
                         <option value="">-- 请选择城市 --</option>
                         {directoryCities.map((city) => (
@@ -2029,10 +2055,10 @@ function AuthenticatedWorkbench({
                   ))}
                 </div>
 
-                <div className="flex justify-end gap-2 pt-2 border-t border-amber-200">
+                <div className="flex justify-end gap-2 pt-2 border-t border-[var(--wbx-warn-border)]">
                   <button
                     onClick={handleCancelMissingCities}
-                    className="px-3 py-1.5 text-xs font-medium rounded-lg text-slate-600 bg-white border border-slate-300 hover:bg-slate-50"
+                    className="px-3 py-1.5 text-xs font-medium rounded-lg text-[var(--wbx-text-secondary)] bg-[var(--wbx-surface)] border border-[var(--wbx-border-strong)] hover:bg-[var(--wbx-surface-hover)]"
                   >
                     取消
                   </button>
@@ -2041,8 +2067,8 @@ function AuthenticatedWorkbench({
                     disabled={missingCityTeams.some(team => !missingCityMap[team])}
                     className={`px-3 py-1.5 text-xs font-semibold rounded-lg ${
                       missingCityTeams.some(team => !missingCityMap[team])
-                        ? 'opacity-50 cursor-not-allowed bg-slate-200 text-slate-400'
-                        : 'bg-sky-700 hover:bg-sky-800 text-white'
+                        ? 'opacity-50 cursor-not-allowed bg-[var(--wbx-surface-muted)] text-[var(--wbx-text-subtle)]'
+                        : 'bg-[var(--wbx-primary-solid)] hover:bg-[var(--wbx-primary-solid-hover)] text-white'
                     }`}
                   >
                     确认并继续执行
@@ -2451,16 +2477,16 @@ function AuthenticatedWorkbench({
       {toastMsg && (
         <div className="fixed top-5 right-5 z-[9999] pointer-events-none transition-all animate-in fade-in slide-in-from-top-2">
           <div className={`pointer-events-auto px-4 py-3 rounded-xl border shadow-xl text-xs font-semibold flex items-center gap-2.5 ${
-            toastMsg.type === 'error' ? 'bg-rose-50 border-rose-200 text-rose-900' :
-            toastMsg.type === 'warn' ? 'bg-amber-50 border-amber-200 text-amber-900' :
-            'bg-emerald-50 border-emerald-200 text-emerald-900'
+            toastMsg.type === 'error' ? 'bg-[var(--wbx-danger-soft)] border-[var(--wbx-danger-border)] text-rose-900' :
+            toastMsg.type === 'warn' ? 'bg-[var(--wbx-warn-soft)] border-[var(--wbx-warn-border)] text-[var(--wbx-warn)]' :
+            'bg-[var(--wbx-success-soft)] border-[var(--wbx-success-border)] text-emerald-900'
           }`}>
             <span>{toastMsg.type === 'error' ? '✕' : toastMsg.type === 'warn' ? '⚠' : '✓'}</span>
             <span>{toastMsg.text}</span>
             {toastMsg.actionLabel && toastMsg.onAction && (
               <button
                 type="button"
-                className="ml-1 px-2 py-0.5 rounded-md bg-white/85 border border-current/20 hover:bg-white text-[11px] font-semibold cursor-pointer"
+                className="ml-1 px-2 py-0.5 rounded-md bg-[var(--wbx-surface)] border border-current/20 hover:bg-[var(--wbx-surface-hover)] text-[11px] font-semibold cursor-pointer"
                 onClick={() => {
                   const act = toastMsg.onAction;
                   setToastMsg(null);

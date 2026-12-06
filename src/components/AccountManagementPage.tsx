@@ -90,7 +90,7 @@ interface AccountManagementPageProps {
 }
 
 const INPUT_BASE =
-  'w-full h-8 rounded-lg border border-slate-200/90 bg-white px-2.5 text-[12.5px] text-[#18191C] placeholder:text-[#9499A0] transition duration-150 focus:outline-none focus-visible:outline-none focus:border-[#00AEEC] focus:ring-2 focus:ring-[#00AEEC]/15';
+  'w-full h-8 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] px-2.5 text-[12.5px] text-[var(--wbx-text)] placeholder:text-[var(--wbx-text-subtle)] transition duration-150 focus:outline-none focus-visible:outline-none focus:border-[var(--wbx-primary)] focus:ring-2 focus:ring-[var(--wbx-primary-soft)]';
 
 const PERMISSION_ICONS: Record<PermissionKey, React.ComponentType<{ className?: string }>> = {
   collection: Download,
@@ -115,10 +115,10 @@ const AUDIT_CATEGORY_OPTIONS: { key: AuditCategory; label: string }[] = [
 ];
 
 const AUDIT_CATEGORY_TONE: Record<Exclude<AuditCategory, 'all'>, string> = {
-  auth: 'text-sky-700',
-  permission: 'text-indigo-700',
-  workspace: 'text-emerald-700',
-  security: 'text-rose-700',
+  auth: 'text-[var(--wbx-primary)]',
+  permission: 'text-[var(--wbx-primary)]',
+  workspace: 'text-[var(--wbx-success)]',
+  security: 'text-[var(--wbx-danger)]',
 };
 
 const MEMBER_STATUS_OPTIONS: {
@@ -150,11 +150,11 @@ function CompactSwitch({
       disabled={disabled}
       onClick={onToggle}
       className={`relative inline-flex h-[18px] w-[32px] shrink-0 items-center rounded-full transition-colors duration-150 ${
-        checked ? 'bg-[#00AEEC]' : 'bg-slate-200'
+        checked ? 'bg-[var(--wbx-primary-solid)]' : 'bg-[var(--wbx-surface-muted)]'
       } ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
     >
       <span
-        className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform duration-150 ${
+        className={`inline-block h-3.5 w-3.5 rounded-full bg-[var(--wbx-surface)] shadow-xs transition-transform duration-150 ${
           checked ? 'translate-x-[16px]' : 'translate-x-[2px]'
         }`}
       />
@@ -187,10 +187,10 @@ function PermissionMatrix({
         return (
           <div key={group.id} className="space-y-1.5">
             <div className="flex items-center justify-between px-0.5">
-              <span className="text-[11px] font-semibold tracking-wide text-slate-500">
+              <span className="text-[11px] font-semibold tracking-wide text-[var(--wbx-text-muted)]">
                 {group.title}
               </span>
-              <span className="text-[11px] font-medium tabular-nums text-slate-400">
+              <span className="text-[11px] font-medium tabular-nums text-[var(--wbx-text-subtle)]">
                 {groupEnabled}/{group.items.length}
               </span>
             </div>
@@ -217,16 +217,16 @@ function PermissionMatrix({
                     }}
                     className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-lg border text-left transition duration-150 ${
                       enabled
-                        ? 'bg-white border-sky-200/85 hover:border-sky-300'
-                        : 'bg-slate-50/60 border-slate-200/70 hover:bg-white hover:border-slate-300/80'
+                        ? 'bg-[var(--wbx-surface)] border-[var(--wbx-primary-border)] hover:border-[var(--wbx-primary-border)]'
+                        : 'bg-[var(--wbx-surface-subtle)] border-[var(--wbx-border)] hover:bg-[var(--wbx-surface-hover)] hover:border-[var(--wbx-border-strong)]'
                     } ${disabled ? 'opacity-70 cursor-default' : 'cursor-pointer'}`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <span
                         className={`w-6 h-6 rounded-md flex items-center justify-center shrink-0 transition-colors ${
                           enabled
-                            ? 'bg-sky-50 text-[#008EC4]'
-                            : 'bg-slate-100 text-slate-400'
+                            ? 'bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)]'
+                            : 'bg-[var(--wbx-surface-muted)] text-[var(--wbx-text-subtle)]'
                         }`}
                       >
                         <Icon className="w-3.5 h-3.5" />
@@ -235,18 +235,18 @@ function PermissionMatrix({
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span
                             className={`text-[12.5px] font-semibold leading-tight truncate ${
-                              enabled ? 'text-[#18191C]' : 'text-slate-600'
+                              enabled ? 'text-[var(--wbx-text)]' : 'text-[var(--wbx-text-secondary)]'
                             }`}
                           >
                             {item.label}
                           </span>
                           {item.globallyPaused && (
-                            <span className="text-[10px] font-medium text-amber-600 shrink-0">
+                            <span className="text-[10px] font-medium text-[var(--wbx-warn)] shrink-0">
                               全局已暂停
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] text-slate-400 leading-tight truncate mt-0.5">
+                        <div className="text-[11px] text-[var(--wbx-text-subtle)] leading-tight truncate mt-0.5">
                           {item.description}
                         </div>
                       </div>
@@ -254,11 +254,11 @@ function PermissionMatrix({
                     <span
                       aria-hidden="true"
                       className={`relative inline-flex h-[18px] w-[32px] shrink-0 items-center rounded-full transition-colors duration-150 ${
-                        enabled ? 'bg-[#00AEEC]' : 'bg-slate-200'
+                        enabled ? 'bg-[var(--wbx-primary-solid)]' : 'bg-[var(--wbx-surface-muted)]'
                       }`}
                     >
                       <span
-                        className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform duration-150 ${
+                        className={`inline-block h-3.5 w-3.5 rounded-full bg-[var(--wbx-surface)] shadow-xs transition-transform duration-150 ${
                           enabled ? 'translate-x-[16px]' : 'translate-x-[2px]'
                         }`}
                       />
@@ -754,36 +754,36 @@ export function AccountManagementPage({
       {/* 紧凑单行顶栏：标题 + 内联指标 + 刷新 / 新建成员 */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 px-0.5">
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 min-w-0">
-          <h1 className="text-[17px] font-semibold tracking-tight text-[#18191C] leading-none">
+          <h1 className="text-[17px] font-semibold tracking-tight text-[var(--wbx-text)] leading-none">
             用户权限分配
           </h1>
-          <span className="hidden sm:inline-block h-3.5 w-px bg-slate-200 self-center" aria-hidden="true" />
-          <p className="text-[12px] text-[#61666D] tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <span className="hidden sm:inline-block h-3.5 w-px bg-[var(--wbx-surface-muted)] self-center" aria-hidden="true" />
+          <p className="text-[12px] text-[var(--wbx-text-secondary)] tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
             <span>
-              成员 <strong className="font-semibold text-[#18191C]">{users.length}</strong>
+              成员 <strong className="font-semibold text-[var(--wbx-text)]">{users.length}</strong>
             </span>
-            <span className="text-slate-300" aria-hidden="true">·</span>
+            <span className="text-[var(--wbx-text-subtle)]" aria-hidden="true">·</span>
             <span>
-              启用 <strong className="font-semibold text-emerald-700">{activeMemberCount}</strong>
+              启用 <strong className="font-semibold text-[var(--wbx-success)]">{activeMemberCount}</strong>
             </span>
             {disabledMemberCount > 0 && (
               <>
-                <span className="text-slate-300" aria-hidden="true">·</span>
+                <span className="text-[var(--wbx-text-subtle)]" aria-hidden="true">·</span>
                 <span>
-                  停用 <strong className="font-semibold text-slate-600">{disabledMemberCount}</strong>
+                  停用 <strong className="font-semibold text-[var(--wbx-text-secondary)]">{disabledMemberCount}</strong>
                 </span>
               </>
             )}
-            <span className="text-slate-300" aria-hidden="true">·</span>
+            <span className="text-[var(--wbx-text-subtle)]" aria-hidden="true">·</span>
             <span>
               共享通道{' '}
-              <strong className="font-semibold text-[#0086C4]">
+              <strong className="font-semibold text-[var(--wbx-primary)]">
                 {sharedPlatformCount}/{PLATFORM_CHANNEL_CATALOG.length}
               </strong>
             </span>
-            <span className="text-slate-300" aria-hidden="true">·</span>
+            <span className="text-[var(--wbx-text-subtle)]" aria-hidden="true">·</span>
             <span>
-              审计 <strong className="font-semibold text-[#18191C]">{auditEvents.length}</strong>
+              审计 <strong className="font-semibold text-[var(--wbx-text)]">{auditEvents.length}</strong>
             </span>
           </p>
         </div>
@@ -794,7 +794,7 @@ export function AccountManagementPage({
             disabled={refreshing || loading}
             onClick={() => void loadData(true)}
             aria-label="刷新用户权限数据"
-            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200/90 bg-white hover:bg-slate-50 text-[12px] font-medium text-[#4E5969] transition cursor-pointer disabled:opacity-55 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-hover)] text-[12px] font-medium text-[var(--wbx-text-secondary)] transition cursor-pointer disabled:opacity-55 whitespace-nowrap shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             刷新
@@ -802,7 +802,7 @@ export function AccountManagementPage({
           <button
             type="button"
             onClick={openCreateModal}
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#00AEEC] hover:bg-[#009CD6] text-white text-[12px] font-semibold transition cursor-pointer shadow-xs whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--wbx-primary-solid)] hover:bg-[var(--wbx-primary-solid-hover)] text-white text-[12px] font-semibold transition cursor-pointer shadow-xs whitespace-nowrap shrink-0"
           >
             <UserPlus className="w-3.5 h-3.5" />
             新建成员
@@ -812,14 +812,14 @@ export function AccountManagementPage({
 
       {/* 单层高纯净白主容器 */}
       <div
-        className={`rounded-xl border border-slate-200/85 bg-white ${
+        className={`rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface)] ${
           activeTab === 'allocations' ? 'overflow-visible' : 'overflow-hidden'
         }`}
       >
         {/* 合并工具栏：成员权限 / 通道与模块分配 / 审计日志 + 搜索筛选 */}
-        <div className="px-3.5 py-2 border-b border-slate-100 bg-slate-50/45 rounded-t-xl flex flex-wrap items-center justify-between gap-2.5">
+        <div className="px-3.5 py-2 border-b border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] rounded-t-xl flex flex-wrap items-center justify-between gap-2.5">
           <div
-            className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100/85 border border-slate-200/60"
+            className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--wbx-surface-muted)] border border-[var(--wbx-border)]"
             role="tablist"
             aria-label="权限分配视图"
           >
@@ -830,12 +830,12 @@ export function AccountManagementPage({
               onClick={() => setActiveTab('members')}
               className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[12px] font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === 'members'
-                  ? 'bg-white text-[#18191C] shadow-xs font-semibold'
-                  : 'text-[#61666D] hover:text-[#18191C]'
+                  ? 'bg-[var(--wbx-surface)] text-[var(--wbx-text)] shadow-xs font-semibold'
+                  : 'text-[var(--wbx-text-secondary)] hover:text-[var(--wbx-text)]'
               }`}
             >
               成员权限
-              <span className="text-[11px] tabular-nums text-slate-400">
+              <span className="text-[11px] tabular-nums text-[var(--wbx-text-subtle)]">
                 {users.length}
               </span>
             </button>
@@ -846,12 +846,12 @@ export function AccountManagementPage({
               onClick={() => setActiveTab('allocations')}
               className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[12px] font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === 'allocations'
-                  ? 'bg-white text-[#18191C] shadow-xs font-semibold'
-                  : 'text-[#61666D] hover:text-[#18191C]'
+                  ? 'bg-[var(--wbx-surface)] text-[var(--wbx-text)] shadow-xs font-semibold'
+                  : 'text-[var(--wbx-text-secondary)] hover:text-[var(--wbx-text)]'
               }`}
             >
               通道与模块分配
-              <span className="text-[11px] tabular-nums text-slate-400">
+              <span className="text-[11px] tabular-nums text-[var(--wbx-text-subtle)]">
                 {sharedPlatformCount}/{PLATFORM_CHANNEL_CATALOG.length}
               </span>
             </button>
@@ -862,12 +862,12 @@ export function AccountManagementPage({
               onClick={() => setActiveTab('audit')}
               className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[12px] font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === 'audit'
-                  ? 'bg-white text-[#18191C] shadow-xs font-semibold'
-                  : 'text-[#61666D] hover:text-[#18191C]'
+                  ? 'bg-[var(--wbx-surface)] text-[var(--wbx-text)] shadow-xs font-semibold'
+                  : 'text-[var(--wbx-text-secondary)] hover:text-[var(--wbx-text)]'
               }`}
             >
               审计日志
-              <span className="text-[11px] tabular-nums text-slate-400">
+              <span className="text-[11px] tabular-nums text-[var(--wbx-text-subtle)]">
                 {auditEvents.length}
               </span>
             </button>
@@ -876,7 +876,7 @@ export function AccountManagementPage({
           {activeTab === 'members' && (
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative w-48 sm:w-56">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-3.5 h-3.5 text-[var(--wbx-text-subtle)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={searchQuery}
@@ -890,14 +890,14 @@ export function AccountManagementPage({
                     type="button"
                     aria-label="清空成员搜索"
                     onClick={() => setSearchQuery('')}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--wbx-text-subtle)] hover:text-[var(--wbx-text-secondary)] cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
                 )}
               </div>
 
-              <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100/80 border border-slate-200/60">
+              <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--wbx-surface-muted)] border border-[var(--wbx-border)]">
                 {MEMBER_STATUS_OPTIONS.map(opt => (
                   <button
                     key={opt.key}
@@ -905,8 +905,8 @@ export function AccountManagementPage({
                     onClick={() => setStatusFilter(opt.key)}
                     className={`h-7 px-2.5 rounded-md text-[11.5px] font-medium transition cursor-pointer ${
                       statusFilter === opt.key
-                        ? 'bg-white text-[#0086C4] font-semibold shadow-xs'
-                        : 'text-slate-500 hover:text-slate-800'
+                        ? 'bg-[var(--wbx-surface)] text-[var(--wbx-primary)] font-semibold shadow-xs'
+                        : 'text-[var(--wbx-text-muted)] hover:text-[var(--wbx-text)]'
                     }`}
                   >
                     {opt.label}
@@ -919,7 +919,7 @@ export function AccountManagementPage({
           {activeTab === 'allocations' && (
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative w-48 sm:w-56">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-3.5 h-3.5 text-[var(--wbx-text-subtle)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={allocationQuery}
@@ -933,7 +933,7 @@ export function AccountManagementPage({
                     type="button"
                     aria-label="清空通道搜索"
                     onClick={() => setAllocationQuery('')}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--wbx-text-subtle)] hover:text-[var(--wbx-text-secondary)] cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -944,7 +944,7 @@ export function AccountManagementPage({
                 type="button"
                 disabled={allocationSaving || !hasCustomAllocations}
                 onClick={() => setConfirmResetAllocations(true)}
-                className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200/90 bg-white hover:bg-slate-50 text-[12px] font-medium text-[#4E5969] transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-hover)] text-[12px] font-medium text-[var(--wbx-text-secondary)] transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 恢复默认分配
@@ -955,7 +955,7 @@ export function AccountManagementPage({
           {activeTab === 'audit' && (
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative w-48 sm:w-56">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-3.5 h-3.5 text-[var(--wbx-text-subtle)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={auditQuery}
@@ -969,14 +969,14 @@ export function AccountManagementPage({
                     type="button"
                     aria-label="清空日志搜索"
                     onClick={() => setAuditQuery('')}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--wbx-text-subtle)] hover:text-[var(--wbx-text-secondary)] cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
                 )}
               </div>
 
-              <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100/80 border border-slate-200/60">
+              <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--wbx-surface-muted)] border border-[var(--wbx-border)]">
                 {AUDIT_CATEGORY_OPTIONS.map(opt => (
                   <button
                     key={opt.key}
@@ -984,8 +984,8 @@ export function AccountManagementPage({
                     onClick={() => setAuditCategory(opt.key)}
                     className={`h-7 px-2 rounded-md text-[11.5px] font-medium transition cursor-pointer ${
                       auditCategory === opt.key
-                        ? 'bg-white text-[#0086C4] font-semibold shadow-xs'
-                        : 'text-slate-500 hover:text-slate-800'
+                        ? 'bg-[var(--wbx-surface)] text-[var(--wbx-primary)] font-semibold shadow-xs'
+                        : 'text-[var(--wbx-text-muted)] hover:text-[var(--wbx-text)]'
                     }`}
                   >
                     {opt.label}
@@ -998,20 +998,20 @@ export function AccountManagementPage({
 
         {/* 加载态 */}
         {loading ? (
-          <div className="py-16 text-center text-[13px] text-slate-400">
+          <div className="py-16 text-center text-[13px] text-[var(--wbx-text-subtle)]">
             正在加载成员与权限配置…
           </div>
         ) : activeTab === 'members' ? (
           /* ===================== 视图一：左右分栏紧致权限分配工作区 ===================== */
           filteredMembers.length === 0 ? (
             <div className="py-14 px-6 text-center space-y-2.5">
-              <div className="w-9 h-9 rounded-lg bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
+              <div className="w-9 h-9 rounded-lg bg-[var(--wbx-surface-muted)] text-[var(--wbx-text-subtle)] flex items-center justify-center mx-auto">
                 <Users className="w-4.5 h-4.5" />
               </div>
-              <div className="text-[13px] font-medium text-[#18191C]">
+              <div className="text-[13px] font-medium text-[var(--wbx-text)]">
                 未找到匹配的成员账号
               </div>
-              <p className="text-[12px] text-slate-400">
+              <p className="text-[12px] text-[var(--wbx-text-subtle)]">
                 可调整筛选条件或点击右上角「新建成员」直接开通账号。
               </p>
               {(searchQuery || statusFilter !== 'all') && (
@@ -1021,26 +1021,26 @@ export function AccountManagementPage({
                     setSearchQuery('');
                     setStatusFilter('all');
                   }}
-                  className="inline-flex items-center h-7 px-3 rounded-lg border border-slate-200 text-[12px] text-[#0086C4] hover:bg-sky-50 cursor-pointer"
+                  className="inline-flex items-center h-7 px-3 rounded-lg border border-[var(--wbx-border)] text-[12px] text-[var(--wbx-primary)] hover:bg-[var(--wbx-primary-soft-hover)] cursor-pointer"
                 >
                   重置筛选
                 </button>
               )}
             </div>
           ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_380px] xl:grid-cols-[minmax(0,1.18fr)_430px] divide-y lg:divide-y-0 lg:divide-x divide-slate-100">
+            <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_380px] xl:grid-cols-[minmax(0,1.18fr)_430px] divide-y lg:divide-y-0 lg:divide-x divide-[var(--wbx-border)]">
               {/* 左侧：紧致高密度成员列表 */}
               <div className="min-w-0 overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="border-b border-slate-100 bg-slate-50/55 text-[11px] font-semibold text-slate-500">
+                    <tr className="border-b border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] text-[11px] font-semibold text-[var(--wbx-text-muted)]">
                       <th className="py-2 pl-4 pr-2 font-semibold">成员账号</th>
                       <th className="py-2 px-2.5 font-semibold">权限概览</th>
                       <th className="py-2 px-2.5 font-semibold w-[76px] text-center">状态</th>
                       <th className="py-2 pl-2 pr-3.5 font-semibold w-[56px] text-right">分配</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100/90">
+                  <tbody className="divide-y divide-[var(--wbx-border)]">
                     {filteredMembers.map(user => {
                       const isSelf = user.id === currentUserId;
                       const isAdmin = user.role === 'admin';
@@ -1064,8 +1064,8 @@ export function AccountManagementPage({
                           onClick={() => handleSelectMember(user.id)}
                           className={`group transition-colors cursor-pointer ${
                             isSelected
-                              ? 'bg-[#00AEEC]/[0.06]'
-                              : 'hover:bg-slate-50/75'
+                              ? 'bg-[var(--wbx-primary-solid)]/[0.06]'
+                              : 'hover:bg-[var(--wbx-surface-hover)]'
                           }`}
                         >
                           {/* 成员账号（无角色预设标签） */}
@@ -1074,10 +1074,10 @@ export function AccountManagementPage({
                               <div
                                 className={`w-7 h-7 rounded-lg flex items-center justify-center text-[12px] font-semibold shrink-0 ${
                                   isAdmin
-                                    ? 'bg-sky-50 text-[#008EC4] border border-sky-200/70'
+                                    ? 'bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] border border-[var(--wbx-primary-border)]'
                                     : user.enabled
-                                      ? 'bg-slate-100 text-slate-700'
-                                      : 'bg-slate-100 text-slate-400'
+                                      ? 'bg-[var(--wbx-surface-muted)] text-[var(--wbx-text-secondary)]'
+                                      : 'bg-[var(--wbx-surface-muted)] text-[var(--wbx-text-subtle)]'
                                 }`}
                               >
                                 {(user.display_name || user.username).slice(0, 1).toUpperCase()}
@@ -1091,22 +1091,22 @@ export function AccountManagementPage({
                                       handleSelectMember(user.id);
                                     }}
                                     className={`text-[13px] font-semibold truncate text-left cursor-pointer ${
-                                      isSelected ? 'text-[#007BB5]' : 'text-[#18191C]'
+                                      isSelected ? 'text-[var(--wbx-primary)]' : 'text-[var(--wbx-text)]'
                                     }`}
                                   >
                                     {user.display_name}
                                   </button>
                                   {isSelf && (
-                                    <span className="text-[10.5px] font-medium text-emerald-600 shrink-0">
+                                    <span className="text-[10.5px] font-medium text-[var(--wbx-success)] shrink-0">
                                       当前
                                     </span>
                                   )}
                                 </div>
-                                <div className="flex items-center gap-1.5 text-[11.5px] text-slate-400 mt-0.5 min-w-0">
+                                <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--wbx-text-subtle)] mt-0.5 min-w-0">
                                   <span className="font-mono truncate">@{user.username}</span>
                                   {user.note && (
                                     <>
-                                      <span className="text-slate-300">·</span>
+                                      <span className="text-[var(--wbx-text-subtle)]">·</span>
                                       <span className="truncate max-w-[140px]">{user.note}</span>
                                     </>
                                   )}
@@ -1127,22 +1127,22 @@ export function AccountManagementPage({
                                         idx < enabledCount
                                           ? enabledCount === visiblePermissionKeys.length
                                             ? 'bg-emerald-500'
-                                            : 'bg-[#00AEEC]'
-                                          : 'bg-slate-200/90'
+                                            : 'bg-[var(--wbx-primary-solid)]'
+                                          : 'bg-[var(--wbx-surface-muted)]'
                                       }`}
                                     />
                                   ))}
                                 </div>
-                                <span className="text-[11.5px] font-semibold tabular-nums text-slate-600">
+                                <span className="text-[11.5px] font-semibold tabular-nums text-[var(--wbx-text-secondary)]">
                                   {enabledCount}/{visiblePermissionKeys.length}
                                 </span>
                                 {dirty && (
-                                  <span className="text-[10.5px] font-medium text-amber-600">
+                                  <span className="text-[10.5px] font-medium text-[var(--wbx-warn)]">
                                     未保存
                                   </span>
                                 )}
                               </div>
-                              <div className="text-[11px] text-slate-400 truncate max-w-[260px]">
+                              <div className="text-[11px] text-[var(--wbx-text-subtle)] truncate max-w-[260px]">
                                 {isAdmin
                                   ? '全模块与共享通道权限'
                                   : enabledLabels.length > 0
@@ -1167,12 +1167,12 @@ export function AccountManagementPage({
                                 />
                               </div>
                             ) : (
-                              <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                              <span className="inline-flex items-center gap-1 text-[11px] text-[var(--wbx-text-subtle)]">
                                 <span
                                   className={`w-1.5 h-1.5 rounded-full ${
                                     user.status === 'active'
                                       ? 'bg-emerald-500'
-                                      : 'bg-slate-300'
+                                      : 'bg-[var(--wbx-border-strong)]'
                                   }`}
                                 />
                                 {user.status === 'active' ? '常驻' : getStatusLabel(user.status)}
@@ -1185,8 +1185,8 @@ export function AccountManagementPage({
                             <span
                               className={`inline-flex items-center justify-end gap-0.5 text-[11.5px] font-medium ${
                                 isSelected
-                                  ? 'text-[#0086C4]'
-                                  : 'text-slate-300 group-hover:text-slate-500'
+                                  ? 'text-[var(--wbx-primary)]'
+                                  : 'text-[var(--wbx-text-subtle)] group-hover:text-[var(--wbx-text-muted)]'
                               }`}
                             >
                               <ChevronRight className="w-4 h-4" />
@@ -1202,17 +1202,17 @@ export function AccountManagementPage({
               {/* 右侧：常驻一体化权限分配面板 */}
               {selectedUser && selectedDraft && (
                 <div
-                  className="flex flex-col bg-slate-50/25 min-w-0"
+                  className="flex flex-col bg-[var(--wbx-surface-subtle)] min-w-0"
                   data-testid="permission-inspector"
                 >
                   {/* 面板身份头 */}
-                  <div className="px-4 py-3 bg-white border-b border-slate-100 flex items-start justify-between gap-2">
+                  <div className="px-4 py-3 bg-[var(--wbx-surface)] border-b border-[var(--wbx-border)] flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 min-w-0">
-                        <h2 className="text-[14px] font-semibold text-[#18191C] truncate">
+                        <h2 className="text-[14px] font-semibold text-[var(--wbx-text)] truncate">
                           {selectedUser.display_name}
                         </h2>
-                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 shrink-0">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--wbx-text-muted)] shrink-0">
                           <span
                             className={`w-1.5 h-1.5 rounded-full ${
                               selectedUser.status === 'active'
@@ -1223,9 +1223,9 @@ export function AccountManagementPage({
                           {getStatusLabel(selectedUser.status)}
                         </span>
                       </div>
-                      <p className="text-[11.5px] text-slate-400 mt-0.5 truncate">
+                      <p className="text-[11.5px] text-[var(--wbx-text-subtle)] mt-0.5 truncate">
                         <span className="font-mono">@{selectedUser.username}</span>
-                        <span className="mx-1.5 text-slate-300">·</span>
+                        <span className="mx-1.5 text-[var(--wbx-text-subtle)]">·</span>
                         <span>{getWorkspaceDisplayLabel(selectedUser.workspace_id)}</span>
                       </p>
                     </div>
@@ -1240,8 +1240,8 @@ export function AccountManagementPage({
                           }}
                           className={`inline-flex items-center gap-1 h-7 px-2 rounded-md border text-[11.5px] font-medium transition cursor-pointer ${
                             showResetPassword
-                              ? 'border-sky-200 bg-sky-50 text-[#0086C4]'
-                              : 'border-slate-200/85 bg-white text-slate-600 hover:bg-slate-50'
+                              ? 'border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)]'
+                              : 'border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface-hover)]'
                           }`}
                         >
                           <KeyRound className="w-3 h-3" />
@@ -1254,7 +1254,7 @@ export function AccountManagementPage({
                           disabled={busyKey === `sync:${selectedUser.id}`}
                           onClick={() => void handleSyncDefaultConfig(selectedUser)}
                           title="将管理员主空间的站点默认扣款配置同步给该成员"
-                          className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-slate-200/85 bg-white hover:bg-slate-50 text-[11.5px] font-medium text-slate-600 transition cursor-pointer disabled:opacity-50"
+                          className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-hover)] text-[11.5px] font-medium text-[var(--wbx-text-secondary)] transition cursor-pointer disabled:opacity-50"
                         >
                           <CopyCheck className="w-3 h-3" />
                           {busyKey === `sync:${selectedUser.id}` ? '同步中' : '同步扣款'}
@@ -1267,10 +1267,10 @@ export function AccountManagementPage({
                   {showResetPassword && canResetSelectedPwd && (
                     <form
                       onSubmit={e => void handleResetPasswordSubmit(e)}
-                      className="px-4 py-2.5 bg-sky-50/45 border-b border-sky-100/80 space-y-2"
+                      className="px-4 py-2.5 bg-[var(--wbx-primary-soft)] border-b border-[var(--wbx-primary-border)] space-y-2"
                     >
                       <div className="flex items-center justify-between">
-                        <span className="text-[11.5px] font-semibold text-[#18191C]">
+                        <span className="text-[11.5px] font-semibold text-[var(--wbx-text)]">
                           重置 {selectedUser.display_name} 的登录密码
                         </span>
                         <button
@@ -1279,7 +1279,7 @@ export function AccountManagementPage({
                             setShowResetPassword(false);
                             setResetPwdValue('');
                           }}
-                          className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                          className="text-[var(--wbx-text-subtle)] hover:text-[var(--wbx-text-secondary)] cursor-pointer"
                           aria-label="取消重置密码"
                         >
                           <X className="w-3.5 h-3.5" />
@@ -1299,7 +1299,7 @@ export function AccountManagementPage({
                             type="button"
                             onClick={() => setResetPwdVisible(v => !v)}
                             aria-label={resetPwdVisible ? '隐藏密码' : '显示密码'}
-                            className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--wbx-text-subtle)] hover:text-[var(--wbx-text-secondary)] cursor-pointer"
                           >
                             {resetPwdVisible ? (
                               <EyeOff className="w-3.5 h-3.5" />
@@ -1311,7 +1311,7 @@ export function AccountManagementPage({
                         <button
                           type="submit"
                           disabled={busyKey === `pwd:${selectedUser.id}` || resetPwdValue.trim().length < 6}
-                          className="h-8 px-3 rounded-lg bg-[#00AEEC] hover:bg-[#009CD6] text-white text-[12px] font-semibold transition cursor-pointer disabled:opacity-50 shrink-0"
+                          className="h-8 px-3 rounded-lg bg-[var(--wbx-primary-solid)] hover:bg-[var(--wbx-primary-solid-hover)] text-white text-[12px] font-semibold transition cursor-pointer disabled:opacity-50 shrink-0"
                         >
                           {busyKey === `pwd:${selectedUser.id}` ? '保存中' : '确认'}
                         </button>
@@ -1321,30 +1321,30 @@ export function AccountManagementPage({
 
                   {/* 纯权限开关快捷栏：全选 / 清空（已移除角色预设标签） */}
                   {isSelectedEditable ? (
-                    <div className="px-4 py-2 bg-slate-50/60 border-b border-slate-100 flex items-center justify-between gap-2">
-                      <span className="text-[11.5px] font-medium text-slate-500">
+                    <div className="px-4 py-2 bg-[var(--wbx-surface-subtle)] border-b border-[var(--wbx-border)] flex items-center justify-between gap-2">
+                      <span className="text-[11.5px] font-medium text-[var(--wbx-text-muted)]">
                         自由勾选该成员可访问的模块与共享通道
                       </span>
                       <div className="flex items-center gap-2 text-[11px] shrink-0">
                         <button
                           type="button"
                           onClick={() => batchSetUserPermissions(selectedUser.id, true)}
-                          className="text-[#0086C4] hover:underline font-medium cursor-pointer"
+                          className="text-[var(--wbx-primary)] hover:underline font-medium cursor-pointer"
                         >
                           全选
                         </button>
-                        <span className="text-slate-300">/</span>
+                        <span className="text-[var(--wbx-text-subtle)]">/</span>
                         <button
                           type="button"
                           onClick={() => batchSetUserPermissions(selectedUser.id, false)}
-                          className="text-slate-500 hover:text-slate-800 hover:underline font-medium cursor-pointer"
+                          className="text-[var(--wbx-text-muted)] hover:text-[var(--wbx-text)] hover:underline font-medium cursor-pointer"
                         >
                           清空
                         </button>
                       </div>
                     </div>
                   ) : (
-                    <div className="px-4 py-2 bg-sky-50/40 border-b border-sky-100/70 flex items-center gap-2 text-[11.5px] text-[#007BB5]">
+                    <div className="px-4 py-2 bg-[var(--wbx-primary-soft)] border-b border-[var(--wbx-primary-border)] flex items-center gap-2 text-[11.5px] text-[var(--wbx-primary)]">
                       <Lock className="w-3.5 h-3.5 shrink-0" />
                       <span>
                         主机管理员默认拥有全部 {visiblePermissionKeys.length} 项模块与共享通道权限
@@ -1370,10 +1370,10 @@ export function AccountManagementPage({
                   </div>
 
                   {/* 底部操作栏 */}
-                  <div className="px-4 py-2.5 bg-white border-t border-slate-100 flex items-center justify-between gap-2">
-                    <div className="text-[11.5px] text-slate-500 tabular-nums">
+                  <div className="px-4 py-2.5 bg-[var(--wbx-surface)] border-t border-[var(--wbx-border)] flex items-center justify-between gap-2">
+                    <div className="text-[11.5px] text-[var(--wbx-text-muted)] tabular-nums">
                       已开通{' '}
-                      <strong className="font-semibold text-[#18191C]">
+                      <strong className="font-semibold text-[var(--wbx-text)]">
                         {isSelectedEditable
                           ? countEnabledPermissions(
                               selectedDraft.permissions,
@@ -1383,7 +1383,7 @@ export function AccountManagementPage({
                       </strong>
                       /{visiblePermissionKeys.length} 项
                       {selectedDirty && (
-                        <span className="ml-2 text-amber-600 font-medium">· 待保存</span>
+                        <span className="ml-2 text-[var(--wbx-warn)] font-medium">· 待保存</span>
                       )}
                     </div>
 
@@ -1393,7 +1393,7 @@ export function AccountManagementPage({
                           <button
                             type="button"
                             onClick={() => resetUserDraft(selectedUser)}
-                            className="inline-flex items-center gap-1 h-7.5 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[12px] font-medium text-slate-600 transition cursor-pointer"
+                            className="inline-flex items-center gap-1 h-7.5 px-2.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-hover)] text-[12px] font-medium text-[var(--wbx-text-secondary)] transition cursor-pointer"
                           >
                             <RotateCcw className="w-3 h-3" />
                             还原
@@ -1403,14 +1403,14 @@ export function AccountManagementPage({
                           type="button"
                           disabled={!selectedDirty || busyKey === `save:${selectedUser.id}`}
                           onClick={() => void handleSavePermissions(selectedUser)}
-                          className="inline-flex items-center gap-1 h-7.5 px-3 rounded-lg bg-[#00AEEC] hover:bg-[#009CD6] text-white text-[12px] font-semibold transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                          className="inline-flex items-center gap-1 h-7.5 px-3 rounded-lg bg-[var(--wbx-primary-solid)] hover:bg-[var(--wbx-primary-solid-hover)] text-white text-[12px] font-semibold transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                         >
                           <Save className="w-3.5 h-3.5" />
                           {busyKey === `save:${selectedUser.id}` ? '保存中…' : '保存权限'}
                         </button>
                       </div>
                     ) : (
-                      <span className="text-[11.5px] text-slate-400">全权限账号</span>
+                      <span className="text-[11.5px] text-[var(--wbx-text-subtle)]">全权限账号</span>
                     )}
                   </div>
                 </div>
@@ -1434,11 +1434,11 @@ export function AccountManagementPage({
           /* ===================== 视图三：紧凑安全审计日志表 ===================== */
           filteredAuditEvents.length === 0 ? (
             <div className="py-14 px-6 text-center space-y-2">
-              <div className="w-9 h-9 rounded-lg bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
+              <div className="w-9 h-9 rounded-lg bg-[var(--wbx-surface-muted)] text-[var(--wbx-text-subtle)] flex items-center justify-center mx-auto">
                 <Clock className="w-4.5 h-4.5" />
               </div>
-              <div className="text-[13px] font-medium text-[#18191C]">暂无匹配的审计记录</div>
-              <p className="text-[12px] text-slate-400">
+              <div className="text-[13px] font-medium text-[var(--wbx-text)]">暂无匹配的审计记录</div>
+              <p className="text-[12px] text-[var(--wbx-text-subtle)]">
                 账号登录、权限调整与密码重置等操作会自动记录在此。
               </p>
             </div>
@@ -1446,24 +1446,24 @@ export function AccountManagementPage({
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-100 bg-slate-50/55 text-[11px] font-semibold text-slate-500">
+                  <tr className="border-b border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] text-[11px] font-semibold text-[var(--wbx-text-muted)]">
                     <th className="py-2 pl-4 pr-3 w-[165px]">时间</th>
                     <th className="py-2 px-3 w-[140px]">操作人</th>
                     <th className="py-2 px-3 w-[200px]">操作事件</th>
                     <th className="py-2 pl-3 pr-4">目标与结果</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100/90 text-[12.5px]">
+                <tbody className="divide-y divide-[var(--wbx-border)] text-[12.5px]">
                   {filteredAuditEvents.slice(0, 120).map(evt => {
                     const meta = formatAuditAction(evt.action);
                     const targetLabel = resolveAuditTargetLabel(evt.run_id, users);
                     const detailLabel = formatAuditDetail(evt.detail);
                     return (
-                      <tr key={evt.id} className="hover:bg-slate-50/65 transition-colors">
-                        <td className="py-2 pl-4 pr-3 font-mono text-[11.5px] text-slate-400 tabular-nums whitespace-nowrap">
+                      <tr key={evt.id} className="hover:bg-[var(--wbx-surface-hover)] transition-colors">
+                        <td className="py-2 pl-4 pr-3 font-mono text-[11.5px] text-[var(--wbx-text-subtle)] tabular-nums whitespace-nowrap">
                           {formatAuditTime(evt.time)}
                         </td>
-                        <td className="py-2 px-3 font-medium text-[#18191C] whitespace-nowrap">
+                        <td className="py-2 px-3 font-medium text-[var(--wbx-text)] whitespace-nowrap">
                           {evt.username || 'system'}
                         </td>
                         <td className="py-2 px-3 whitespace-nowrap">
@@ -1471,15 +1471,15 @@ export function AccountManagementPage({
                             {meta.label}
                           </span>
                         </td>
-                        <td className="py-2 pl-3 pr-4 text-slate-600">
+                        <td className="py-2 pl-3 pr-4 text-[var(--wbx-text-secondary)]">
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                             {targetLabel !== '—' && (
-                              <span className="font-medium text-[#18191C]">{targetLabel}</span>
+                              <span className="font-medium text-[var(--wbx-text)]">{targetLabel}</span>
                             )}
                             {targetLabel !== '—' && detailLabel !== '—' && (
-                              <span className="text-slate-300">·</span>
+                              <span className="text-[var(--wbx-text-subtle)]">·</span>
                             )}
-                            <span className="text-slate-500">{detailLabel}</span>
+                            <span className="text-[var(--wbx-text-muted)]">{detailLabel}</span>
                           </div>
                         </td>
                       </tr>
@@ -1496,16 +1496,16 @@ export function AccountManagementPage({
       {createOpen &&
         createPortal(
           <div
-            className="fixed inset-0 z-[1000] flex items-center justify-center bg-slate-900/40 backdrop-blur-[2px] p-4"
+            className="fixed inset-0 z-[1000] flex items-center justify-center bg-[var(--wbx-backdrop)] backdrop-blur-[2px] p-4"
             role="dialog"
             aria-modal="true"
             aria-label="新建成员账号"
           >
-            <div className="w-full max-w-[540px] max-h-[90vh] flex flex-col rounded-2xl bg-white border border-slate-200/90 shadow-xl overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+            <div className="w-full max-w-[540px] max-h-[90vh] flex flex-col rounded-2xl bg-[var(--wbx-surface)] border border-[var(--wbx-border)] shadow-xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-[var(--wbx-border)] flex items-center justify-between">
                 <div>
-                  <h3 className="text-[14.5px] font-semibold text-[#18191C]">新建成员账号</h3>
-                  <p className="text-[11.5px] text-slate-400 mt-0.5">
+                  <h3 className="text-[14.5px] font-semibold text-[var(--wbx-text)]">新建成员账号</h3>
+                  <p className="text-[11.5px] text-[var(--wbx-text-subtle)] mt-0.5">
                     设置登录账号与初始密码，并直接勾选开放的业务模块与共享通道权限
                   </p>
                 </div>
@@ -1513,7 +1513,7 @@ export function AccountManagementPage({
                   type="button"
                   aria-label="关闭新建成员弹窗"
                   onClick={() => setCreateOpen(false)}
-                  className="p-1 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600 cursor-pointer"
+                  className="p-1 rounded-lg text-[var(--wbx-text-subtle)] hover:bg-[var(--wbx-surface-hover)] hover:text-[var(--wbx-text-secondary)] cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -1525,15 +1525,15 @@ export function AccountManagementPage({
               >
                 <div className="px-5 py-4 space-y-3.5 overflow-y-auto">
                   {createError && (
-                    <div className="px-3 py-2 rounded-lg bg-rose-50 border border-rose-200/80 text-[12px] text-rose-700">
+                    <div className="px-3 py-2 rounded-lg bg-[var(--wbx-danger-soft)] border border-[var(--wbx-danger-border)] text-[12px] text-[var(--wbx-danger)]">
                       {createError}
                     </div>
                   )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <label className="space-y-1 block">
-                      <span className="text-[11.5px] font-medium text-slate-600">
-                        登录账号 <span className="text-rose-500">*</span>
+                      <span className="text-[11.5px] font-medium text-[var(--wbx-text-secondary)]">
+                        登录账号 <span className="text-[var(--wbx-danger)]">*</span>
                       </span>
                       <input
                         type="text"
@@ -1545,7 +1545,7 @@ export function AccountManagementPage({
                       />
                     </label>
                     <label className="space-y-1 block">
-                      <span className="text-[11.5px] font-medium text-slate-600">显示名称</span>
+                      <span className="text-[11.5px] font-medium text-[var(--wbx-text-secondary)]">显示名称</span>
                       <input
                         type="text"
                         value={createDisplayName}
@@ -1555,8 +1555,8 @@ export function AccountManagementPage({
                       />
                     </label>
                     <label className="space-y-1 block">
-                      <span className="text-[11.5px] font-medium text-slate-600">
-                        初始密码 <span className="text-rose-500">*</span>
+                      <span className="text-[11.5px] font-medium text-[var(--wbx-text-secondary)]">
+                        初始密码 <span className="text-[var(--wbx-danger)]">*</span>
                       </span>
                       <div className="relative">
                         <input
@@ -1571,7 +1571,7 @@ export function AccountManagementPage({
                           type="button"
                           aria-label={createPasswordVisible ? '隐藏密码' : '显示密码'}
                           onClick={() => setCreatePasswordVisible(v => !v)}
-                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--wbx-text-subtle)] hover:text-[var(--wbx-text-secondary)] cursor-pointer"
                         >
                           {createPasswordVisible ? (
                             <EyeOff className="w-3.5 h-3.5" />
@@ -1582,7 +1582,7 @@ export function AccountManagementPage({
                       </div>
                     </label>
                     <label className="space-y-1 block">
-                      <span className="text-[11.5px] font-medium text-slate-600">岗位备注（可选）</span>
+                      <span className="text-[11.5px] font-medium text-[var(--wbx-text-secondary)]">岗位备注（可选）</span>
                       <input
                         type="text"
                         value={createNote}
@@ -1593,22 +1593,22 @@ export function AccountManagementPage({
                     </label>
                   </div>
 
-                  <div className="pt-2 border-t border-slate-100">
+                  <div className="pt-2 border-t border-[var(--wbx-border)]">
                     <div className="flex items-center justify-between mb-2">
-                      <span className="text-[12px] font-semibold text-[#18191C]">初始模块权限</span>
+                      <span className="text-[12px] font-semibold text-[var(--wbx-text)]">初始模块权限</span>
                       <div className="flex items-center gap-2 text-[11px]">
                         <button
                           type="button"
                           onClick={() => setCreatePermissions(buildFullPermissions(true))}
-                          className="text-[#0086C4] hover:underline font-medium cursor-pointer"
+                          className="text-[var(--wbx-primary)] hover:underline font-medium cursor-pointer"
                         >
                           全选
                         </button>
-                        <span className="text-slate-300">/</span>
+                        <span className="text-[var(--wbx-text-subtle)]">/</span>
                         <button
                           type="button"
                           onClick={() => setCreatePermissions(buildFullPermissions(false))}
-                          className="text-slate-500 hover:text-slate-800 hover:underline font-medium cursor-pointer"
+                          className="text-[var(--wbx-text-muted)] hover:text-[var(--wbx-text)] hover:underline font-medium cursor-pointer"
                         >
                           清空
                         </button>
@@ -1625,19 +1625,19 @@ export function AccountManagementPage({
                   </div>
                 </div>
 
-                <div className="px-5 py-3 border-t border-slate-100 bg-slate-50/50 flex items-center justify-end gap-2">
+                <div className="px-5 py-3 border-t border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] flex items-center justify-end gap-2">
                   <button
                     type="button"
                     disabled={busyKey === 'create'}
                     onClick={() => setCreateOpen(false)}
-                    className="h-8 px-3.5 rounded-lg border border-slate-200 bg-white text-[12px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+                    className="h-8 px-3.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[12px] font-medium text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface-hover)] cursor-pointer"
                   >
                     取消
                   </button>
                   <button
                     type="submit"
                     disabled={busyKey === 'create'}
-                    className="h-8 px-4 rounded-lg bg-[#00AEEC] hover:bg-[#009CD6] text-white text-[12px] font-semibold transition cursor-pointer disabled:opacity-55"
+                    className="h-8 px-4 rounded-lg bg-[var(--wbx-primary-solid)] hover:bg-[var(--wbx-primary-solid-hover)] text-white text-[12px] font-semibold transition cursor-pointer disabled:opacity-55"
                   >
                     {busyKey === 'create' ? '创建中…' : '创建并开通'}
                   </button>
@@ -1652,7 +1652,7 @@ export function AccountManagementPage({
       {confirmResetAllocations &&
         createPortal(
           <div
-            className="fixed inset-0 z-[1000] flex items-center justify-center bg-slate-900/40 backdrop-blur-[2px] p-4"
+            className="fixed inset-0 z-[1000] flex items-center justify-center bg-[var(--wbx-backdrop)] backdrop-blur-[2px] p-4"
             role="dialog"
             aria-modal="true"
             aria-label="确认恢复默认通道与模块分配"
@@ -1661,28 +1661,28 @@ export function AccountManagementPage({
             }}
           >
             <div
-              className="w-full max-w-[400px] rounded-2xl bg-white border border-slate-200/90 shadow-xl overflow-hidden"
+              className="w-full max-w-[400px] rounded-2xl bg-[var(--wbx-surface)] border border-[var(--wbx-border)] shadow-xl overflow-hidden"
               onClick={e => e.stopPropagation()}
             >
               <div className="px-5 pt-5 pb-4 flex items-start gap-3">
-                <div className="w-9 h-9 rounded-xl bg-amber-50 border border-amber-200/80 text-amber-600 flex items-center justify-center shrink-0">
+                <div className="w-9 h-9 rounded-xl bg-[var(--wbx-warn-soft)] border border-[var(--wbx-warn-border)] text-[var(--wbx-warn)] flex items-center justify-center shrink-0">
                   <AlertTriangle className="w-4.5 h-4.5" />
                 </div>
                 <div className="min-w-0">
-                  <h3 className="text-[14.5px] font-semibold text-[#18191C]">
+                  <h3 className="text-[14.5px] font-semibold text-[var(--wbx-text)]">
                     恢复默认通道与模块分配？
                   </h3>
-                  <p className="text-[12px] text-slate-500 leading-relaxed mt-1">
+                  <p className="text-[12px] text-[var(--wbx-text-muted)] leading-relaxed mt-1">
                     将把 6 个数据源恢复为默认通道归属（仅小象灯塔、本来人力为共享通道），并将全部 4 个业务模块恢复为全局开放状态，同时全局同步。不会影响「全局配置」中的自定义名称。
                   </p>
                 </div>
               </div>
-              <div className="px-5 py-3 border-t border-slate-100 bg-slate-50/50 flex items-center justify-end gap-2">
+              <div className="px-5 py-3 border-t border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] flex items-center justify-end gap-2">
                 <button
                   type="button"
                   disabled={allocationSaving}
                   onClick={() => setConfirmResetAllocations(false)}
-                  className="h-8 px-3.5 rounded-lg border border-slate-200 bg-white text-[12px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                  className="h-8 px-3.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[12px] font-medium text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface-hover)] cursor-pointer disabled:opacity-50"
                 >
                   取消
                 </button>
@@ -1690,7 +1690,7 @@ export function AccountManagementPage({
                   type="button"
                   disabled={allocationSaving}
                   onClick={() => void handleConfirmResetAllocations()}
-                  className="h-8 px-4 rounded-lg bg-[#00AEEC] hover:bg-[#009CD6] text-white text-[12px] font-semibold transition cursor-pointer disabled:opacity-55"
+                  className="h-8 px-4 rounded-lg bg-[var(--wbx-primary-solid)] hover:bg-[var(--wbx-primary-solid-hover)] text-white text-[12px] font-semibold transition cursor-pointer disabled:opacity-55"
                 >
                   {allocationSaving ? '恢复中…' : '确认恢复'}
                 </button>
@@ -1716,13 +1716,13 @@ export function NoModuleAccessNotice({
 }: NoModuleAccessNoticeProps) {
   return (
     <div className="min-h-[420px] flex items-center justify-center px-4 py-10">
-      <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200/85 px-8 py-9 text-center space-y-5">
-        <div className="w-11 h-11 rounded-xl bg-sky-50 border border-[#00AEEC]/20 text-[#008EC4] flex items-center justify-center mx-auto">
+      <div className="w-full max-w-md rounded-2xl bg-[var(--wbx-surface)] border border-[var(--wbx-border)] px-8 py-9 text-center space-y-5">
+        <div className="w-11 h-11 rounded-xl bg-[var(--wbx-primary-soft)] border border-[var(--wbx-primary-border)] text-[var(--wbx-primary)] flex items-center justify-center mx-auto">
           <ShieldCheck className="w-5 h-5" />
         </div>
         <div className="space-y-1.5">
-          <h2 className="text-sm font-bold text-[#18191C]">当前账号尚未开通此模块权限</h2>
-          <p className="text-xs text-[#61666D] leading-relaxed">
+          <h2 className="text-sm font-bold text-[var(--wbx-text)]">当前账号尚未开通此模块权限</h2>
+          <p className="text-xs text-[var(--wbx-text-secondary)] leading-relaxed">
             {displayName}，请联系管理员开启对应模块权限，或先前往任务下载与组内共享查看记录。
           </p>
         </div>
@@ -1730,14 +1730,14 @@ export function NoModuleAccessNotice({
           <button
             type="button"
             onClick={onOpenHistory}
-            className="h-9 px-4 rounded-lg bg-[#00AEEC] hover:bg-[#009CD6] text-white text-xs font-semibold transition cursor-pointer"
+            className="h-9 px-4 rounded-lg bg-[var(--wbx-primary-solid)] hover:bg-[var(--wbx-primary-solid-hover)] text-white text-xs font-semibold transition cursor-pointer"
           >
             进入任务下载
           </button>
           <button
             type="button"
             onClick={onOpenPickup}
-            className="h-9 px-4 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-[#4E5969] transition cursor-pointer"
+            className="h-9 px-4 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-hover)] text-xs font-medium text-[var(--wbx-text-secondary)] transition cursor-pointer"
           >
             前往组内共享
           </button>

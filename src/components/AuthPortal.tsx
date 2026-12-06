@@ -18,17 +18,17 @@ interface AuthPortalProps {
 }
 
 const INPUT_CLASS =
-  'w-full h-11 rounded-xl border border-slate-200/90 bg-white px-3.5 text-[13.5px] text-[#18191C] placeholder:text-[#9499A0] transition duration-150 focus:outline-none focus-visible:outline-none focus:border-[#00AEEC] focus:ring-3 focus:ring-[#00AEEC]/15';
+  'w-full h-11 rounded-xl border border-[var(--wbx-border-strong)] bg-[var(--wbx-input-bg)] px-3.5 text-[13.5px] text-[var(--wbx-text)] placeholder:text-[var(--wbx-text-subtle)] transition duration-150 focus:outline-none focus-visible:outline-none focus:border-[var(--wbx-primary)] focus:ring-3 focus:ring-[var(--wbx-primary-soft)]';
 
 export function AuthLoadingSplash() {
   return (
     <div className="min-h-screen flex items-center justify-center px-4 py-10">
-      <div className="w-full max-w-[340px] rounded-[22px] bg-white/90 backdrop-blur-xl border border-white/90 shadow-[0_18px_46px_-22px_rgba(15,23,42,0.14)] px-7 py-8 flex flex-col items-center text-center gap-4">
-        <BrandLogo collapsed={false} />
-        <div className="w-36 h-1.5 rounded-full bg-slate-100 overflow-hidden" aria-hidden="true">
-          <div className="h-full w-1/2 rounded-full bg-[#00AEEC]/70 animate-pulse" />
+      <div className="w-full max-w-[340px] rounded-[22px] bg-[var(--wbx-surface)] border border-[var(--wbx-border)] shadow-[var(--wbx-shadow-md)] px-7 py-8 flex flex-col items-center text-center gap-4">
+        <BrandLogo collapsed={false} surface="page" />
+        <div className="w-36 h-1.5 rounded-full bg-[var(--wbx-surface-muted)] overflow-hidden" aria-hidden="true">
+          <div className="h-full w-1/2 rounded-full bg-[var(--wbx-primary-solid)] animate-pulse" />
         </div>
-        <p className="text-xs text-[#61666D]">正在连接工作空间…</p>
+        <p className="text-xs text-[var(--wbx-text-muted)]">正在连接工作空间…</p>
       </div>
     </div>
   );
@@ -62,12 +62,12 @@ function PasswordField({
   const [visible, setVisible] = useState(false);
   return (
     <div>
-      <label htmlFor={id} className="block text-[12px] font-medium text-[#4E5969] mb-1.5">
+      <label htmlFor={id} className="block text-[12px] font-medium text-[var(--wbx-text-secondary)] mb-1.5">
         {label}
       </label>
       <div className="relative">
         {withIcon && (
-          <Lock className="w-4 h-4 text-[#9499A0] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Lock className="w-4 h-4 text-[var(--wbx-text-subtle)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
         )}
         <input
           id={id}
@@ -86,7 +86,7 @@ function PasswordField({
           type="button"
           onClick={() => setVisible(v => !v)}
           aria-label={visible ? '隐藏密码' : '显示密码'}
-          className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-lg inline-flex items-center justify-center text-[#9499A0] hover:text-[#18191C] hover:bg-slate-100/80 transition cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#00AEEC]/40"
+          className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-lg inline-flex items-center justify-center text-[var(--wbx-text-subtle)] hover:text-[var(--wbx-text)] hover:bg-[var(--wbx-surface-hover)] transition cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wbx-primary-border)]"
         >
           {visible ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
         </button>
@@ -119,13 +119,13 @@ export function AuthPortal({ onAuthenticated }: AuthPortalProps) {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center px-4 py-10 text-[#18191C]">
+    <div className="min-h-screen flex items-center justify-center px-4 py-10 text-[var(--wbx-text)]">
       <main className="w-full max-w-[404px]">
-        <div className="rounded-[24px] bg-white/94 backdrop-blur-xl border border-white/95 shadow-[0_24px_60px_-24px_rgba(15,23,42,0.18)] px-7 py-8 sm:px-8 sm:py-9">
+        <div className="rounded-[24px] bg-[var(--wbx-surface)] border border-[var(--wbx-border)] shadow-[var(--wbx-shadow-pop)] px-7 py-8 sm:px-8 sm:py-9">
           {/* 居中精致品牌标头 */}
           <div className="flex flex-col items-center text-center mb-7">
-            <BrandLogo collapsed={false} />
-            <p className="mt-2.5 text-[12px] text-[#61666D]">
+            <BrandLogo collapsed={false} surface="page" />
+            <p className="mt-2.5 text-[12px] text-[var(--wbx-text-muted)]">
               请使用系统管理员分配的账号登录工作空间
             </p>
           </div>
@@ -133,11 +133,11 @@ export function AuthPortal({ onAuthenticated }: AuthPortalProps) {
           <div>
             <form onSubmit={handleLogin} className="space-y-4">
               <div>
-                <label htmlFor="login-username" className="block text-[12px] font-medium text-[#4E5969] mb-1.5">
+                <label htmlFor="login-username" className="block text-[12px] font-medium text-[var(--wbx-text-secondary)] mb-1.5">
                   账号
                 </label>
                 <div className="relative">
-                  <User className="w-4 h-4 text-[#9499A0] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <User className="w-4 h-4 text-[var(--wbx-text-subtle)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     id="login-username"
                     type="text"
@@ -167,7 +167,7 @@ export function AuthPortal({ onAuthenticated }: AuthPortalProps) {
               {error && (
                 <div
                   role="alert"
-                  className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs text-rose-700"
+                  className="rounded-xl bg-[var(--wbx-danger-soft)] border border-[var(--wbx-danger-border)] px-3.5 py-2.5 text-xs text-[var(--wbx-danger)]"
                 >
                   {error}
                 </div>
@@ -176,13 +176,13 @@ export function AuthPortal({ onAuthenticated }: AuthPortalProps) {
               <button
                 type="submit"
                 disabled={busy}
-                className="w-full h-11 mt-1 rounded-xl bg-[#00AEEC] hover:bg-[#009CD6] active:scale-[0.99] disabled:opacity-55 text-white text-[14px] font-semibold shadow-[0_10px_24px_-10px_rgba(0,174,236,0.75)] transition duration-150 cursor-pointer"
+                className="w-full h-11 mt-1 rounded-xl bg-[var(--wbx-primary-solid)] hover:bg-[var(--wbx-primary-solid-hover)] active:scale-[0.99] disabled:opacity-55 text-white text-[14px] font-semibold shadow-[var(--wbx-primary-shadow)] transition duration-150 cursor-pointer"
               >
                 {busy ? '登录中…' : '登录'}
               </button>
             </form>
 
-            <p className="mt-6 pt-4 border-t border-slate-100 text-center text-[11.5px] text-[#9499A0]">
+            <p className="mt-6 pt-4 border-t border-[var(--wbx-border)] text-center text-[11.5px] text-[var(--wbx-text-subtle)]">
               账号由系统管理员统一创建开通
             </p>
           </div>

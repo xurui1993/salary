@@ -484,12 +484,12 @@ export function HeaderDownloadCenter({
           </div>
 
           {runningTask && (
-            <div className="mb-2.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-800">
+            <div className="mb-2.5 rounded-lg border border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)] px-3 py-2 text-xs text-[var(--wbx-primary)]">
               <div className="flex items-center justify-between font-semibold">
                 <span>正在执行本地任务</span>
                 <span className="tabular-nums">{Math.round(progress || 0)}%</span>
               </div>
-              {progressText && <p className="mt-1 text-slate-600 truncate">{progressText}</p>}
+              {progressText && <p className="mt-1 text-[var(--wbx-text-secondary)] truncate">{progressText}</p>}
             </div>
           )}
 

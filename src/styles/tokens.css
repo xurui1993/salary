@@ -1,79 +1,136 @@
 /*
- * L1 设计令牌层 —— Precision Light Operations Console 视觉系统
+ * L1 设计令牌层 —— 四套企业级高质感主题系统
  *
- * 约束：本文件只放 CSS 自定义属性，不写任何选择器规则，且禁止出现 important 强制标记。
+ * 1. ink-ivory (默认 · 墨玉双色): 深石墨黑侧栏 + 纯净冷灰画布 + 1px 清晰白卡 + 深钴蓝主色
+ * 2. alabaster (暖瓷雅灰): 建筑感暖石画布 + 象牙白卡 + 深松青主色
+ * 3. obsidian  (曜石暗夜): 极简深曜石控制台 + 顶部微高光边 + 冰川蓝主色
+ * 4. midnight  (深海岩蓝): 低疲劳深岩蓝工作台 + 柔和晴蓝主色
+ *
+ * 约束：本文件只放 CSS 自定义属性，不写任何布局规则，且禁止出现 important 强制标记。
  */
-:root {
-  /* 60-30-10 表面与背景：B站式柔和冷灰画布 (#F6F7F8) + 轻液体玻璃壳层 + 高纯净白数据卡片 */
-  --wbx-bg: #F6F7F8;
-  --wbx-bg-subtle: #F6F7F8;
-  --wbx-surface: rgba(255, 255, 255, 0.94);
+:root,
+:root[data-theme="ink-ivory"] {
+  /* 60-30-10 表面与画布 */
+  --wbx-canvas-bg: #F4F5F7;
+  --wbx-canvas-image: none;
+  --wbx-bg: #F4F5F7;
+  --wbx-bg-subtle: #EFF1F5;
+  --wbx-surface: #FFFFFF;
   --wbx-surface-solid: #FFFFFF;
-  --wbx-surface-glass: rgba(255, 255, 255, 0.78);
-  --wbx-surface-glass-strong: rgba(255, 255, 255, 0.90);
-  --wbx-surface-muted: #F1F2F5;
-  --wbx-surface-hover: #F4F6F8;
-  --wbx-surface-active: rgba(0, 174, 236, 0.08);
+  --wbx-surface-elevated: #FFFFFF;
+  --wbx-surface-subtle: #F8F9FB;
+  --wbx-surface-glass: rgba(255, 255, 255, 0.92);
+  --wbx-surface-glass-strong: rgba(255, 255, 255, 0.97);
+  --wbx-surface-muted: #EFF1F5;
+  --wbx-surface-hover: #F5F7FA;
+  --wbx-surface-active: rgba(37, 99, 235, 0.08);
+  --wbx-input-bg: #FFFFFF;
+  --wbx-table-head-bg: #F7F8FA;
+  --wbx-table-row-hover: #F5F7FB;
+  --wbx-backdrop: rgba(15, 23, 42, 0.42);
 
-  /* B站同款舒适中文色阶（墨黑柔灰 4 级低视觉疲劳体系） */
-  --wbx-text: #18191C;
-  --wbx-text-secondary: #61666D;
-  --wbx-text-muted: #757A82;
-  --wbx-text-subtle: #9499A0;
+  /* 文字色阶（高清晰企业金融对比度） */
+  --wbx-text: #111827;
+  --wbx-text-secondary: #4B5563;
+  --wbx-text-muted: #6B7280;
+  --wbx-text-subtle: #8B95A5;
 
-  /* 弱化硬框线与轻玻璃折射高光边 */
-  --wbx-border: rgba(24, 25, 28, 0.06);
-  --wbx-border-strong: rgba(24, 25, 28, 0.11);
-  --wbx-border-glass: rgba(255, 255, 255, 0.86);
-  --wbx-border-focus: #009CE0;
+  /* 清晰 1px 建筑结构线 */
+  --wbx-border: rgba(15, 23, 42, 0.085);
+  --wbx-border-strong: rgba(15, 23, 42, 0.15);
+  --wbx-border-glass: rgba(15, 23, 42, 0.08);
+  --wbx-border-focus: #2563EB;
 
-  /* 10% 品牌主色：清爽天青蓝（贴近 B站 #00AEEC 清爽通透感，兼顾浅色画布 WCAG AA 对比度） */
-  --wbx-primary: #009CE0;
-  --wbx-primary-bright: #00AEEC;
-  --wbx-primary-hover: #0086C4;
-  --wbx-primary-soft: rgba(0, 174, 236, 0.085);
-  --wbx-primary-border: rgba(0, 174, 236, 0.25);
-  --wb-accent: #009CE0;
+  /* 10% 品牌主色：沉稳深钴蓝 */
+  --wbx-primary: #2563EB;
+  --wbx-primary-bright: #3B82F6;
+  --wbx-primary-hover: #1D4ED8;
+  --wbx-primary-soft: rgba(37, 99, 235, 0.085);
+  --wbx-primary-soft-hover: rgba(37, 99, 235, 0.14);
+  --wbx-primary-border: rgba(37, 99, 235, 0.28);
+  --wbx-primary-solid: #2563EB;
+  --wbx-primary-solid-hover: #1D4ED8;
+  --wbx-primary-text: #FFFFFF;
+  --wbx-primary-btn-bg: linear-gradient(180deg, #2B6BF3 0%, #1D58D8 100%);
+  --wbx-primary-btn-hover: linear-gradient(180deg, #2563EB 0%, #1E40AF 100%);
+  --wbx-primary-btn-border: #1D4ED8;
+  --wbx-primary-shadow: 0 4px 12px -2px rgba(37, 99, 235, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  --wb-accent: var(--wbx-primary);
+
+  /* 左侧深石墨黑导航栏（墨玉双色灵魂） */
+  --wbx-sidebar-bg: linear-gradient(180deg, #12161F 0%, #0E121A 100%);
+  --wbx-sidebar-border: rgba(255, 255, 255, 0.07);
+  --wbx-sidebar-shadow: 0 14px 36px -14px rgba(15, 23, 42, 0.32), 0 4px 12px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --wbx-sidebar-divider: rgba(255, 255, 255, 0.07);
+  --wbx-sidebar-title: #F8FAFC;
+  --wbx-sidebar-sub: #8A94A6;
+  --wbx-sidebar-group: #6E788B;
+  --wbx-sidebar-item: #B7C0CE;
+  --wbx-sidebar-item-hover-bg: rgba(255, 255, 255, 0.065);
+  --wbx-sidebar-item-hover: #F8FAFC;
+  --wbx-sidebar-item-active-bg: rgba(59, 130, 246, 0.18);
+  --wbx-sidebar-item-active-border: rgba(96, 165, 250, 0.34);
+  --wbx-sidebar-item-active: #FFFFFF;
+  --wbx-sidebar-icon: #7D8799;
+  --wbx-sidebar-icon-active: #60A5FA;
+  --wbx-sidebar-badge-bg: rgba(96, 165, 250, 0.16);
+  --wbx-sidebar-badge-text: #93C5FD;
+  --wbx-sidebar-res-bg: rgba(255, 255, 255, 0.045);
+  --wbx-sidebar-res-border: rgba(255, 255, 255, 0.08);
+  --wbx-sidebar-res-label: #94A3B8;
+  --wbx-sidebar-res-val: #F1F5F9;
+
+  /* 品牌 SVG 徽标令牌（适配墨玉深侧栏） */
+  --wbx-logo-bg: rgba(255, 255, 255, 0.07);
+  --wbx-logo-border: rgba(255, 255, 255, 0.14);
+  --wbx-logo-ink: #F8FAFC;
+  --wbx-logo-accent: #60A5FA;
+  --wbx-logo-muted: #94A3B8;
+
+  /* 顶栏令牌 */
+  --wbx-topbar-bg: rgba(255, 255, 255, 0.94);
+  --wbx-topbar-border: rgba(15, 23, 42, 0.08);
+  --wbx-topbar-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
 
   /* 四大平台专属语义色 */
-  --wbx-plat-fengshen: #009CE0;
-  --wbx-plat-fengshen-soft: rgba(0, 174, 236, 0.085);
-  --wbx-plat-fengshen-border: rgba(0, 174, 236, 0.24);
+  --wbx-plat-fengshen: #2563EB;
+  --wbx-plat-fengshen-soft: rgba(37, 99, 235, 0.085);
+  --wbx-plat-fengshen-border: rgba(37, 99, 235, 0.24);
 
-  --wbx-plat-lanorange: #d97706;
-  --wbx-plat-lanorange-soft: #fffbeb;
-  --wbx-plat-lanorange-border: #fde68a;
+  --wbx-plat-lanorange: #D97706;
+  --wbx-plat-lanorange-soft: #FFFBEB;
+  --wbx-plat-lanorange-border: #FDE68A;
 
   --wbx-plat-payout: #059669;
-  --wbx-plat-payout-soft: #ecfdf5;
-  --wbx-plat-payout-border: #a7f3d0;
+  --wbx-plat-payout-soft: #ECFDF5;
+  --wbx-plat-payout-border: #A7F3D0;
 
-  --wbx-plat-xiaoxiang: #7c3aed;
-  --wbx-plat-xiaoxiang-soft: #f5f3ff;
-  --wbx-plat-xiaoxiang-border: #ddd6fe;
+  --wbx-plat-xiaoxiang: #7C3AED;
+  --wbx-plat-xiaoxiang-soft: #F5F3FF;
+  --wbx-plat-xiaoxiang-border: #DDD6FE;
 
   /* 语义状态五元组 */
   --wbx-success: #059669;
-  --wbx-success-soft: #ecfdf5;
-  --wbx-success-border: #a7f3d0;
+  --wbx-success-soft: #ECFDF5;
+  --wbx-success-border: #A7F3D0;
 
-  --wbx-warn: #d97706;
-  --wbx-warn-soft: #fffbeb;
-  --wbx-warn-border: #fde68a;
+  --wbx-warn: #D97706;
+  --wbx-warn-soft: #FFFBEB;
+  --wbx-warn-border: #FDE68A;
 
-  --wbx-danger: #dc2626;
-  --wbx-danger-soft: #fef2f2;
-  --wbx-danger-border: #fecaca;
+  --wbx-danger: #DC2626;
+  --wbx-danger-soft: #FEF2F2;
+  --wbx-danger-border: #FECACA;
 
-  --wbx-progress: #009CE0;
-  --wbx-progress-soft: rgba(0, 174, 236, 0.085);
-  --wbx-progress-border: rgba(0, 174, 236, 0.24);
+  --wbx-progress: #2563EB;
+  --wbx-progress-soft: rgba(37, 99, 235, 0.085);
+  --wbx-progress-border: rgba(37, 99, 235, 0.24);
 
-  --wbx-neutral: #61666D;
-  --wbx-neutral-soft: #F1F2F5;
-  --wbx-neutral-border: rgba(24, 25, 28, 0.10);
+  --wbx-neutral: #4B5563;
+  --wbx-neutral-soft: #F1F3F6;
+  --wbx-neutral-border: rgba(15, 23, 42, 0.11);
 
-  /* B站同款舒适中英混排字体栈与舒展字号阶梯 */
+  /* 排版字体栈与字号阶梯 */
   --wbx-font: "Plus Jakarta Sans", "HarmonyOS Sans SC", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, sans-serif;
   --wbx-font-sans: var(--wbx-font);
   --wbx-font-mono: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
@@ -101,21 +158,21 @@
   --wbx-s6: 24px;
   --wbx-s8: 32px;
 
-  /* 同心圆角与轻液体玻璃光学阴影 */
+  /* 同心圆角与克制阴影 */
   --wbx-r-xs: 7px;
   --wbx-r-sm: 9px;
   --wbx-r-md: 12px;
-  --wbx-r-lg: 16px;
+  --wbx-r-lg: 15px;
   --wbx-r-pill: 999px;
 
-  --wbx-blur-glass: blur(10px) saturate(135%);
+  --wbx-blur-glass: blur(12px) saturate(130%);
   --wbx-blur-card: none;
 
-  --wbx-shadow-xs: 0 2px 6px -1px rgba(24, 25, 28, 0.03), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  --wbx-shadow-sm: 0 6px 22px -6px rgba(24, 25, 28, 0.045), 0 1px 3px rgba(24, 25, 28, 0.025), inset 0 1px 0 rgba(255, 255, 255, 0.92);
-  --wbx-shadow-md: 0 12px 30px -8px rgba(24, 25, 28, 0.07), 0 2px 6px -2px rgba(24, 25, 28, 0.03), inset 0 1px 0 rgba(255, 255, 255, 0.95);
-  --wbx-shadow-pop: 0 22px 48px -12px rgba(24, 25, 28, 0.14), 0 6px 16px -6px rgba(24, 25, 28, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.96);
-  --wbx-focus: 0 0 0 3px rgba(0, 174, 236, 0.2);
+  --wbx-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --wbx-shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.04), 0 4px 14px -4px rgba(15, 23, 42, 0.045);
+  --wbx-shadow-md: 0 8px 24px -6px rgba(15, 23, 42, 0.08), 0 2px 6px -2px rgba(15, 23, 42, 0.035);
+  --wbx-shadow-pop: 0 20px 44px -12px rgba(15, 23, 42, 0.16), 0 4px 12px -4px rgba(15, 23, 42, 0.06);
+  --wbx-focus: 0 0 0 3px rgba(37, 99, 235, 0.22);
 
   /* 交互动效时长 */
   --wbx-dur-fast: 150ms;
@@ -123,7 +180,7 @@
   --wbx-dur-spin: 900ms;
   --wbx-ease: cubic-bezier(0.22, 1, 0.36, 1);
 
-  /* 应用壳尺寸令牌（清爽固定 238px 单栏导航 + 56px 顶栏） */
+  /* 应用壳尺寸令牌 */
   --wbx-sidebar-w: 238px;
   --wbx-sidebar-w-collapsed: 68px;
   --wbx-header-h: 56px;
@@ -132,18 +189,358 @@
   --wbx-drawer-w-lg: 628px;
   --wbx-main-max: 1640px;
 
-  /* 深空石墨命令轨专属令牌 */
-  --wbx-rail-bg: #18191C;
+  /* 命令轨兼容令牌 */
+  --wbx-rail-bg: #12161F;
   --wbx-rail-hover: rgba(255, 255, 255, 0.08);
-  --wbx-rail-active-bg: rgba(0, 174, 236, 0.16);
-  --wbx-rail-border: rgba(148, 153, 160, 0.16);
-  --wbx-rail-text: #9499A0;
-  --wbx-rail-text-hover: #E3E5E7;
-  --wbx-rail-text-active: #ffffff;
-  --wbx-rail-accent: #00AEEC;
+  --wbx-rail-active-bg: rgba(59, 130, 246, 0.18);
+  --wbx-rail-border: rgba(148, 163, 184, 0.16);
+  --wbx-rail-text: #94A3B8;
+  --wbx-rail-text-hover: #E2E8F0;
+  --wbx-rail-text-active: #FFFFFF;
+  --wbx-rail-accent: #60A5FA;
 
   /* 兼容别名 */
   --wbx-bg-muted: var(--wbx-surface-muted);
   --wbx-bg-elevated: var(--wbx-surface-solid);
   --wbx-r-card: var(--wbx-r-lg);
+}
+
+/* ==========================================================================
+   主题 2：暖瓷雅灰（Warm Alabaster）—— 建筑感暖石护眼浅色 + 深松青主色
+   ========================================================================== */
+:root[data-theme="alabaster"] {
+  --wbx-canvas-bg: #F3F1EC;
+  --wbx-canvas-image: none;
+  --wbx-bg: #F3F1EC;
+  --wbx-bg-subtle: #ECE9E2;
+  --wbx-surface: #FCFBF8;
+  --wbx-surface-solid: #FCFBF8;
+  --wbx-surface-elevated: #FFFFFF;
+  --wbx-surface-subtle: #F7F5F0;
+  --wbx-surface-glass: rgba(252, 251, 248, 0.94);
+  --wbx-surface-glass-strong: rgba(252, 251, 248, 0.98);
+  --wbx-surface-muted: #EDEAE3;
+  --wbx-surface-hover: #F5F3EE;
+  --wbx-surface-active: rgba(15, 118, 110, 0.085);
+  --wbx-input-bg: #FFFFFF;
+  --wbx-table-head-bg: #F5F3ED;
+  --wbx-table-row-hover: #F7F5EF;
+  --wbx-backdrop: rgba(28, 25, 23, 0.38);
+
+  --wbx-text: #1C1917;
+  --wbx-text-secondary: #57534E;
+  --wbx-text-muted: #78716C;
+  --wbx-text-subtle: #9A938C;
+
+  --wbx-border: rgba(28, 25, 23, 0.085);
+  --wbx-border-strong: rgba(28, 25, 23, 0.15);
+  --wbx-border-glass: rgba(28, 25, 23, 0.08);
+  --wbx-border-focus: #0F766E;
+
+  --wbx-primary: #0F766E;
+  --wbx-primary-bright: #14B8A6;
+  --wbx-primary-hover: #115E59;
+  --wbx-primary-soft: rgba(15, 118, 110, 0.09);
+  --wbx-primary-soft-hover: rgba(15, 118, 110, 0.15);
+  --wbx-primary-border: rgba(15, 118, 110, 0.28);
+  --wbx-primary-solid: #0F766E;
+  --wbx-primary-solid-hover: #115E59;
+  --wbx-primary-text: #FFFFFF;
+  --wbx-primary-btn-bg: linear-gradient(180deg, #0F766E 0%, #0D645E 100%);
+  --wbx-primary-btn-hover: linear-gradient(180deg, #115E59 0%, #0F504C 100%);
+  --wbx-primary-btn-border: #115E59;
+  --wbx-primary-shadow: 0 4px 12px -2px rgba(15, 118, 110, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+
+  /* 温润暖石侧栏（与象牙白卡片形成柔和建筑阶差） */
+  --wbx-sidebar-bg: linear-gradient(180deg, #EAE7DF 0%, #E5E1D8 100%);
+  --wbx-sidebar-border: rgba(28, 25, 23, 0.09);
+  --wbx-sidebar-shadow: 0 4px 14px -4px rgba(28, 25, 23, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  --wbx-sidebar-divider: rgba(28, 25, 23, 0.08);
+  --wbx-sidebar-title: #1C1917;
+  --wbx-sidebar-sub: #78716C;
+  --wbx-sidebar-group: #878078;
+  --wbx-sidebar-item: #44403C;
+  --wbx-sidebar-item-hover-bg: rgba(28, 25, 23, 0.055);
+  --wbx-sidebar-item-hover: #1C1917;
+  --wbx-sidebar-item-active-bg: #FCFBF8;
+  --wbx-sidebar-item-active-border: rgba(15, 118, 110, 0.26);
+  --wbx-sidebar-item-active: #0F766E;
+  --wbx-sidebar-icon: #78716C;
+  --wbx-sidebar-icon-active: #0F766E;
+  --wbx-sidebar-badge-bg: rgba(15, 118, 110, 0.12);
+  --wbx-sidebar-badge-text: #0F766E;
+  --wbx-sidebar-res-bg: rgba(252, 251, 248, 0.72);
+  --wbx-sidebar-res-border: rgba(28, 25, 23, 0.08);
+  --wbx-sidebar-res-label: #78716C;
+  --wbx-sidebar-res-val: #1C1917;
+
+  --wbx-logo-bg: #FCFBF8;
+  --wbx-logo-border: rgba(28, 25, 23, 0.14);
+  --wbx-logo-ink: #1C1917;
+  --wbx-logo-accent: #0F766E;
+  --wbx-logo-muted: #78716C;
+
+  --wbx-topbar-bg: rgba(252, 251, 248, 0.94);
+  --wbx-topbar-border: rgba(28, 25, 23, 0.08);
+  --wbx-topbar-shadow: 0 1px 2px rgba(28, 25, 23, 0.03);
+
+  --wbx-plat-fengshen: #0F766E;
+  --wbx-plat-fengshen-soft: rgba(15, 118, 110, 0.09);
+  --wbx-plat-fengshen-border: rgba(15, 118, 110, 0.26);
+  --wbx-progress: #0F766E;
+  --wbx-progress-soft: rgba(15, 118, 110, 0.09);
+  --wbx-progress-border: rgba(15, 118, 110, 0.26);
+  --wbx-neutral-soft: #ECE9E2;
+  --wbx-focus: 0 0 0 3px rgba(15, 118, 110, 0.2);
+
+  --wbx-shadow-xs: 0 1px 2px rgba(28, 25, 23, 0.04);
+  --wbx-shadow-sm: 0 1px 3px rgba(28, 25, 23, 0.045), 0 4px 12px -4px rgba(28, 25, 23, 0.04);
+  --wbx-shadow-md: 0 8px 24px -6px rgba(28, 25, 23, 0.08), 0 2px 6px -2px rgba(28, 25, 23, 0.04);
+  --wbx-shadow-pop: 0 20px 44px -12px rgba(28, 25, 23, 0.16), 0 4px 12px -4px rgba(28, 25, 23, 0.06);
+}
+
+/* ==========================================================================
+   主题 3：曜石暗夜（Obsidian Pro）—— Linear / Vercel 风格深空控制台
+   ========================================================================== */
+:root[data-theme="obsidian"] {
+  --wbx-canvas-bg: #0B0D12;
+  --wbx-canvas-image: radial-gradient(920px 420px at 50% -12%, rgba(56, 189, 248, 0.055), transparent 65%);
+  --wbx-bg: #0B0D12;
+  --wbx-bg-subtle: #0F1219;
+  --wbx-surface: #141821;
+  --wbx-surface-solid: #141821;
+  --wbx-surface-elevated: #1A202D;
+  --wbx-surface-subtle: #11151E;
+  --wbx-surface-glass: rgba(20, 24, 33, 0.9);
+  --wbx-surface-glass-strong: rgba(22, 27, 37, 0.96);
+  --wbx-surface-muted: #1B212E;
+  --wbx-surface-hover: #1E2534;
+  --wbx-surface-active: rgba(56, 189, 248, 0.12);
+  --wbx-input-bg: #0F131B;
+  --wbx-table-head-bg: #121620;
+  --wbx-table-row-hover: #1A2130;
+  --wbx-backdrop: rgba(3, 6, 12, 0.72);
+
+  /* 暗底高清晰柔和白灰字阶（杜绝纯白刺眼） */
+  --wbx-text: #F1F5F9;
+  --wbx-text-secondary: #B8C2D1;
+  --wbx-text-muted: #8E99AD;
+  --wbx-text-subtle: #6E7A8F;
+
+  /* 暗色 1px 极细冷白描边 */
+  --wbx-border: rgba(255, 255, 255, 0.085);
+  --wbx-border-strong: rgba(255, 255, 255, 0.15);
+  --wbx-border-glass: rgba(255, 255, 255, 0.1);
+  --wbx-border-focus: #38BDF8;
+
+  /* 冰川天青主色 + 高对比按钮填充 */
+  --wbx-primary: #38BDF8;
+  --wbx-primary-bright: #7DD3FC;
+  --wbx-primary-hover: #0EA5E9;
+  --wbx-primary-soft: rgba(56, 189, 248, 0.13);
+  --wbx-primary-soft-hover: rgba(56, 189, 248, 0.2);
+  --wbx-primary-border: rgba(56, 189, 248, 0.34);
+  --wbx-primary-solid: #0284C7;
+  --wbx-primary-solid-hover: #0369A1;
+  --wbx-primary-text: #FFFFFF;
+  --wbx-primary-btn-bg: linear-gradient(180deg, #0284C7 0%, #0369A1 100%);
+  --wbx-primary-btn-hover: linear-gradient(180deg, #0EA5E9 0%, #0284C7 100%);
+  --wbx-primary-btn-border: rgba(56, 189, 248, 0.45);
+  --wbx-primary-shadow: 0 6px 18px -4px rgba(14, 165, 233, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+
+  --wbx-sidebar-bg: linear-gradient(180deg, #10131B 0%, #0D1017 100%);
+  --wbx-sidebar-border: rgba(255, 255, 255, 0.08);
+  --wbx-sidebar-shadow: 0 14px 36px -12px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --wbx-sidebar-divider: rgba(255, 255, 255, 0.07);
+  --wbx-sidebar-title: #F8FAFC;
+  --wbx-sidebar-sub: #7C889D;
+  --wbx-sidebar-group: #647084;
+  --wbx-sidebar-item: #AEB8C9;
+  --wbx-sidebar-item-hover-bg: rgba(255, 255, 255, 0.06);
+  --wbx-sidebar-item-hover: #F8FAFC;
+  --wbx-sidebar-item-active-bg: rgba(56, 189, 248, 0.14);
+  --wbx-sidebar-item-active-border: rgba(56, 189, 248, 0.32);
+  --wbx-sidebar-item-active: #E0F2FE;
+  --wbx-sidebar-icon: #778399;
+  --wbx-sidebar-icon-active: #38BDF8;
+  --wbx-sidebar-badge-bg: rgba(56, 189, 248, 0.16);
+  --wbx-sidebar-badge-text: #7DD3FC;
+  --wbx-sidebar-res-bg: rgba(255, 255, 255, 0.04);
+  --wbx-sidebar-res-border: rgba(255, 255, 255, 0.08);
+  --wbx-sidebar-res-label: #8E99AD;
+  --wbx-sidebar-res-val: #F1F5F9;
+
+  --wbx-logo-bg: rgba(255, 255, 255, 0.06);
+  --wbx-logo-border: rgba(255, 255, 255, 0.14);
+  --wbx-logo-ink: #F8FAFC;
+  --wbx-logo-accent: #38BDF8;
+  --wbx-logo-muted: #8E99AD;
+
+  --wbx-topbar-bg: rgba(18, 22, 31, 0.92);
+  --wbx-topbar-border: rgba(255, 255, 255, 0.08);
+  --wbx-topbar-shadow: 0 1px 0 rgba(255, 255, 255, 0.03), 0 8px 24px -10px rgba(0, 0, 0, 0.45);
+
+  /* 暗色降饱和语义色（防刺眼泛光） */
+  --wbx-plat-fengshen: #38BDF8;
+  --wbx-plat-fengshen-soft: rgba(56, 189, 248, 0.13);
+  --wbx-plat-fengshen-border: rgba(56, 189, 248, 0.3);
+
+  --wbx-plat-lanorange: #FBBF24;
+  --wbx-plat-lanorange-soft: rgba(251, 191, 36, 0.13);
+  --wbx-plat-lanorange-border: rgba(251, 191, 36, 0.3);
+
+  --wbx-plat-payout: #34D399;
+  --wbx-plat-payout-soft: rgba(52, 211, 153, 0.13);
+  --wbx-plat-payout-border: rgba(52, 211, 153, 0.3);
+
+  --wbx-plat-xiaoxiang: #A78BFA;
+  --wbx-plat-xiaoxiang-soft: rgba(167, 139, 250, 0.14);
+  --wbx-plat-xiaoxiang-border: rgba(167, 139, 250, 0.32);
+
+  --wbx-success: #34D399;
+  --wbx-success-soft: rgba(52, 211, 153, 0.13);
+  --wbx-success-border: rgba(52, 211, 153, 0.3);
+
+  --wbx-warn: #FBBF24;
+  --wbx-warn-soft: rgba(251, 191, 36, 0.13);
+  --wbx-warn-border: rgba(251, 191, 36, 0.3);
+
+  --wbx-danger: #F87171;
+  --wbx-danger-soft: rgba(248, 113, 113, 0.14);
+  --wbx-danger-border: rgba(248, 113, 113, 0.32);
+
+  --wbx-progress: #38BDF8;
+  --wbx-progress-soft: rgba(56, 189, 248, 0.14);
+  --wbx-progress-border: rgba(56, 189, 248, 0.32);
+
+  --wbx-neutral: #94A3B8;
+  --wbx-neutral-soft: rgba(148, 163, 184, 0.12);
+  --wbx-neutral-border: rgba(148, 163, 184, 0.22);
+
+  --wbx-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --wbx-shadow-sm: 0 4px 16px -4px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  --wbx-shadow-md: 0 12px 28px -8px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --wbx-shadow-pop: 0 24px 52px -12px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --wbx-focus: 0 0 0 3px rgba(56, 189, 248, 0.28);
+}
+
+/* ==========================================================================
+   主题 4：深海岩蓝（Midnight Slate）—— 柔和低疲劳夜间财务大表暗色
+   ========================================================================== */
+:root[data-theme="midnight"] {
+  --wbx-canvas-bg: #0F172A;
+  --wbx-canvas-image: radial-gradient(960px 440px at 50% -10%, rgba(96, 165, 250, 0.075), transparent 65%);
+  --wbx-bg: #0F172A;
+  --wbx-bg-subtle: #131E35;
+  --wbx-surface: #162137;
+  --wbx-surface-solid: #162137;
+  --wbx-surface-elevated: #1D2B47;
+  --wbx-surface-subtle: #121B2F;
+  --wbx-surface-glass: rgba(22, 33, 55, 0.9);
+  --wbx-surface-glass-strong: rgba(25, 37, 62, 0.96);
+  --wbx-surface-muted: #1E2C47;
+  --wbx-surface-hover: #223252;
+  --wbx-surface-active: rgba(96, 165, 250, 0.14);
+  --wbx-input-bg: #111A2D;
+  --wbx-table-head-bg: #141F35;
+  --wbx-table-row-hover: #1D2B47;
+  --wbx-backdrop: rgba(6, 11, 24, 0.72);
+
+  --wbx-text: #EDF2FA;
+  --wbx-text-secondary: #B9C7DC;
+  --wbx-text-muted: #8FA2BF;
+  --wbx-text-subtle: #7185A4;
+
+  --wbx-border: rgba(148, 163, 184, 0.15);
+  --wbx-border-strong: rgba(148, 163, 184, 0.24);
+  --wbx-border-glass: rgba(148, 163, 184, 0.16);
+  --wbx-border-focus: #60A5FA;
+
+  --wbx-primary: #60A5FA;
+  --wbx-primary-bright: #93C5FD;
+  --wbx-primary-hover: #3B82F6;
+  --wbx-primary-soft: rgba(96, 165, 250, 0.14);
+  --wbx-primary-soft-hover: rgba(96, 165, 250, 0.22);
+  --wbx-primary-border: rgba(96, 165, 250, 0.36);
+  --wbx-primary-solid: #2563EB;
+  --wbx-primary-solid-hover: #1D4ED8;
+  --wbx-primary-text: #FFFFFF;
+  --wbx-primary-btn-bg: linear-gradient(180deg, #3B82F6 0%, #2563EB 100%);
+  --wbx-primary-btn-hover: linear-gradient(180deg, #60A5FA 0%, #3B82F6 100%);
+  --wbx-primary-btn-border: rgba(147, 197, 253, 0.42);
+  --wbx-primary-shadow: 0 6px 18px -4px rgba(59, 130, 246, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+
+  --wbx-sidebar-bg: linear-gradient(180deg, #111B2E 0%, #0D1526 100%);
+  --wbx-sidebar-border: rgba(148, 163, 184, 0.14);
+  --wbx-sidebar-shadow: 0 14px 36px -12px rgba(2, 6, 23, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.055);
+  --wbx-sidebar-divider: rgba(148, 163, 184, 0.12);
+  --wbx-sidebar-title: #F8FAFC;
+  --wbx-sidebar-sub: #8296B5;
+  --wbx-sidebar-group: #6A7E9E;
+  --wbx-sidebar-item: #B6C5DC;
+  --wbx-sidebar-item-hover-bg: rgba(148, 163, 184, 0.1);
+  --wbx-sidebar-item-hover: #F8FAFC;
+  --wbx-sidebar-item-active-bg: rgba(96, 165, 250, 0.16);
+  --wbx-sidebar-item-active-border: rgba(96, 165, 250, 0.34);
+  --wbx-sidebar-item-active: #EFF6FF;
+  --wbx-sidebar-icon: #7E92B0;
+  --wbx-sidebar-icon-active: #60A5FA;
+  --wbx-sidebar-badge-bg: rgba(96, 165, 250, 0.18);
+  --wbx-sidebar-badge-text: #93C5FD;
+  --wbx-sidebar-res-bg: rgba(148, 163, 184, 0.08);
+  --wbx-sidebar-res-border: rgba(148, 163, 184, 0.14);
+  --wbx-sidebar-res-label: #94A3B8;
+  --wbx-sidebar-res-val: #F1F5F9;
+
+  --wbx-logo-bg: rgba(148, 163, 184, 0.1);
+  --wbx-logo-border: rgba(148, 163, 184, 0.22);
+  --wbx-logo-ink: #F8FAFC;
+  --wbx-logo-accent: #60A5FA;
+  --wbx-logo-muted: #94A3B8;
+
+  --wbx-topbar-bg: rgba(20, 31, 53, 0.92);
+  --wbx-topbar-border: rgba(148, 163, 184, 0.14);
+  --wbx-topbar-shadow: 0 1px 0 rgba(255, 255, 255, 0.04), 0 8px 24px -10px rgba(2, 6, 23, 0.45);
+
+  --wbx-plat-fengshen: #60A5FA;
+  --wbx-plat-fengshen-soft: rgba(96, 165, 250, 0.15);
+  --wbx-plat-fengshen-border: rgba(96, 165, 250, 0.34);
+
+  --wbx-plat-lanorange: #FBBF24;
+  --wbx-plat-lanorange-soft: rgba(251, 191, 36, 0.14);
+  --wbx-plat-lanorange-border: rgba(251, 191, 36, 0.32);
+
+  --wbx-plat-payout: #34D399;
+  --wbx-plat-payout-soft: rgba(52, 211, 153, 0.14);
+  --wbx-plat-payout-border: rgba(52, 211, 153, 0.32);
+
+  --wbx-plat-xiaoxiang: #A78BFA;
+  --wbx-plat-xiaoxiang-soft: rgba(167, 139, 250, 0.15);
+  --wbx-plat-xiaoxiang-border: rgba(167, 139, 250, 0.34);
+
+  --wbx-success: #34D399;
+  --wbx-success-soft: rgba(52, 211, 153, 0.14);
+  --wbx-success-border: rgba(52, 211, 153, 0.32);
+
+  --wbx-warn: #FBBF24;
+  --wbx-warn-soft: rgba(251, 191, 36, 0.14);
+  --wbx-warn-border: rgba(251, 191, 36, 0.32);
+
+  --wbx-danger: #F87171;
+  --wbx-danger-soft: rgba(248, 113, 113, 0.15);
+  --wbx-danger-border: rgba(248, 113, 113, 0.34);
+
+  --wbx-progress: #60A5FA;
+  --wbx-progress-soft: rgba(96, 165, 250, 0.15);
+  --wbx-progress-border: rgba(96, 165, 250, 0.34);
+
+  --wbx-neutral: #94A3B8;
+  --wbx-neutral-soft: rgba(148, 163, 184, 0.14);
+  --wbx-neutral-border: rgba(148, 163, 184, 0.24);
+
+  --wbx-shadow-xs: 0 1px 2px rgba(2, 6, 23, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  --wbx-shadow-sm: 0 4px 16px -4px rgba(2, 6, 23, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --wbx-shadow-md: 0 12px 28px -8px rgba(2, 6, 23, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.055);
+  --wbx-shadow-pop: 0 24px 52px -12px rgba(2, 6, 23, 0.72), 0 0 0 1px rgba(148, 163, 184, 0.16);
+  --wbx-focus: 0 0 0 3px rgba(96, 165, 250, 0.3);
 }

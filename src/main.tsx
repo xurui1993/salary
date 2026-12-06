@@ -35,29 +35,29 @@ class AppErrorBoundary extends React.Component<{children: React.ReactNode}, Erro
   render() {
     if (!this.state.error) return this.props.children;
     return (
-      <div className="min-h-screen flex items-center justify-center p-6 bg-[#F6F7F8] text-[#18191C]">
-        <div className="max-w-md w-full rounded-2xl bg-white/90 border border-slate-200/80 shadow-sm p-6 space-y-4">
+      <div className="min-h-screen flex items-center justify-center p-6 bg-[var(--wbx-canvas-bg)] text-[var(--wbx-text)]">
+        <div className="max-w-md w-full rounded-2xl bg-[var(--wbx-surface)] border border-[var(--wbx-border)] shadow-[var(--wbx-shadow-md)] p-6 space-y-4">
           <div className="space-y-1">
-            <h1 className="text-base font-semibold text-[#18191C]">页面加载异常</h1>
-            <p className="text-sm text-[#61666D] leading-relaxed">
+            <h1 className="text-base font-semibold text-[var(--wbx-text)]">页面加载异常</h1>
+            <p className="text-sm text-[var(--wbx-text-muted)] leading-relaxed">
               工作台渲染时遇到意外错误，可刷新页面或重置本地缓存状态后恢复。
             </p>
           </div>
-          <pre className="text-xs text-rose-700 bg-rose-50/80 border border-rose-200/70 rounded-xl p-3 overflow-auto max-h-32 whitespace-pre-wrap break-all">
+          <pre className="text-xs text-[var(--wbx-danger)] bg-[var(--wbx-danger-soft)] border border-[var(--wbx-danger-border)] rounded-xl p-3 overflow-auto max-h-32 whitespace-pre-wrap break-all">
             {this.state.error.message || String(this.state.error)}
           </pre>
           <div className="flex items-center gap-2.5 pt-1">
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="px-4 py-2 rounded-xl text-sm font-medium bg-[#00AEEC] text-white hover:opacity-95 cursor-pointer"
+              className="px-4 py-2 rounded-xl text-sm font-medium bg-[var(--wbx-primary-solid)] hover:bg-[var(--wbx-primary-solid-hover)] text-white cursor-pointer"
             >
               重新加载
             </button>
             <button
               type="button"
               onClick={this.handleReset}
-              className="px-4 py-2 rounded-xl text-sm font-medium bg-slate-100 text-[#18191C] hover:bg-slate-200/80 cursor-pointer"
+              className="px-4 py-2 rounded-xl text-sm font-medium bg-[var(--wbx-surface-muted)] text-[var(--wbx-text)] hover:bg-[var(--wbx-surface-hover)] cursor-pointer"
             >
               重置缓存并恢复
             </button>

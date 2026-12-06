@@ -414,7 +414,7 @@ export function UnifiedPlatformAuthModal({
 
           {isPreparingSession && (
             <div className="wbx-auth-starting-card" role="status">
-              <Loader2 size={22} className="wbx-fs-spin text-[#00AEEC]" />
+              <Loader2 size={22} className="wbx-fs-spin text-[var(--wbx-primary)]" />
               <div className="wbx-auth-starting-card__text">
                 <p className="wbx-auth-starting-card__title">
                   正在安全沙箱中准备{displayName}登录环境…
@@ -430,7 +430,7 @@ export function UnifiedPlatformAuthModal({
 
           {isMdrPasswordCapable && (
             <div className="flex items-center justify-between gap-2 pb-1">
-              <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-[12px]">
+              <div className="inline-flex rounded-lg bg-[var(--wbx-surface-muted)] p-0.5 text-[12px]">
                 <button
                   type="button"
                   onClick={() => {
@@ -442,8 +442,8 @@ export function UnifiedPlatformAuthModal({
                   }}
                   className={`px-3 py-1 rounded-md font-medium transition cursor-pointer ${
                     mdrMode === 'password'
-                      ? 'bg-white text-[#18191C] shadow-xs'
-                      : 'text-[#61666D] hover:text-[#18191C]'
+                      ? 'bg-[var(--wbx-surface)] text-[var(--wbx-text)] shadow-xs'
+                      : 'text-[var(--wbx-text-secondary)] hover:text-[var(--wbx-text)]'
                   }`}
                 >
                   账号密码登录
@@ -459,8 +459,8 @@ export function UnifiedPlatformAuthModal({
                   }}
                   className={`px-3 py-1 rounded-md font-medium transition cursor-pointer inline-flex items-center gap-1 ${
                     mdrMode === 'qr'
-                      ? 'bg-white text-[#18191C] shadow-xs'
-                      : 'text-[#61666D] hover:text-[#18191C]'
+                      ? 'bg-[var(--wbx-surface)] text-[var(--wbx-text)] shadow-xs'
+                      : 'text-[var(--wbx-text-secondary)] hover:text-[var(--wbx-text)]'
                   }`}
                 >
                   <QrCode size={13} />
@@ -468,7 +468,7 @@ export function UnifiedPlatformAuthModal({
                 </button>
               </div>
               {hasSavedMdrCred && mdrMode === 'password' && (
-                <span className="text-[11.5px] text-emerald-700 font-medium">
+                <span className="text-[11.5px] text-[var(--wbx-success)] font-medium">
                   已加密记住账号 {status.credential_account || status.saved_username}
                 </span>
               )}
@@ -478,11 +478,11 @@ export function UnifiedPlatformAuthModal({
           {isMdrPasswordView ? (
             <form onSubmit={e => void handleMdrPasswordSubmit(e)} className="space-y-3">
               <label className="block space-y-1">
-                <span className="text-[12px] font-medium text-[#4E5969]">用户名</span>
+                <span className="text-[12px] font-medium text-[var(--wbx-text-secondary)]">用户名</span>
                 <div className="relative flex items-center">
                   <User
                     size={15}
-                    className="absolute left-3 text-[#9499A0] pointer-events-none"
+                    className="absolute left-3 text-[var(--wbx-text-subtle)] pointer-events-none"
                     aria-hidden="true"
                   />
                   <input
@@ -492,17 +492,17 @@ export function UnifiedPlatformAuthModal({
                     onChange={e => setMdrUsername(e.target.value)}
                     placeholder="请输入新蓝橙用户名"
                     disabled={mdrSubmitting || pending}
-                    className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-200 bg-white text-[13px] text-[#18191C] focus:border-[#00AEEC] focus:outline-none"
+                    className="w-full h-10 pl-9 pr-3 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[13px] text-[var(--wbx-text)] focus:border-[var(--wbx-primary)] focus:outline-none"
                   />
                 </div>
               </label>
 
               <label className="block space-y-1">
-                <span className="text-[12px] font-medium text-[#4E5969]">密码</span>
+                <span className="text-[12px] font-medium text-[var(--wbx-text-secondary)]">密码</span>
                 <div className="relative flex items-center">
                   <Lock
                     size={15}
-                    className="absolute left-3 text-[#9499A0] pointer-events-none"
+                    className="absolute left-3 text-[var(--wbx-text-subtle)] pointer-events-none"
                     aria-hidden="true"
                   />
                   <input
@@ -516,27 +516,27 @@ export function UnifiedPlatformAuthModal({
                         : '请输入新蓝橙登录密码'
                     }
                     disabled={mdrSubmitting || pending}
-                    className="w-full h-10 pl-9 pr-10 rounded-lg border border-slate-200 bg-white text-[13px] text-[#18191C] focus:border-[#00AEEC] focus:outline-none"
+                    className="w-full h-10 pl-9 pr-10 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[13px] text-[var(--wbx-text)] focus:border-[var(--wbx-primary)] focus:outline-none"
                   />
                   <button
                     type="button"
                     tabIndex={-1}
                     aria-label={mdrShowPwd ? '隐藏密码' : '显示密码'}
                     onClick={() => setMdrShowPwd(v => !v)}
-                    className="absolute right-2.5 p-1 text-[#9499A0] hover:text-[#18191C] cursor-pointer"
+                    className="absolute right-2.5 p-1 text-[var(--wbx-text-subtle)] hover:text-[var(--wbx-text)] cursor-pointer"
                   >
                     {mdrShowPwd ? <EyeOff size={15} /> : <Eye size={15} />}
                   </button>
                 </div>
               </label>
 
-              <label className="flex items-center gap-2 text-[12px] text-[#4E5969] select-none cursor-pointer">
+              <label className="flex items-center gap-2 text-[12px] text-[var(--wbx-text-secondary)] select-none cursor-pointer">
                 <input
                   type="checkbox"
                   checked={mdrSaveCred}
                   onChange={e => setMdrSaveCred(e.target.checked)}
                   disabled={mdrSubmitting || pending}
-                  className="rounded border-slate-300 text-[#00AEEC] focus:ring-[#00AEEC]"
+                  className="rounded border-[var(--wbx-border-strong)] text-[var(--wbx-primary)] focus:ring-[var(--wbx-primary-soft)]"
                 />
                 <span>本地加密记住账号和密码（自动回填，过期静默续期）</span>
               </label>

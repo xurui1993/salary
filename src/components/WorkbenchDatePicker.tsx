@@ -349,21 +349,21 @@ export function WorkbenchDatePicker({
           onClick={() => !disabled && setOpen(prev => !prev)}
           className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-all cursor-pointer select-none whitespace-nowrap ${
             open || activeHighlight
-              ? 'border-sky-500 bg-sky-50/90 text-sky-900 font-semibold shadow-2xs'
-              : 'border-slate-200 bg-slate-50/70 text-slate-700 font-medium hover:border-sky-300 hover:bg-sky-50/40 hover:text-sky-800'
+              ? 'border-[var(--wbx-primary)] bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] font-semibold shadow-2xs'
+              : 'border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] text-[var(--wbx-text-secondary)] font-medium hover:border-[var(--wbx-primary-border)] hover:bg-[var(--wbx-primary-soft-hover)] hover:text-[var(--wbx-primary)]'
           } ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
         >
           <CalendarIcon
             size={13}
             aria-hidden="true"
-            className={open || activeHighlight ? 'text-sky-600 shrink-0' : 'text-slate-500 shrink-0'}
+            className={open || activeHighlight ? 'text-[var(--wbx-primary)] shrink-0' : 'text-[var(--wbx-text-muted)] shrink-0'}
           />
           {prefixLabel && (
             <>
-              <span className={open || activeHighlight ? 'text-sky-800' : 'text-slate-600'}>
+              <span className={open || activeHighlight ? 'text-[var(--wbx-primary)]' : 'text-[var(--wbx-text-secondary)]'}>
                 {prefixLabel}
               </span>
-              <span className="text-slate-300" aria-hidden="true">
+              <span className="text-[var(--wbx-text-subtle)]" aria-hidden="true">
                 ·
               </span>
             </>
@@ -373,8 +373,8 @@ export function WorkbenchDatePicker({
             <span
               className={`rounded px-1.5 py-0.2 text-[11px] font-medium tabular-nums ${
                 open || activeHighlight
-                  ? 'bg-sky-600 text-white'
-                  : 'bg-slate-200/80 text-slate-600'
+                  ? 'bg-[var(--wbx-primary-solid)] text-white'
+                  : 'bg-[var(--wbx-surface-muted)] text-[var(--wbx-text-secondary)]'
               }`}
             >
               {triggerMeta.badgeText}
@@ -384,7 +384,7 @@ export function WorkbenchDatePicker({
             size={13}
             aria-hidden="true"
             className={`transition-transform duration-150 ${
-              open ? 'rotate-180 text-sky-600' : 'text-slate-400'
+              open ? 'rotate-180 text-[var(--wbx-primary)]' : 'text-[var(--wbx-text-subtle)]'
             }`}
           />
         </button>

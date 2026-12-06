@@ -318,8 +318,8 @@ export const DeductionSettings = React.memo(function DeductionSettings({ batchId
                             <td className="text-right whitespace-nowrap">
                               {confirmDeleteIdx === i ? (
                                 <span className="inline-flex items-center gap-1">
-                                  <button type="button" className="text-xs text-rose-600 font-semibold px-1" onClick={e => { e.stopPropagation(); handleDeleteRow(i); }}>确认</button>
-                                  <button type="button" className="text-xs text-slate-500 px-1" onClick={e => { e.stopPropagation(); setConfirmDeleteIdx(null); }}>取消</button>
+                                  <button type="button" className="text-xs text-[var(--wbx-danger)] font-semibold px-1" onClick={e => { e.stopPropagation(); handleDeleteRow(i); }}>确认</button>
+                                  <button type="button" className="text-xs text-[var(--wbx-text-muted)] px-1" onClick={e => { e.stopPropagation(); setConfirmDeleteIdx(null); }}>取消</button>
                                 </span>
                               ) : (
                                 <span className="inline-flex items-center gap-1.5">
@@ -332,7 +332,7 @@ export const DeductionSettings = React.memo(function DeductionSettings({ batchId
                                   </button>
                                   <button
                                     type="button"
-                                    className="wb-icon text-slate-400 hover:text-rose-600"
+                                    className="wb-icon text-[var(--wbx-text-subtle)] hover:text-[var(--wbx-danger)]"
                                     aria-label={`删除站点 ${row['团队名称'] || i + 1}`}
                                     disabled={frozen || busy || rows.length <= 1}
                                     onClick={e => { e.stopPropagation(); setConfirmDeleteIdx(i); }}
@@ -364,8 +364,8 @@ export const DeductionSettings = React.memo(function DeductionSettings({ batchId
                         <h3>站点与扣款项</h3>
                         {confirmDeleteIdx === index ? (
                           <div className="wb-row gap-1.5">
-                            <span className="text-xs text-rose-700">确认移除此站点？</span>
-                            <button type="button" className="wb-button text-xs text-rose-700 border-rose-300 py-1 px-2 min-h-[28px]" onClick={() => handleDeleteRow(index)}>确认移除</button>
+                            <span className="text-xs text-[var(--wbx-danger)]">确认移除此站点？</span>
+                            <button type="button" className="wb-button text-xs text-[var(--wbx-danger)] border-[var(--wbx-danger-border)] py-1 px-2 min-h-[28px]" onClick={() => handleDeleteRow(index)}>确认移除</button>
                             <button type="button" className="wb-button text-xs py-1 px-2 min-h-[28px]" onClick={() => setConfirmDeleteIdx(null)}>取消</button>
                           </div>
                         ) : (

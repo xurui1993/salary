@@ -91,17 +91,17 @@ export function UploadProgressOverlay({
         role="dialog"
         aria-label="上传资料进度"
         aria-modal="false"
-        className="pointer-events-auto relative w-full min-w-0 max-w-md max-h-[80vh] overflow-y-auto rounded-2xl border p-4 sm:p-5 bg-white shadow-2xl border-slate-200 text-slate-800"
+        className="pointer-events-auto relative w-full min-w-0 max-w-md max-h-[80vh] overflow-y-auto rounded-2xl border p-4 sm:p-5 bg-[var(--wbx-surface)] shadow-2xl border-[var(--wbx-border)] text-[var(--wbx-text)]"
       >
         <div className="flex flex-col items-center text-center mb-8">
           <div className="relative mb-4">
             <div
               className={`w-16 h-16 rounded-2xl flex items-center justify-center border relative ${
                 error
-                  ? 'bg-rose-50 border-rose-200 text-rose-600'
+                  ? 'bg-[var(--wbx-danger-soft)] border-[var(--wbx-danger-border)] text-[var(--wbx-danger)]'
                   : stage === 'success'
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-600'
-                    : 'bg-sky-50 border-sky-200 text-sky-700'
+                    ? 'bg-[var(--wbx-success-soft)] border-[var(--wbx-success-border)] text-[var(--wbx-success)]'
+                    : 'bg-[var(--wbx-primary-soft)] border-[var(--wbx-primary-border)] text-[var(--wbx-primary)]'
               }`}
             >
               {error ? (
@@ -113,10 +113,10 @@ export function UploadProgressOverlay({
               )}
             </div>
           </div>
-          <h3 className="text-xl font-bold tracking-tight text-slate-900">
+          <h3 className="text-xl font-bold tracking-tight text-[var(--wbx-text)]">
             {error ? '处理出错' : stage === 'success' ? '操作成功' : '上传与校验资料'}
           </h3>
-          <p className="text-xs text-slate-500 mt-2 max-w-sm">
+          <p className="text-xs text-[var(--wbx-text-muted)] mt-2 max-w-sm">
             {error
               ? '在处理该目录时遇到问题，请检查文件格式或重试。'
               : '正在上传与校验资料，自动识别范围并准备资料、核算。'}
@@ -124,7 +124,7 @@ export function UploadProgressOverlay({
         </div>
 
         <div className="space-y-4 mb-6 relative">
-          <div className="absolute left-6.5 top-3 bottom-3 w-0.5 pointer-events-none bg-slate-100" />
+          <div className="absolute left-6.5 top-3 bottom-3 w-0.5 pointer-events-none bg-[var(--wbx-surface-muted)]" />
           {steps.map(step => {
             const state = getStepState(step.id);
             const Icon = step.icon;
@@ -132,7 +132,7 @@ export function UploadProgressOverlay({
               <div
                 key={step.id}
                 aria-current={state === 'active' ? 'step' : undefined}
-                className={`flex items-start gap-4 p-3 rounded-xl ${state === 'active' ? 'bg-sky-50' : ''}`}
+                className={`flex items-start gap-4 p-3 rounded-xl ${state === 'active' ? 'bg-[var(--wbx-primary-soft)]' : ''}`}
               >
                 <div className="relative z-10 shrink-0">
                   {state === 'completed' ? (
@@ -140,7 +140,7 @@ export function UploadProgressOverlay({
                       <CheckCircle2 className="w-4 h-4" />
                     </div>
                   ) : state === 'active' ? (
-                    <div className="w-6.5 h-6.5 rounded-full bg-sky-700 text-white flex items-center justify-center">
+                    <div className="w-6.5 h-6.5 rounded-full bg-[var(--wbx-primary-solid)] text-white flex items-center justify-center">
                       <Loader2 className="w-3.5 h-3.5" />
                     </div>
                   ) : state === 'error' ? (
@@ -148,7 +148,7 @@ export function UploadProgressOverlay({
                       <AlertCircle className="w-4 h-4" />
                     </div>
                   ) : (
-                    <div className="w-6.5 h-6.5 rounded-full border flex items-center justify-center text-xs font-semibold bg-slate-50 border-slate-200 text-slate-400">
+                    <div className="w-6.5 h-6.5 rounded-full border flex items-center justify-center text-xs font-semibold bg-[var(--wbx-surface-subtle)] border-[var(--wbx-border)] text-[var(--wbx-text-subtle)]">
                       <Icon className="w-3.5 h-3.5" />
                     </div>
                   )}
@@ -158,25 +158,25 @@ export function UploadProgressOverlay({
                     <span
                       className={`text-sm font-bold ${
                         state === 'completed'
-                          ? 'text-emerald-600'
+                          ? 'text-[var(--wbx-success)]'
                           : state === 'active'
-                            ? 'text-sky-700 font-extrabold'
+                            ? 'text-[var(--wbx-primary)] font-extrabold'
                             : state === 'error'
-                              ? 'text-rose-600'
-                              : 'text-slate-500'
+                              ? 'text-[var(--wbx-danger)]'
+                              : 'text-[var(--wbx-text-muted)]'
                       }`}
                     >
                       {step.label}
                     </span>
                     {state === 'active' && (
-                      <span className="text-[10px] uppercase tracking-widest text-sky-700 font-extrabold">
+                      <span className="text-[10px] uppercase tracking-widest text-[var(--wbx-primary)] font-extrabold">
                         进行中
                       </span>
                     )}
                   </div>
                   <p
                     className={`text-xs mt-0.5 truncate ${
-                      state === 'active' ? 'text-slate-700' : 'text-slate-500'
+                      state === 'active' ? 'text-[var(--wbx-text-secondary)]' : 'text-[var(--wbx-text-muted)]'
                     }`}
                   >
                     {step.description}
@@ -188,11 +188,11 @@ export function UploadProgressOverlay({
         </div>
 
         {error && (
-          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-mono mb-4 overflow-x-auto max-h-24 custom-scrollbar">
+          <div className="p-3 rounded-xl bg-[var(--wbx-danger-soft)] border border-[var(--wbx-danger-border)] text-xs text-[var(--wbx-danger)] font-mono mb-4 overflow-x-auto max-h-24 custom-scrollbar">
             错误日志: {error}
           </div>
         )}
-        <div className="text-[11px] text-center mt-4 pt-4 border-t border-slate-100 text-slate-400">
+        <div className="text-[11px] text-center mt-4 pt-4 border-t border-[var(--wbx-border)] text-[var(--wbx-text-subtle)]">
           大文件可能需要更长的上传与校验时间，请等待当前步骤完成。
         </div>
       </div>

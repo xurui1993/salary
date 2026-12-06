@@ -61,31 +61,31 @@ const LANE_TONE_STYLES: Record<
   }
 > = {
   sky: {
-    container: 'border-sky-200/75 bg-sky-50/35',
-    head: 'border-sky-200/50',
-    title: 'text-[#0369A1]',
-    addBtnHover: 'hover:border-sky-300 hover:bg-sky-50 hover:text-[#026AA2]',
-    chipHover: 'hover:border-sky-300/90 hover:bg-sky-50/60',
-    menuItemHover: 'hover:bg-sky-50/90',
-    menuAction: 'text-[#026AA2]',
+    container: 'border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)]',
+    head: 'border-[var(--wbx-primary-border)]',
+    title: 'text-[var(--wbx-primary)]',
+    addBtnHover: 'hover:border-[var(--wbx-primary-border)] hover:bg-[var(--wbx-primary-soft-hover)] hover:text-[var(--wbx-primary)]',
+    chipHover: 'hover:border-[var(--wbx-primary-border)] hover:bg-[var(--wbx-primary-soft-hover)]',
+    menuItemHover: 'hover:bg-[var(--wbx-primary-soft-hover)]',
+    menuAction: 'text-[var(--wbx-primary)]',
   },
   teal: {
-    container: 'border-emerald-200/75 bg-emerald-50/35',
-    head: 'border-emerald-200/50',
-    title: 'text-[#0F766E]',
-    addBtnHover: 'hover:border-emerald-300 hover:bg-emerald-50 hover:text-[#0F766E]',
-    chipHover: 'hover:border-emerald-300/90 hover:bg-emerald-50/60',
-    menuItemHover: 'hover:bg-emerald-50/90',
-    menuAction: 'text-[#0F766E]',
+    container: 'border-[var(--wbx-success-border)] bg-[var(--wbx-success-soft)]',
+    head: 'border-[var(--wbx-success-border)]',
+    title: 'text-[var(--wbx-success)]',
+    addBtnHover: 'hover:border-[var(--wbx-success-border)] hover:bg-[var(--wbx-success-soft)] hover:text-[var(--wbx-success)]',
+    chipHover: 'hover:border-[var(--wbx-success-border)] hover:bg-[var(--wbx-success-soft)]',
+    menuItemHover: 'hover:bg-[var(--wbx-success-soft)]',
+    menuAction: 'text-[var(--wbx-success)]',
   },
   amber: {
-    container: 'border-amber-200/80 bg-amber-50/35',
-    head: 'border-amber-200/55',
-    title: 'text-amber-700',
-    addBtnHover: 'hover:border-amber-300 hover:bg-amber-50 hover:text-amber-700',
-    chipHover: 'hover:border-amber-300/90 hover:bg-amber-50/60',
-    menuItemHover: 'hover:bg-amber-50/90',
-    menuAction: 'text-amber-700',
+    container: 'border-[var(--wbx-warn-border)] bg-[var(--wbx-warn-soft)]',
+    head: 'border-[var(--wbx-warn-border)]',
+    title: 'text-[var(--wbx-warn)]',
+    addBtnHover: 'hover:border-[var(--wbx-warn-border)] hover:bg-[var(--wbx-warn-soft)] hover:text-[var(--wbx-warn)]',
+    chipHover: 'hover:border-[var(--wbx-warn-border)] hover:bg-[var(--wbx-warn-soft)]',
+    menuItemHover: 'hover:bg-[var(--wbx-warn-soft)]',
+    menuAction: 'text-[var(--wbx-warn)]',
   },
 };
 
@@ -298,11 +298,11 @@ export function ChannelModuleAllocationPanel({
               {lane.title}
             </span>
             {lane.alias && (
-              <span className="text-[11.5px] font-normal text-slate-400 whitespace-nowrap">
+              <span className="text-[11.5px] font-normal text-[var(--wbx-text-subtle)] whitespace-nowrap">
                 {lane.alias}
               </span>
             )}
-            <span className="text-[12px] font-medium text-slate-500 tabular-nums whitespace-nowrap">
+            <span className="text-[12px] font-medium text-[var(--wbx-text-muted)] tabular-nums whitespace-nowrap">
               {lane.totalCount} {lane.unit}
             </span>
           </div>
@@ -317,7 +317,7 @@ export function ChannelModuleAllocationPanel({
               onClick={() =>
                 setOpenMenu(prev => (prev === lane.popoverKey ? null : lane.popoverKey))
               }
-              className={`inline-flex items-center gap-1 h-[26px] px-2.5 rounded-md border border-slate-200/90 bg-white text-[11.5px] font-medium text-slate-600 whitespace-nowrap shrink-0 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${tone.addBtnHover}`}
+              className={`inline-flex items-center gap-1 h-[26px] px-2.5 rounded-md border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[11.5px] font-medium text-[var(--wbx-text-secondary)] whitespace-nowrap shrink-0 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${tone.addBtnHover}`}
             >
               <Plus className="w-3 h-3" aria-hidden="true" />
               <span>{lane.addButtonLabel}</span>
@@ -327,14 +327,14 @@ export function ChannelModuleAllocationPanel({
               <div
                 role="listbox"
                 aria-label={`选择项目移入${lane.title}`}
-                className="absolute right-0 top-[calc(100%+6px)] w-64 rounded-xl border border-slate-200/90 bg-white shadow-lg overflow-hidden z-40"
+                className="absolute right-0 top-[calc(100%+6px)] w-64 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface)] shadow-lg overflow-hidden z-40"
               >
-                <div className="px-3 py-2 border-b border-slate-100 bg-slate-50/75 flex items-center justify-between gap-2 text-[11.5px]">
-                  <span className="text-slate-500 truncate">从「{lane.oppositeTitle}」移入</span>
+                <div className="px-3 py-2 border-b border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] flex items-center justify-between gap-2 text-[11.5px]">
+                  <span className="text-[var(--wbx-text-muted)] truncate">从「{lane.oppositeTitle}」移入</span>
                   <button
                     type="button"
                     onClick={() => setOpenMenu(null)}
-                    className="text-[#0086C4] font-medium hover:underline cursor-pointer shrink-0"
+                    className="text-[var(--wbx-primary)] font-medium hover:underline cursor-pointer shrink-0"
                   >
                     完成
                   </button>
@@ -351,11 +351,11 @@ export function ChannelModuleAllocationPanel({
                       className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left transition cursor-pointer disabled:opacity-50 ${tone.menuItemHover}`}
                     >
                       <div className="min-w-0">
-                        <div className="text-[12.5px] font-medium text-[#18191C] truncate">
+                        <div className="text-[12.5px] font-medium text-[var(--wbx-text)] truncate">
                           {cand.label}
                         </div>
                         {cand.subtitle && (
-                          <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                          <div className="text-[11px] text-[var(--wbx-text-subtle)] truncate mt-0.5">
                             {cand.subtitle}
                           </div>
                         )}
@@ -382,11 +382,11 @@ export function ChannelModuleAllocationPanel({
                 <span
                   key={item.id}
                   title={item.tooltip}
-                  className={`inline-flex items-center gap-1.5 h-8 pl-3 pr-1.5 rounded-lg border border-slate-200/90 bg-white text-[12.5px] font-medium text-[#18191C] whitespace-nowrap transition-colors ${tone.chipHover}`}
+                  className={`inline-flex items-center gap-1.5 h-8 pl-3 pr-1.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[12.5px] font-medium text-[var(--wbx-text)] whitespace-nowrap transition-colors ${tone.chipHover}`}
                 >
                   <span className="leading-none">{item.label}</span>
                   {item.subtitle && (
-                    <span className="text-[11px] font-normal text-slate-400 leading-none">
+                    <span className="text-[11px] font-normal text-[var(--wbx-text-subtle)] leading-none">
                       · {item.subtitle}
                     </span>
                   )}
@@ -396,7 +396,7 @@ export function ChannelModuleAllocationPanel({
                     aria-label={`从${lane.title}移出${item.label}`}
                     title={`点击移出，将自动归入「${lane.oppositeTitle}」`}
                     onClick={() => lane.onRemove(item.id)}
-                    className="inline-flex items-center justify-center w-5 h-5 rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    className="inline-flex items-center justify-center w-5 h-5 rounded-md text-[var(--wbx-text-subtle)] hover:bg-[var(--wbx-surface-hover)] hover:text-[var(--wbx-text-secondary)] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <X className="w-3 h-3" aria-hidden="true" />
                   </button>
@@ -404,7 +404,7 @@ export function ChannelModuleAllocationPanel({
               ))}
             </div>
           ) : (
-            <p className="text-[12px] leading-relaxed text-slate-400">
+            <p className="text-[12px] leading-relaxed text-[var(--wbx-text-subtle)]">
               {trimmedQuery ? `暂无匹配「${trimmedQuery}」的配置项` : lane.emptyWhenAll}
             </p>
           )}
@@ -416,35 +416,35 @@ export function ChannelModuleAllocationPanel({
   return (
     <div
       ref={containerRef}
-      className="divide-y divide-slate-100"
+      className="divide-y divide-[var(--wbx-border)]"
       data-testid="channel-module-allocation-panel"
     >
       {/* 分区 1：数据源通道分配 */}
       <section className="p-4 sm:p-5 space-y-3" aria-label="数据源通道分配">
         <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <h2 className="text-[13.5px] font-semibold text-[#18191C] whitespace-nowrap">
+            <h2 className="text-[13.5px] font-semibold text-[var(--wbx-text)] whitespace-nowrap">
               数据源通道分配
             </h2>
-            <span className="text-slate-300" aria-hidden="true">·</span>
+            <span className="text-[var(--wbx-text-subtle)]" aria-hidden="true">·</span>
             {saving ? (
-              <span className="inline-flex items-center gap-1 text-[12px] text-[#0086C4] font-medium">
+              <span className="inline-flex items-center gap-1 text-[12px] text-[var(--wbx-primary)] font-medium">
                 <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
                 同步保存中…
               </span>
             ) : (
-              <span className="text-[12px] text-slate-500 tabular-nums flex items-center gap-1.5">
-                <span className="text-[#0369A1] font-medium">
+              <span className="text-[12px] text-[var(--wbx-text-muted)] tabular-nums flex items-center gap-1.5">
+                <span className="text-[var(--wbx-primary)] font-medium">
                   全局共享 {platformPartition.allShared.length} 项
                 </span>
-                <span className="text-slate-300" aria-hidden="true">·</span>
-                <span className="text-[#0F766E] font-medium">
+                <span className="text-[var(--wbx-text-subtle)]" aria-hidden="true">·</span>
+                <span className="text-[var(--wbx-success)] font-medium">
                   个人独立 {platformPartition.allPersonal.length} 项
                 </span>
               </span>
             )}
           </div>
-          <span className="text-[11.5px] text-slate-400">
+          <span className="text-[11.5px] text-[var(--wbx-text-subtle)]">
             以下为全局平台默认归属（未在左侧展示的平台默认归入个人独立通道，移入左侧后可在「成员权限」中按人授权）
           </span>
         </div>
@@ -458,26 +458,26 @@ export function ChannelModuleAllocationPanel({
       <section className="p-4 sm:p-5 space-y-3" aria-label="业务模块全局开放控制">
         <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <h2 className="text-[13.5px] font-semibold text-[#18191C] whitespace-nowrap">
+            <h2 className="text-[13.5px] font-semibold text-[var(--wbx-text)] whitespace-nowrap">
               业务模块全局开放控制
             </h2>
-            <span className="text-slate-300" aria-hidden="true">·</span>
+            <span className="text-[var(--wbx-text-subtle)]" aria-hidden="true">·</span>
             {saving ? (
-              <span className="inline-flex items-center gap-1 text-[12px] text-[#0086C4] font-medium">
+              <span className="inline-flex items-center gap-1 text-[12px] text-[var(--wbx-primary)] font-medium">
                 <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
                 同步保存中…
               </span>
             ) : (
-              <span className="text-[12px] text-slate-500 tabular-nums flex items-center gap-1.5">
-                <span className="text-[#0369A1] font-medium">
+              <span className="text-[12px] text-[var(--wbx-text-muted)] tabular-nums flex items-center gap-1.5">
+                <span className="text-[var(--wbx-primary)] font-medium">
                   全局开放 {modulePartition.allEnabled.length} 项
                 </span>
-                <span className="text-slate-300" aria-hidden="true">·</span>
+                <span className="text-[var(--wbx-text-subtle)]" aria-hidden="true">·</span>
                 <span
                   className={
                     modulePartition.allPaused.length > 0
-                      ? 'text-amber-700 font-medium'
-                      : 'text-slate-400'
+                      ? 'text-[var(--wbx-warn)] font-medium'
+                      : 'text-[var(--wbx-text-subtle)]'
                   }
                 >
                   已暂停 {modulePartition.allPaused.length} 项
@@ -485,7 +485,7 @@ export function ChannelModuleAllocationPanel({
               </span>
             )}
           </div>
-          <span className="text-[11.5px] text-slate-400">
+          <span className="text-[11.5px] text-[var(--wbx-text-subtle)]">
             移入右侧暂停区的模块将同步对所有普通成员隐藏与拦截，主机管理员仍可随时访问与恢复
           </span>
         </div>

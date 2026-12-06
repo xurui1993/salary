@@ -17,9 +17,32 @@
       href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
       rel="stylesheet"
     />
-    <!-- 首屏底色先于 Tailwind 产物生效：0 次暗→浅跳变 -->
+    <!-- 首屏主题零闪烁预注入：先于样式与 React 挂载生效 -->
+    <script>
+      (function () {
+        try {
+          var key = 'workbench_theme_v1';
+          var raw = localStorage.getItem(key) || 'ink-ivory';
+          var valid = ['ink-ivory', 'alabaster', 'obsidian', 'midnight', 'system'];
+          var pref = valid.indexOf(raw) >= 0 ? raw : 'ink-ivory';
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var resolved = pref === 'system' ? (prefersDark ? 'obsidian' : 'ink-ivory') : pref;
+          var isDark = resolved === 'obsidian' || resolved === 'midnight';
+          var root = document.documentElement;
+          root.dataset.theme = resolved;
+          root.dataset.themePref = pref;
+          root.dataset.themeMode = isDark ? 'dark' : 'light';
+          if (isDark) root.classList.add('dark');
+          else root.classList.remove('dark');
+          root.style.colorScheme = isDark ? 'dark' : 'light';
+        } catch (e) {}
+      })();
+    </script>
     <style>
-      html,body{margin:0;background:#F6F7F8;color:#18191C}
+      html,body{margin:0;background:#F4F5F7;color:#111827}
+      html[data-theme="alabaster"],html[data-theme="alabaster"] body{background:#F4F2ED;color:#1C1917}
+      html[data-theme="obsidian"],html[data-theme="obsidian"] body{background:#0B0D12;color:#F1F5F9}
+      html[data-theme="midnight"],html[data-theme="midnight"] body{background:#0F172A;color:#E2E8F0}
     </style>
   </head>
   <body class="font-sans antialiased">

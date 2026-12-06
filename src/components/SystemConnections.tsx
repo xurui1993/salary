@@ -735,8 +735,8 @@ export function SystemConnections({
                           <span
                             className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
                               isShared
-                                ? 'bg-amber-50 text-amber-700 border border-amber-200/80'
-                                : 'bg-sky-50 text-sky-700 border border-sky-200/80'
+                                ? 'bg-[var(--wbx-warn-soft)] text-[var(--wbx-warn)] border border-[var(--wbx-warn-border)]'
+                                : 'bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] border border-[var(--wbx-primary-border)]'
                             }`}
                           >
                             {isShared ? '全局共享' : '个人独立'}
@@ -783,7 +783,7 @@ export function SystemConnections({
                               )}
                             </>
                           ) : (
-                            <span className="text-[11px] text-slate-400 select-none">
+                            <span className="text-[11px] text-[var(--wbx-text-subtle)] select-none">
                               管理员统一维护
                             </span>
                           )}

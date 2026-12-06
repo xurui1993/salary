@@ -358,26 +358,26 @@ export function ScheduledTasksPage({
       {/* 紧凑单行顶栏：标题 + 内联指标 + 刷新 / 新建定时任务（与用户权限分配 / 全局配置一致） */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 px-0.5">
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 min-w-0">
-          <h1 className="text-[17px] font-semibold tracking-tight text-[#18191C] leading-none">
+          <h1 className="text-[17px] font-semibold tracking-tight text-[var(--wbx-text)] leading-none">
             定时任务
           </h1>
-          <span className="hidden sm:inline-block h-3.5 w-px bg-slate-200 self-center" aria-hidden="true" />
-          <p className="text-[12px] text-[#61666D] tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <span className="hidden sm:inline-block h-3.5 w-px bg-[var(--wbx-surface-muted)] self-center" aria-hidden="true" />
+          <p className="text-[12px] text-[var(--wbx-text-secondary)] tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
             <span>
-              已启用 <strong className="font-semibold text-[#18191C]">{enabledCount}/{jobs.length}</strong> 条
+              已启用 <strong className="font-semibold text-[var(--wbx-text)]">{enabledCount}/{jobs.length}</strong> 条
             </span>
-            <span className="text-slate-300" aria-hidden="true">·</span>
+            <span className="text-[var(--wbx-text-subtle)]" aria-hidden="true">·</span>
             <span>
-              月度备份 <strong className="font-semibold text-emerald-700">{backups.length}</strong> 个月（{totalBackupFiles} 份）
+              月度备份 <strong className="font-semibold text-[var(--wbx-success)]">{backups.length}</strong> 个月（{totalBackupFiles} 份）
             </span>
-            <span className="text-slate-300 hidden md:inline" aria-hidden="true">·</span>
-            <span className="hidden md:inline text-slate-500">
+            <span className="text-[var(--wbx-text-subtle)] hidden md:inline" aria-hidden="true">·</span>
+            <span className="hidden md:inline text-[var(--wbx-text-muted)]">
               关机/重启漏跑自动补跑（北京时间）
             </span>
             {!canManage && (
               <>
-                <span className="text-slate-300" aria-hidden="true">·</span>
-                <span className="inline-flex items-center gap-1 text-slate-500">
+                <span className="text-[var(--wbx-text-subtle)]" aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1 text-[var(--wbx-text-muted)]">
                   <ShieldAlert size={12} />
                   仅管理员可配置
                 </span>
@@ -391,7 +391,7 @@ export function ScheduledTasksPage({
             type="button"
             disabled={loading}
             onClick={() => void loadData()}
-            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200/90 bg-white hover:bg-slate-50 text-[12px] font-medium text-[#4E5969] transition cursor-pointer disabled:opacity-55 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-hover)] text-[12px] font-medium text-[var(--wbx-text-secondary)] transition cursor-pointer disabled:opacity-55 whitespace-nowrap shrink-0"
           >
             <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
             <span>刷新</span>
@@ -400,7 +400,7 @@ export function ScheduledTasksPage({
             <button
               type="button"
               onClick={openCreateModal}
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#00AEEC] hover:bg-[#009CD6] text-white text-[12px] font-semibold transition cursor-pointer shadow-xs whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--wbx-primary-solid)] hover:bg-[var(--wbx-primary-solid-hover)] text-white text-[12px] font-semibold transition cursor-pointer shadow-xs whitespace-nowrap shrink-0"
             >
               <Plus size={13.5} />
               <span>新建定时任务</span>
@@ -410,24 +410,24 @@ export function ScheduledTasksPage({
       </div>
 
       {error && (
-        <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-[12px] text-rose-700" role="alert">
+        <div className="rounded-lg border border-[var(--wbx-danger-border)] bg-[var(--wbx-danger-soft)] px-3.5 py-2.5 text-[12px] text-[var(--wbx-danger)]" role="alert">
           {error}
         </div>
       )}
 
       {/* 定时采集计划单层容器 */}
-      <div className="rounded-xl border border-slate-200/85 bg-white overflow-hidden">
-        <div className="px-4 py-2.5 border-b border-slate-100 bg-slate-50/45 flex flex-wrap items-center justify-between gap-2">
+      <div className="rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface)] overflow-hidden">
+        <div className="px-4 py-2.5 border-b border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-baseline gap-2 min-w-0">
-            <h2 className="text-[13px] font-semibold text-[#18191C]">定时采集计划</h2>
-            <span className="text-[11.5px] text-slate-400">
+            <h2 className="text-[13px] font-semibold text-[var(--wbx-text)]">定时采集计划</h2>
+            <span className="text-[11.5px] text-[var(--wbx-text-subtle)]">
               月初自动备份全城市整月业务报表与风神核算底座，供兼职核算超期自动复用
             </span>
           </div>
           {onNavigateHistory && (
             <button
               type="button"
-              className="inline-flex items-center gap-1 text-[12px] font-medium text-[#0086C4] hover:text-[#006FA3] hover:underline cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--wbx-primary)] hover:text-[var(--wbx-primary)] hover:underline cursor-pointer whitespace-nowrap shrink-0"
               onClick={onNavigateHistory}
             >
               <span>前往任务下载查看归档成品</span>
@@ -437,52 +437,52 @@ export function ScheduledTasksPage({
         </div>
 
         {loading && jobs.length === 0 ? (
-          <div className="flex items-center justify-center py-12 text-[12.5px] text-slate-400 gap-2">
+          <div className="flex items-center justify-center py-12 text-[12.5px] text-[var(--wbx-text-subtle)] gap-2">
             <Loader2 size={15} className="animate-spin" />
             <span>正在加载定时任务配置…</span>
           </div>
         ) : jobs.length === 0 ? (
           <div className="py-12 px-6 text-center space-y-2">
-            <p className="text-[13px] font-medium text-[#18191C]">暂无定时采集计划</p>
-            <p className="text-[12px] text-slate-400">
+            <p className="text-[13px] font-medium text-[var(--wbx-text)]">暂无定时采集计划</p>
+            <p className="text-[12px] text-[var(--wbx-text-subtle)]">
               点击右上角「新建定时任务」配置自动周期备份计划。
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-100">
+          <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-[var(--wbx-border)]">
             {jobs.map((job, idx) => {
               const busy = busyJobId === job.id;
               return (
                 <div
                   key={job.id}
                   className={`p-4 flex flex-col justify-between gap-3 transition-colors ${
-                    idx >= 2 ? 'lg:border-t lg:border-slate-100' : ''
-                  } ${job.enabled ? 'bg-white' : 'bg-slate-50/45 opacity-85'}`}
+                    idx >= 2 ? 'lg:border-t lg:border-[var(--wbx-border)]' : ''
+                  } ${job.enabled ? 'bg-[var(--wbx-surface)]' : 'bg-[var(--wbx-surface-subtle)] opacity-85'}`}
                 >
                   <div className="space-y-2.5">
                     {/* 标题行：无胶囊纯文本状态 + 右侧开关 */}
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                          <h3 className="text-[14px] font-semibold text-[#18191C] leading-snug">
+                          <h3 className="text-[14px] font-semibold text-[var(--wbx-text)] leading-snug">
                             {job.name}
                           </h3>
                           <span
                             className={`text-[11.5px] font-medium ${
-                              job.enabled ? 'text-emerald-700' : 'text-slate-400'
+                              job.enabled ? 'text-[var(--wbx-success)]' : 'text-[var(--wbx-text-subtle)]'
                             }`}
                           >
                             {job.enabled ? '运行中' : '已停用'}
                           </span>
                           {job.preset_key && (
                             <>
-                              <span className="text-slate-300 text-[11px]" aria-hidden="true">·</span>
-                              <span className="text-[11.5px] text-slate-400">系统预置</span>
+                              <span className="text-[var(--wbx-text-subtle)] text-[11px]" aria-hidden="true">·</span>
+                              <span className="text-[11.5px] text-[var(--wbx-text-subtle)]">系统预置</span>
                             </>
                           )}
                         </div>
                         {job.description && (
-                          <p className="mt-1 text-[12px] text-[#61666D] leading-relaxed">
+                          <p className="mt-1 text-[12px] text-[var(--wbx-text-secondary)] leading-relaxed">
                             {job.description}
                           </p>
                         )}
@@ -497,11 +497,11 @@ export function ScheduledTasksPage({
                           onClick={() => void handleToggle(job)}
                           title={job.enabled ? '点击停用' : '点击启用'}
                           className={`relative inline-flex h-[18px] w-[32px] shrink-0 cursor-pointer items-center rounded-full transition-colors ${
-                            job.enabled ? 'bg-[#00AEEC]' : 'bg-slate-200'
+                            job.enabled ? 'bg-[var(--wbx-primary-solid)]' : 'bg-[var(--wbx-surface-muted)]'
                           } ${busy ? 'opacity-50 cursor-not-allowed' : ''}`}
                         >
                           <span
-                            className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                            className={`inline-block h-3.5 w-3.5 rounded-full bg-[var(--wbx-surface)] shadow-xs transition-transform ${
                               job.enabled ? 'translate-x-[16px]' : 'translate-x-[2px]'
                             }`}
                           />
@@ -511,45 +511,45 @@ export function ScheduledTasksPage({
 
                     {/* 去胶囊化清爽元信息行 */}
                     <div className="space-y-1.5 text-[12px]">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[#4E5969] tabular-nums">
-                        <span className="inline-flex items-center gap-1 font-medium text-[#18191C]">
-                          <Clock size={12} className="text-[#0086C4]" />
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[var(--wbx-text-secondary)] tabular-nums">
+                        <span className="inline-flex items-center gap-1 font-medium text-[var(--wbx-text)]">
+                          <Clock size={12} className="text-[var(--wbx-primary)]" />
                           {formatRuleSummary(job)}
                         </span>
-                        <span className="text-slate-300" aria-hidden="true">·</span>
+                        <span className="text-[var(--wbx-text-subtle)]" aria-hidden="true">·</span>
                         <span>
-                          账期：<strong className="font-medium text-[#18191C]">{PERIOD_MODE_LABELS[job.period_mode] || job.period_mode}</strong>
+                          账期：<strong className="font-medium text-[var(--wbx-text)]">{PERIOD_MODE_LABELS[job.period_mode] || job.period_mode}</strong>
                         </span>
-                        <span className="text-slate-300" aria-hidden="true">·</span>
+                        <span className="text-[var(--wbx-text-subtle)]" aria-hidden="true">·</span>
                         <span>
                           {job.city_mode === 'all' ? '全部城市' : `${job.cities.length} 个指定城市`}
                         </span>
                         {job.catch_up_missed && (
                           <>
-                            <span className="text-slate-300" aria-hidden="true">·</span>
-                            <span className="text-emerald-700">漏跑自动补跑</span>
+                            <span className="text-[var(--wbx-text-subtle)]" aria-hidden="true">·</span>
+                            <span className="text-[var(--wbx-success)]">漏跑自动补跑</span>
                           </>
                         )}
                       </div>
 
-                      <div className="text-[11.5px] text-slate-500 leading-relaxed">
-                        <span className="text-slate-400">采集内容：</span>
+                      <div className="text-[11.5px] text-[var(--wbx-text-muted)] leading-relaxed">
+                        <span className="text-[var(--wbx-text-subtle)]">采集内容：</span>
                         <span>{job.datasets.map(ds => datasetLabelMap[ds] || ds).join(' · ')}</span>
                       </div>
                     </div>
                   </div>
 
                   {/* 底部状态与操作 */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-[11.5px]">
-                    <div className="space-y-0.5 text-slate-500 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--wbx-border)] pt-2.5 text-[11.5px]">
+                    <div className="space-y-0.5 text-[var(--wbx-text-muted)] min-w-0">
                       <div>
                         下次执行：
-                        <span className="font-medium text-[#18191C] tabular-nums">
+                        <span className="font-medium text-[var(--wbx-text)] tabular-nums">
                           {job.enabled ? formatBeijing(job.next_run_at) : '已停用'}
                         </span>
                       </div>
                       {job.last_run_at && (
-                        <div className="truncate max-w-xs text-slate-400" title={job.last_message}>
+                        <div className="truncate max-w-xs text-[var(--wbx-text-subtle)]" title={job.last_message}>
                           最近：{formatBeijing(job.last_run_at)} · {job.last_message || job.last_status}
                         </div>
                       )}
@@ -563,7 +563,7 @@ export function ScheduledTasksPage({
                             setRunModalJob(job);
                             setOverrideMonth('');
                           }}
-                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-slate-200/90 bg-white hover:bg-slate-50 text-[12px] font-medium text-[#18191C] transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-hover)] text-[12px] font-medium text-[var(--wbx-text)] transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
                         >
                           {busy ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
                           <span>立即执行</span>
@@ -572,7 +572,7 @@ export function ScheduledTasksPage({
                           type="button"
                           disabled={busy}
                           onClick={() => openEditModal(job)}
-                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-slate-200/90 bg-white hover:bg-slate-50 text-[12px] font-medium text-[#4E5969] transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-hover)] text-[12px] font-medium text-[var(--wbx-text-secondary)] transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
                         >
                           <Pencil size={12} />
                           <span>编辑</span>
@@ -583,7 +583,7 @@ export function ScheduledTasksPage({
                           title="删除定时任务"
                           disabled={busy}
                           onClick={() => handleDelete(job)}
-                          className="inline-flex items-center justify-center h-7 w-7 rounded-md border border-slate-200/90 bg-white text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 transition cursor-pointer disabled:opacity-50"
+                          className="inline-flex items-center justify-center h-7 w-7 rounded-md border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text-subtle)] hover:border-[var(--wbx-danger-border)] hover:bg-[var(--wbx-danger-soft)] hover:text-[var(--wbx-danger)] transition cursor-pointer disabled:opacity-50"
                         >
                           <Trash2 size={12.5} />
                         </button>
@@ -599,17 +599,17 @@ export function ScheduledTasksPage({
 
       {/* 底部两列：历史备份库 + 近期触发记录 */}
       <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
-        <div className="rounded-xl border border-slate-200/85 bg-white overflow-hidden">
-          <div className="px-4 py-2.5 border-b border-slate-100 bg-slate-50/45 flex items-center gap-2">
-            <Archive size={14} className="text-emerald-600" />
-            <h3 className="text-[13px] font-semibold text-[#18191C]">历史月度备份索引（兼职核算自动复用库）</h3>
+        <div className="rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface)] overflow-hidden">
+          <div className="px-4 py-2.5 border-b border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] flex items-center gap-2">
+            <Archive size={14} className="text-[var(--wbx-success)]" />
+            <h3 className="text-[13px] font-semibold text-[var(--wbx-text)]">历史月度备份索引（兼职核算自动复用库）</h3>
           </div>
           <div className="p-4">
             {backups.length > 0 ? (
               <div className="overflow-x-auto">
                 <table className="w-full text-[12px]">
                   <thead>
-                    <tr className="border-b border-slate-100 text-left text-slate-500">
+                    <tr className="border-b border-[var(--wbx-border)] text-left text-[var(--wbx-text-muted)]">
                       <th className="py-1.5 pr-2 font-medium">业务月份</th>
                       <th className="py-1.5 px-2 font-medium">覆盖城市</th>
                       <th className="py-1.5 px-2 font-medium">资料种类</th>
@@ -617,58 +617,58 @@ export function ScheduledTasksPage({
                       <th className="py-1.5 pl-2 font-medium">最近更新</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 tabular-nums">
+                  <tbody className="divide-y divide-[var(--wbx-border)] tabular-nums">
                     {backups.map(b => (
-                      <tr key={b.month} className="text-slate-700">
-                        <td className="py-2 pr-2 font-mono font-medium text-[#18191C]">{b.month}</td>
+                      <tr key={b.month} className="text-[var(--wbx-text-secondary)]">
+                        <td className="py-2 pr-2 font-mono font-medium text-[var(--wbx-text)]">{b.month}</td>
                         <td className="py-2 px-2">{b.city_count} 城</td>
                         <td className="py-2 px-2">{b.dataset_count} 类</td>
                         <td className="py-2 px-2">{b.file_count} 份</td>
-                        <td className="py-2 pl-2 text-slate-500">{formatBeijing(b.latest_at)}</td>
+                        <td className="py-2 pl-2 text-[var(--wbx-text-muted)]">{formatBeijing(b.latest_at)}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
             ) : (
-              <p className="py-6 text-center text-[12px] text-slate-400">
+              <p className="py-6 text-center text-[12px] text-[var(--wbx-text-subtle)]">
                 尚无历史备份索引；首次定时备份或下载完成后会自动登记在此，供兼职核算超期时自动复用。
               </p>
             )}
           </div>
         </div>
 
-        <div className="rounded-xl border border-slate-200/85 bg-white overflow-hidden">
-          <div className="px-4 py-2.5 border-b border-slate-100 bg-slate-50/45 flex items-center gap-2">
-            <History size={14} className="text-[#0086C4]" />
-            <h3 className="text-[13px] font-semibold text-[#18191C]">近期定时触发记录</h3>
+        <div className="rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface)] overflow-hidden">
+          <div className="px-4 py-2.5 border-b border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] flex items-center gap-2">
+            <History size={14} className="text-[var(--wbx-primary)]" />
+            <h3 className="text-[13px] font-semibold text-[var(--wbx-text)]">近期定时触发记录</h3>
           </div>
           <div className="p-4">
             {runs.length > 0 ? (
-              <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
+              <div className="divide-y divide-[var(--wbx-border)] max-h-64 overflow-y-auto">
                 {runs.map(run => (
                   <div key={run.id} className="py-2.5 first:pt-0 last:pb-0 text-[12px]">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="font-medium text-[#18191C] truncate">{run.job_name}</span>
-                        <span className="text-slate-300" aria-hidden="true">·</span>
-                        <span className="text-[11.5px] text-slate-500 shrink-0">
+                        <span className="font-medium text-[var(--wbx-text)] truncate">{run.job_name}</span>
+                        <span className="text-[var(--wbx-text-subtle)]" aria-hidden="true">·</span>
+                        <span className="text-[11.5px] text-[var(--wbx-text-muted)] shrink-0">
                           {TRIGGER_MODE_LABELS[run.trigger_mode] || run.trigger_mode}
                         </span>
                       </div>
-                      <span className="shrink-0 text-[11.5px] text-slate-400 tabular-nums">
+                      <span className="shrink-0 text-[11.5px] text-[var(--wbx-text-subtle)] tabular-nums">
                         {formatBeijing(run.triggered_at)}
                       </span>
                     </div>
-                    <div className="mt-1 flex items-center justify-between gap-2 text-[11.5px] text-slate-500">
+                    <div className="mt-1 flex items-center justify-between gap-2 text-[11.5px] text-[var(--wbx-text-muted)]">
                       <span className="truncate">{run.message}</span>
                       <span
                         className={`shrink-0 font-medium ${
                           run.status === 'error'
-                            ? 'text-rose-600'
+                            ? 'text-[var(--wbx-danger)]'
                             : run.status === 'partial'
-                              ? 'text-amber-600'
-                              : 'text-emerald-700'
+                              ? 'text-[var(--wbx-warn)]'
+                              : 'text-[var(--wbx-success)]'
                         }`}
                       >
                         {run.status === 'queued'
@@ -684,7 +684,7 @@ export function ScheduledTasksPage({
                 ))}
               </div>
             ) : (
-              <p className="py-6 text-center text-[12px] text-slate-400">
+              <p className="py-6 text-center text-[12px] text-[var(--wbx-text-subtle)]">
                 暂无定时触发记录；到达预定时间或点击「立即执行」后将在此记录。
               </p>
             )}
@@ -696,58 +696,58 @@ export function ScheduledTasksPage({
       {runModalJob &&
         createPortal(
           <div
-            className="fixed inset-0 z-[1000] flex items-center justify-center bg-slate-900/40 backdrop-blur-[2px] p-4"
+            className="fixed inset-0 z-[1000] flex items-center justify-center bg-[var(--wbx-backdrop)] backdrop-blur-[2px] p-4"
             role="dialog"
             aria-modal="true"
             aria-label={`立即执行 ${runModalJob.name}`}
             onClick={() => setRunModalJob(null)}
           >
             <div
-              className="w-full max-w-md rounded-2xl border border-slate-200/90 bg-white shadow-xl overflow-hidden"
+              className="w-full max-w-md rounded-2xl border border-[var(--wbx-border)] bg-[var(--wbx-surface)] shadow-xl overflow-hidden"
               onClick={e => e.stopPropagation()}
             >
-              <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
-                <h3 className="text-[14.5px] font-semibold text-[#18191C]">
+              <div className="px-5 py-3.5 border-b border-[var(--wbx-border)] flex items-center justify-between">
+                <h3 className="text-[14.5px] font-semibold text-[var(--wbx-text)]">
                   立即执行：{runModalJob.name}
                 </h3>
                 <button
                   type="button"
                   aria-label="关闭弹窗"
                   onClick={() => setRunModalJob(null)}
-                  className="p-1 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600 cursor-pointer"
+                  className="p-1 rounded-lg text-[var(--wbx-text-subtle)] hover:bg-[var(--wbx-surface-hover)] hover:text-[var(--wbx-text-secondary)] cursor-pointer"
                 >
                   <X size={16} />
                 </button>
               </div>
-              <div className="px-5 py-4 space-y-3 text-[12px] text-slate-600">
+              <div className="px-5 py-4 space-y-3 text-[12px] text-[var(--wbx-text-secondary)]">
                 <p className="leading-relaxed">
                   留空则按计划默认口径（
-                  <strong className="text-[#18191C]">
+                  <strong className="text-[var(--wbx-text)]">
                     {PERIOD_MODE_LABELS[runModalJob.period_mode]}
                   </strong>
                   ）立即执行；也可指定任意历史月份手动补跑备份：
                 </p>
                 <label className="block space-y-1.5">
-                  <span className="font-medium text-slate-700">指定补跑月份（可选，如 2026-11）</span>
+                  <span className="font-medium text-[var(--wbx-text-secondary)]">指定补跑月份（可选，如 2026-11）</span>
                   <input
                     type="month"
                     value={overrideMonth}
                     onChange={e => setOverrideMonth(e.target.value)}
-                    className="w-full h-9 rounded-lg border border-slate-200/90 bg-white px-3 text-[12.5px] text-[#18191C] focus:border-[#00AEEC] focus:outline-none focus:ring-2 focus:ring-[#00AEEC]/15"
+                    className="w-full h-9 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] px-3 text-[12.5px] text-[var(--wbx-text)] focus:border-[var(--wbx-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--wbx-primary-soft)]"
                   />
                 </label>
               </div>
-              <div className="px-5 py-3 border-t border-slate-100 bg-slate-50/50 flex justify-end gap-2">
+              <div className="px-5 py-3 border-t border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] flex justify-end gap-2">
                 <button
                   type="button"
-                  className="h-8 px-3.5 rounded-lg border border-slate-200 bg-white text-[12px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+                  className="h-8 px-3.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[12px] font-medium text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface-hover)] cursor-pointer"
                   onClick={() => setRunModalJob(null)}
                 >
                   取消
                 </button>
                 <button
                   type="button"
-                  className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-[#00AEEC] hover:bg-[#009CD6] text-white text-[12px] font-semibold transition cursor-pointer disabled:opacity-55"
+                  className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-[var(--wbx-primary-solid)] hover:bg-[var(--wbx-primary-solid-hover)] text-white text-[12px] font-semibold transition cursor-pointer disabled:opacity-55"
                   disabled={busyJobId === runModalJob.id}
                   onClick={() => void handleRunNow(runModalJob, overrideMonth || undefined)}
                 >
@@ -768,25 +768,25 @@ export function ScheduledTasksPage({
       {modalOpen &&
         createPortal(
           <div
-            className="fixed inset-0 z-[1000] flex items-center justify-center bg-slate-900/40 backdrop-blur-[2px] p-4"
+            className="fixed inset-0 z-[1000] flex items-center justify-center bg-[var(--wbx-backdrop)] backdrop-blur-[2px] p-4"
             role="dialog"
             aria-modal="true"
             aria-label={draft.id ? '编辑定时采集计划' : '新建定时采集计划'}
             onClick={() => setModalOpen(false)}
           >
             <div
-              className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-2xl border border-slate-200/90 bg-white shadow-xl overflow-hidden"
+              className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-2xl border border-[var(--wbx-border)] bg-[var(--wbx-surface)] shadow-xl overflow-hidden"
               onClick={e => e.stopPropagation()}
             >
-              <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between shrink-0">
-                <h3 className="text-[14.5px] font-semibold text-[#18191C]">
+              <div className="px-5 py-3.5 border-b border-[var(--wbx-border)] flex items-center justify-between shrink-0">
+                <h3 className="text-[14.5px] font-semibold text-[var(--wbx-text)]">
                   {draft.id ? '编辑定时采集计划' : '新建定时采集计划'}
                 </h3>
                 <button
                   type="button"
                   aria-label="关闭弹窗"
                   onClick={() => setModalOpen(false)}
-                  className="p-1 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600 cursor-pointer"
+                  className="p-1 rounded-lg text-[var(--wbx-text-subtle)] hover:bg-[var(--wbx-surface-hover)] hover:text-[var(--wbx-text-secondary)] cursor-pointer"
                 >
                   <X size={16} />
                 </button>
@@ -794,8 +794,8 @@ export function ScheduledTasksPage({
 
               <div className="px-5 py-4 overflow-y-auto grid grid-cols-1 gap-3 sm:grid-cols-2 text-[12px]">
                 <label className="space-y-1 sm:col-span-2">
-                  <span className="font-medium text-slate-700">
-                    计划名称 <span className="text-rose-500">*</span>
+                  <span className="font-medium text-[var(--wbx-text-secondary)]">
+                    计划名称 <span className="text-[var(--wbx-danger)]">*</span>
                   </span>
                   <input
                     type="text"
@@ -803,28 +803,28 @@ export function ScheduledTasksPage({
                     value={draft.name}
                     onChange={e => setDraft(prev => ({ ...prev, name: e.target.value }))}
                     placeholder="例如：月初上月整月问题单与支付绑定备份"
-                    className="w-full h-9 rounded-lg border border-slate-200/90 px-3 text-[12.5px] text-[#18191C] focus:border-[#00AEEC] focus:outline-none focus:ring-2 focus:ring-[#00AEEC]/15"
+                    className="w-full h-9 rounded-lg border border-[var(--wbx-border)] px-3 text-[12.5px] text-[var(--wbx-text)] focus:border-[var(--wbx-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--wbx-primary-soft)]"
                   />
                 </label>
 
                 <label className="space-y-1 sm:col-span-2">
-                  <span className="font-medium text-slate-700">说明备注</span>
+                  <span className="font-medium text-[var(--wbx-text-secondary)]">说明备注</span>
                   <input
                     type="text"
                     maxLength={200}
                     value={draft.description}
                     onChange={e => setDraft(prev => ({ ...prev, description: e.target.value }))}
                     placeholder="说明该计划的用途与覆盖范围"
-                    className="w-full h-9 rounded-lg border border-slate-200/90 px-3 text-[12.5px] text-[#18191C] focus:border-[#00AEEC] focus:outline-none focus:ring-2 focus:ring-[#00AEEC]/15"
+                    className="w-full h-9 rounded-lg border border-[var(--wbx-border)] px-3 text-[12.5px] text-[var(--wbx-text)] focus:border-[var(--wbx-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--wbx-primary-soft)]"
                   />
                 </label>
 
                 <label className="space-y-1">
-                  <span className="font-medium text-slate-700">执行频率</span>
+                  <span className="font-medium text-[var(--wbx-text-secondary)]">执行频率</span>
                   <select
                     value={draft.schedule_type}
                     onChange={e => setDraft(prev => ({ ...prev, schedule_type: e.target.value as any }))}
-                    className="w-full h-9 rounded-lg border border-slate-200/90 bg-white px-3 text-[12.5px] text-[#18191C] focus:border-[#00AEEC] focus:outline-none focus:ring-2 focus:ring-[#00AEEC]/15"
+                    className="w-full h-9 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] px-3 text-[12.5px] text-[var(--wbx-text)] focus:border-[var(--wbx-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--wbx-primary-soft)]"
                   >
                     <option value="monthly">每月一次（推荐月初备份）</option>
                     <option value="weekly">每周一次</option>
@@ -834,11 +834,11 @@ export function ScheduledTasksPage({
 
                 {draft.schedule_type === 'monthly' && (
                   <label className="space-y-1">
-                    <span className="font-medium text-slate-700">每月执行日期（1~28 号）</span>
+                    <span className="font-medium text-[var(--wbx-text-secondary)]">每月执行日期（1~28 号）</span>
                     <select
                       value={draft.day_of_month}
                       onChange={e => setDraft(prev => ({ ...prev, day_of_month: Number(e.target.value) }))}
-                      className="w-full h-9 rounded-lg border border-slate-200/90 bg-white px-3 text-[12.5px] text-[#18191C] focus:border-[#00AEEC] focus:outline-none focus:ring-2 focus:ring-[#00AEEC]/15"
+                      className="w-full h-9 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] px-3 text-[12.5px] text-[var(--wbx-text)] focus:border-[var(--wbx-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--wbx-primary-soft)]"
                     >
                       {Array.from({ length: 28 }, (_, i) => i + 1).map(day => (
                         <option key={day} value={day}>
@@ -851,11 +851,11 @@ export function ScheduledTasksPage({
 
                 {draft.schedule_type === 'weekly' && (
                   <label className="space-y-1">
-                    <span className="font-medium text-slate-700">每周执行日</span>
+                    <span className="font-medium text-[var(--wbx-text-secondary)]">每周执行日</span>
                     <select
                       value={draft.day_of_week}
                       onChange={e => setDraft(prev => ({ ...prev, day_of_week: Number(e.target.value) }))}
-                      className="w-full h-9 rounded-lg border border-slate-200/90 bg-white px-3 text-[12.5px] text-[#18191C] focus:border-[#00AEEC] focus:outline-none focus:ring-2 focus:ring-[#00AEEC]/15"
+                      className="w-full h-9 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] px-3 text-[12.5px] text-[var(--wbx-text)] focus:border-[var(--wbx-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--wbx-primary-soft)]"
                     >
                       {[1, 2, 3, 4, 5, 6, 7].map(d => (
                         <option key={d} value={d}>
@@ -867,21 +867,21 @@ export function ScheduledTasksPage({
                 )}
 
                 <label className="space-y-1">
-                  <span className="font-medium text-slate-700">具体执行时间（北京时间）</span>
+                  <span className="font-medium text-[var(--wbx-text-secondary)]">具体执行时间（北京时间）</span>
                   <input
                     type="time"
                     value={draft.run_time}
                     onChange={e => setDraft(prev => ({ ...prev, run_time: e.target.value || '02:00' }))}
-                    className="w-full h-9 rounded-lg border border-slate-200/90 px-3 text-[12.5px] text-[#18191C] focus:border-[#00AEEC] focus:outline-none focus:ring-2 focus:ring-[#00AEEC]/15"
+                    className="w-full h-9 rounded-lg border border-[var(--wbx-border)] px-3 text-[12.5px] text-[var(--wbx-text)] focus:border-[var(--wbx-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--wbx-primary-soft)]"
                   />
                 </label>
 
                 <label className="space-y-1">
-                  <span className="font-medium text-slate-700">业务账期口径</span>
+                  <span className="font-medium text-[var(--wbx-text-secondary)]">业务账期口径</span>
                   <select
                     value={draft.period_mode}
                     onChange={e => setDraft(prev => ({ ...prev, period_mode: e.target.value as any }))}
-                    className="w-full h-9 rounded-lg border border-slate-200/90 bg-white px-3 text-[12.5px] text-[#18191C] focus:border-[#00AEEC] focus:outline-none focus:ring-2 focus:ring-[#00AEEC]/15"
+                    className="w-full h-9 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] px-3 text-[12.5px] text-[var(--wbx-text)] focus:border-[var(--wbx-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--wbx-primary-soft)]"
                   >
                     <option value="previous_month">上月整月（如 12 月 1 号抓 11 月整月）</option>
                     <option value="current_month">当月 1 号至今</option>
@@ -890,7 +890,7 @@ export function ScheduledTasksPage({
                 </label>
 
                 <div className="space-y-1.5 sm:col-span-2">
-                  <span className="font-medium text-slate-700">城市范围</span>
+                  <span className="font-medium text-[var(--wbx-text-secondary)]">城市范围</span>
                   <div className="flex flex-wrap items-center gap-4">
                     <label className="inline-flex items-center gap-1.5 cursor-pointer">
                       <input
@@ -910,7 +910,7 @@ export function ScheduledTasksPage({
                     </label>
                   </div>
                   {draft.city_mode === 'custom' && availableCities.length > 0 && (
-                    <div className="mt-2 flex flex-wrap gap-1.5 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+                    <div className="mt-2 flex flex-wrap gap-1.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] p-2.5">
                       {availableCities.map(city => {
                         const checked = draft.cities.includes(city);
                         return (
@@ -927,8 +927,8 @@ export function ScheduledTasksPage({
                             }
                             className={`rounded-md px-2.5 py-1 text-[11.5px] border transition-colors cursor-pointer ${
                               checked
-                                ? 'border-[#00AEEC] bg-sky-50 text-[#0086C4] font-medium'
-                                : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                                ? 'border-[var(--wbx-primary)] bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] font-medium'
+                                : 'border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text-secondary)] hover:border-[var(--wbx-border-strong)]'
                             }`}
                           >
                             {city}
@@ -940,13 +940,13 @@ export function ScheduledTasksPage({
                 </div>
 
                 <div className="space-y-2 sm:col-span-2">
-                  <span className="font-medium text-slate-700">
-                    需要定时采集的资料项 <span className="text-rose-500">*</span>（已选 {draft.datasets.length} 项）
+                  <span className="font-medium text-[var(--wbx-text-secondary)]">
+                    需要定时采集的资料项 <span className="text-[var(--wbx-danger)]">*</span>（已选 {draft.datasets.length} 项）
                   </span>
-                  <div className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+                  <div className="space-y-2.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] p-3">
                     {datasetGroups.map(group => (
                       <div key={group.group} className="space-y-1.5">
-                        <div className="text-[11.5px] font-medium text-slate-500">{group.label}</div>
+                        <div className="text-[11.5px] font-medium text-[var(--wbx-text-muted)]">{group.label}</div>
                         <div className="flex flex-wrap gap-1.5">
                           {group.items.map(item => {
                             const checked = draft.datasets.includes(item.id);
@@ -964,8 +964,8 @@ export function ScheduledTasksPage({
                                 }
                                 className={`rounded-md px-2.5 py-1 text-[11.5px] border transition-colors cursor-pointer ${
                                   checked
-                                    ? 'border-[#00AEEC] bg-sky-50 text-[#0086C4] font-medium'
-                                    : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                                    ? 'border-[var(--wbx-primary)] bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] font-medium'
+                                    : 'border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text-secondary)] hover:border-[var(--wbx-border-strong)]'
                                 }`}
                               >
                                 {item.label}
@@ -979,7 +979,7 @@ export function ScheduledTasksPage({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-5 sm:col-span-2 pt-1">
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-[var(--wbx-text-secondary)]">
                     <input
                       type="checkbox"
                       checked={draft.enabled}
@@ -987,7 +987,7 @@ export function ScheduledTasksPage({
                     />
                     <span>立即启用此定时计划</span>
                   </label>
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-[var(--wbx-text-secondary)]">
                     <input
                       type="checkbox"
                       checked={draft.catch_up_missed}
@@ -998,17 +998,17 @@ export function ScheduledTasksPage({
                 </div>
               </div>
 
-              <div className="px-5 py-3 border-t border-slate-100 bg-slate-50/50 flex justify-end gap-2 shrink-0">
+              <div className="px-5 py-3 border-t border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] flex justify-end gap-2 shrink-0">
                 <button
                   type="button"
-                  className="h-8 px-3.5 rounded-lg border border-slate-200 bg-white text-[12px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+                  className="h-8 px-3.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[12px] font-medium text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface-hover)] cursor-pointer"
                   onClick={() => setModalOpen(false)}
                 >
                   取消
                 </button>
                 <button
                   type="button"
-                  className="inline-flex items-center gap-1.5 h-8 px-4 rounded-lg bg-[#00AEEC] hover:bg-[#009CD6] text-white text-[12px] font-semibold transition cursor-pointer disabled:opacity-55"
+                  className="inline-flex items-center gap-1.5 h-8 px-4 rounded-lg bg-[var(--wbx-primary-solid)] hover:bg-[var(--wbx-primary-solid-hover)] text-white text-[12px] font-semibold transition cursor-pointer disabled:opacity-55"
                   disabled={saving}
                   onClick={() => void handleSave()}
                 >
@@ -1025,7 +1025,7 @@ export function ScheduledTasksPage({
       {deleteConfirmJob &&
         createPortal(
           <div
-            className="fixed inset-0 z-[1000] flex items-center justify-center bg-slate-900/40 backdrop-blur-[2px] p-4"
+            className="fixed inset-0 z-[1000] flex items-center justify-center bg-[var(--wbx-backdrop)] backdrop-blur-[2px] p-4"
             role="dialog"
             aria-modal="true"
             aria-label="确认删除定时任务"
@@ -1034,28 +1034,28 @@ export function ScheduledTasksPage({
             }}
           >
             <div
-              className="w-full max-w-[400px] rounded-2xl bg-white border border-slate-200/90 shadow-xl overflow-hidden"
+              className="w-full max-w-[400px] rounded-2xl bg-[var(--wbx-surface)] border border-[var(--wbx-border)] shadow-xl overflow-hidden"
               onClick={e => e.stopPropagation()}
             >
               <div className="px-5 pt-5 pb-4 flex items-start gap-3">
-                <div className="w-9 h-9 rounded-xl bg-rose-50 border border-rose-200/80 text-rose-600 flex items-center justify-center shrink-0">
+                <div className="w-9 h-9 rounded-xl bg-[var(--wbx-danger-soft)] border border-[var(--wbx-danger-border)] text-[var(--wbx-danger)] flex items-center justify-center shrink-0">
                   <AlertTriangle className="w-4.5 h-4.5" />
                 </div>
                 <div className="min-w-0">
-                  <h3 className="text-[14.5px] font-semibold text-[#18191C]">
+                  <h3 className="text-[14.5px] font-semibold text-[var(--wbx-text)]">
                     删除定时任务「{deleteConfirmJob.name}」？
                   </h3>
-                  <p className="text-[12px] text-slate-500 leading-relaxed mt-1">
+                  <p className="text-[12px] text-[var(--wbx-text-muted)] leading-relaxed mt-1">
                     删除后该定时计划将停止自动调度，但不会删除已归档的历史备份文件。
                   </p>
                 </div>
               </div>
-              <div className="px-5 py-3 border-t border-slate-100 bg-slate-50/50 flex items-center justify-end gap-2">
+              <div className="px-5 py-3 border-t border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] flex items-center justify-end gap-2">
                 <button
                   type="button"
                   disabled={busyJobId === deleteConfirmJob.id}
                   onClick={() => setDeleteConfirmJob(null)}
-                  className="h-8 px-3.5 rounded-lg border border-slate-200 bg-white text-[12px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                  className="h-8 px-3.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[12px] font-medium text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface-hover)] cursor-pointer disabled:opacity-50"
                 >
                   取消
                 </button>

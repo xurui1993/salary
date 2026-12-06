@@ -61,12 +61,12 @@ const PLATFORM_ICONS: Record<ConnectionChipKey, React.ComponentType<{ className?
 };
 
 const ACCENT_ICON_STYLES: Record<string, string> = {
-  sky: 'bg-gradient-to-b from-sky-50 to-sky-100/70 text-[#0086C4] ring-1 ring-inset ring-sky-200/70',
-  amber: 'bg-gradient-to-b from-amber-50 to-amber-100/70 text-amber-600 ring-1 ring-inset ring-amber-200/75',
+  sky: 'bg-gradient-to-b from-sky-50 to-sky-100/70 text-[var(--wbx-primary)] ring-1 ring-inset ring-sky-200/70',
+  amber: 'bg-gradient-to-b from-amber-50 to-amber-100/70 text-[var(--wbx-warn)] ring-1 ring-inset ring-amber-200/75',
   cyan: 'bg-gradient-to-b from-cyan-50 to-cyan-100/70 text-cyan-700 ring-1 ring-inset ring-cyan-200/75',
-  emerald: 'bg-gradient-to-b from-emerald-50 to-emerald-100/70 text-emerald-600 ring-1 ring-inset ring-emerald-200/75',
-  violet: 'bg-gradient-to-b from-violet-50 to-violet-100/70 text-violet-600 ring-1 ring-inset ring-violet-200/75',
-  indigo: 'bg-gradient-to-b from-indigo-50 to-indigo-100/70 text-indigo-600 ring-1 ring-inset ring-indigo-200/75',
+  emerald: 'bg-gradient-to-b from-emerald-50 to-emerald-100/70 text-[var(--wbx-success)] ring-1 ring-inset ring-emerald-200/75',
+  violet: 'bg-gradient-to-b from-violet-50 to-violet-100/70 text-[var(--wbx-plat-xiaoxiang)] ring-1 ring-inset ring-violet-200/75',
+  indigo: 'bg-gradient-to-b from-indigo-50 to-indigo-100/70 text-[var(--wbx-primary)] ring-1 ring-inset ring-indigo-200/75',
 };
 
 export interface PlatformAuthCenterPageProps {
@@ -1026,15 +1026,15 @@ export function PlatformAuthCenterPage({
           {preflightItems.length > 0 && (
             <div
               role="status"
-              className="rounded-xl border border-amber-300/85 bg-amber-50/90 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3"
+              className="rounded-xl border border-[var(--wbx-warn-border)] bg-[var(--wbx-warn-soft)] px-4 py-2.5 flex flex-wrap items-center justify-between gap-3"
             >
               <div className="flex items-center gap-2.5 min-w-0">
-                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                <div className="min-w-0 text-[12.5px] text-amber-950">
+                <AlertTriangle className="w-4 h-4 text-[var(--wbx-warn)] shrink-0" />
+                <div className="min-w-0 text-[12.5px] text-[var(--wbx-warn)]">
                   <span className="font-semibold">
                     当前任务需先完成授权：{preflightItems.map(item => item.label).join('、')}
                   </span>
-                  <span className="text-amber-800 ml-2">完成后将自动继续执行</span>
+                  <span className="text-[var(--wbx-warn)] ml-2">完成后将自动继续执行</span>
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
@@ -1050,7 +1050,7 @@ export function PlatformAuthCenterPage({
                 <button
                   type="button"
                   onClick={handleCancelPreflight}
-                  className="h-7.5 px-2.5 rounded-lg border border-amber-300 bg-white/80 hover:bg-white text-amber-900 text-[12px] font-medium transition cursor-pointer"
+                  className="h-7.5 px-2.5 rounded-lg border border-[var(--wbx-warn-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-hover)] text-[var(--wbx-warn)] text-[12px] font-medium transition cursor-pointer"
                 >
                   取消等待
                 </button>
@@ -1059,44 +1059,44 @@ export function PlatformAuthCenterPage({
           )}
 
           {/* 一体化授权管理工作台容器：整合顶栏概览 + 筛选检索 + 分组双列平台卡片 */}
-          <div className="rounded-2xl bg-white border border-slate-200/85 shadow-[0_1px_3px_rgba(15,23,42,0.03)] overflow-hidden">
+          <div className="rounded-2xl bg-[var(--wbx-surface)] border border-[var(--wbx-border)] shadow-[0_1px_3px_rgba(15,23,42,0.03)] overflow-hidden">
             {/* 1. 顶栏标题与全局概览区 */}
-            <div className="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+            <div className="px-5 py-3.5 border-b border-[var(--wbx-border)] flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
-                <h1 className="text-[16px] font-bold text-[#18191C] tracking-tight leading-none">
+                <h1 className="text-[16px] font-bold text-[var(--wbx-text)] tracking-tight leading-none">
                   授权管理
                 </h1>
-                <span className="hidden sm:inline-block h-3.5 w-px bg-slate-200" aria-hidden="true" />
-                <div className="text-[12px] text-[#61666D] tabular-nums flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                <span className="hidden sm:inline-block h-3.5 w-px bg-[var(--wbx-surface-muted)]" aria-hidden="true" />
+                <div className="text-[12px] text-[var(--wbx-text-secondary)] tabular-nums flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
                   <span className="inline-flex items-center gap-1.5">
                     <span
                       className={`w-1.5 h-1.5 rounded-full ${
-                        overview.readyCount > 0 ? 'bg-emerald-500' : 'bg-slate-300'
+                        overview.readyCount > 0 ? 'bg-emerald-500' : 'bg-[var(--wbx-border-strong)]'
                       }`}
                       aria-hidden="true"
                     />
                     <span>
                       已就绪{' '}
-                      <strong className="font-semibold text-[#18191C]">
+                      <strong className="font-semibold text-[var(--wbx-text)]">
                         {overview.readyCount}/{overview.totalCount}
                       </strong>
                     </span>
                   </span>
-                  <span className="text-slate-300" aria-hidden="true">·</span>
+                  <span className="text-[var(--wbx-text-subtle)]" aria-hidden="true">·</span>
                   <span>
                     已驻留{' '}
-                    <strong className="font-semibold text-[#18191C]">
+                    <strong className="font-semibold text-[var(--wbx-text)]">
                       {overview.totalLoggedAccountsCount}
                     </strong>{' '}
                     个账户
                   </span>
                   {overview.attentionCount > 0 && (
                     <>
-                      <span className="text-slate-300" aria-hidden="true">·</span>
+                      <span className="text-[var(--wbx-text-subtle)]" aria-hidden="true">·</span>
                       <button
                         type="button"
                         onClick={() => setStateFilter('attention')}
-                        className="text-amber-700 hover:underline font-medium cursor-pointer"
+                        className="text-[var(--wbx-warn)] hover:underline font-medium cursor-pointer"
                       >
                         待验证 <strong className="font-semibold">{overview.attentionCount}</strong>
                       </button>
@@ -1104,8 +1104,8 @@ export function PlatformAuthCenterPage({
                   )}
                   {lastInspectedAt && (
                     <>
-                      <span className="text-slate-300" aria-hidden="true">·</span>
-                      <span className="text-[#9499A0]">上次巡检 {lastInspectedAt}</span>
+                      <span className="text-[var(--wbx-text-subtle)]" aria-hidden="true">·</span>
+                      <span className="text-[var(--wbx-text-subtle)]">上次巡检 {lastInspectedAt}</span>
                     </>
                   )}
                 </div>
@@ -1115,7 +1115,7 @@ export function PlatformAuthCenterPage({
                 type="button"
                 disabled={anyVerifying}
                 onClick={() => void handleCheckAllPlatforms()}
-                className="h-8 inline-flex items-center gap-1.5 rounded-lg bg-[#00AEEC] hover:bg-[#009CD6] text-white px-3.5 text-[12px] font-semibold shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-60"
+                className="h-8 inline-flex items-center gap-1.5 rounded-lg bg-[var(--wbx-primary-solid)] hover:bg-[var(--wbx-primary-solid-hover)] text-white px-3.5 text-[12px] font-semibold shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-60"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${anyVerifying ? 'animate-spin' : ''}`} />
                 <span>一键巡检全部</span>
@@ -1123,10 +1123,10 @@ export function PlatformAuthCenterPage({
             </div>
 
             {/* 2. 融合式筛选与检索工具条 */}
-            <div className="px-5 py-2.5 border-b border-slate-100 bg-slate-50/55 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="px-5 py-2.5 border-b border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex flex-wrap items-center gap-2.5">
                 <div
-                  className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-200/65"
+                  className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--wbx-surface-muted)]"
                   role="group"
                   aria-label="按通道归属筛选"
                 >
@@ -1143,8 +1143,8 @@ export function PlatformAuthCenterPage({
                       onClick={() => setScopeFilter(key)}
                       className={`h-7 px-2.5 rounded-md text-[12px] transition whitespace-nowrap cursor-pointer tabular-nums ${
                         scopeFilter === key
-                          ? 'bg-white text-[#18191C] shadow-xs font-semibold'
-                          : 'text-[#61666D] hover:text-[#18191C]'
+                          ? 'bg-[var(--wbx-surface)] text-[var(--wbx-text)] shadow-xs font-semibold'
+                          : 'text-[var(--wbx-text-secondary)] hover:text-[var(--wbx-text)]'
                       }`}
                     >
                       {label}
@@ -1152,7 +1152,7 @@ export function PlatformAuthCenterPage({
                   ))}
                 </div>
 
-                <span className="hidden sm:inline-block w-px h-4 bg-slate-200" aria-hidden="true" />
+                <span className="hidden sm:inline-block w-px h-4 bg-[var(--wbx-surface-muted)]" aria-hidden="true" />
 
                 <div
                   className="inline-flex items-center gap-0.5"
@@ -1173,8 +1173,8 @@ export function PlatformAuthCenterPage({
                       onClick={() => setStateFilter(key)}
                       className={`h-7 px-2.5 rounded-md text-[12px] transition whitespace-nowrap cursor-pointer ${
                         stateFilter === key
-                          ? 'bg-sky-50 text-[#0086C4] font-semibold ring-1 ring-inset ring-[#00AEEC]/25'
-                          : 'text-[#61666D] hover:bg-slate-100 hover:text-[#18191C]'
+                          ? 'bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] font-semibold ring-1 ring-inset ring-[var(--wbx-primary-soft)]'
+                          : 'text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface-hover)] hover:text-[var(--wbx-text)]'
                       }`}
                     >
                       {label}
@@ -1184,21 +1184,21 @@ export function PlatformAuthCenterPage({
               </div>
 
               <div className="relative w-full sm:w-[230px]">
-                <Search className="w-3.5 h-3.5 text-[#9499A0] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-3.5 h-3.5 text-[var(--wbx-text-subtle)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
                   placeholder="搜索平台、业务或账号..."
                   aria-label="搜索平台或绑定账号"
-                  className="w-full h-8 rounded-lg border border-slate-200/90 bg-white pl-8 pr-7 text-[12px] text-[#18191C] placeholder:text-[#9499A0] transition focus:outline-none focus:border-[#00AEEC] focus:ring-2 focus:ring-[#00AEEC]/15"
+                  className="w-full h-8 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] pl-8 pr-7 text-[12px] text-[var(--wbx-text)] placeholder:text-[var(--wbx-text-subtle)] transition focus:outline-none focus:border-[var(--wbx-primary)] focus:ring-2 focus:ring-[var(--wbx-primary-soft)]"
                 />
                 {searchQuery && (
                   <button
                     type="button"
                     aria-label="清空搜索"
                     onClick={() => setSearchQuery('')}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[#9499A0] hover:text-[#18191C] cursor-pointer"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--wbx-text-subtle)] hover:text-[var(--wbx-text)] cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -1209,10 +1209,10 @@ export function PlatformAuthCenterPage({
             {/* 3. 分组双列平台授权卡片矩阵 */}
             {filteredCards.length === 0 ? (
               <div className="py-14 px-6 text-center space-y-2.5">
-                <div className="w-9 h-9 rounded-lg bg-slate-100 text-[#61666D] flex items-center justify-center mx-auto">
+                <div className="w-9 h-9 rounded-lg bg-[var(--wbx-surface-muted)] text-[var(--wbx-text-secondary)] flex items-center justify-center mx-auto">
                   <KeyRound className="w-4 h-4" />
                 </div>
-                <div className="text-[13px] font-semibold text-[#18191C]">
+                <div className="text-[13px] font-semibold text-[var(--wbx-text)]">
                   未找到匹配的业务平台或账户
                 </div>
                 <button
@@ -1222,14 +1222,14 @@ export function PlatformAuthCenterPage({
                     setScopeFilter('all');
                     setStateFilter('all');
                   }}
-                  className="h-7.5 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[12px] font-medium text-[#18191C] transition cursor-pointer"
+                  className="h-7.5 px-3 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-hover)] text-[12px] font-medium text-[var(--wbx-text)] transition cursor-pointer"
                 >
                   重置筛选
                 </button>
               </div>
             ) : (
               <div
-                className="p-4 sm:p-5 space-y-5 bg-slate-50/35"
+                className="p-4 sm:p-5 space-y-5 bg-[var(--wbx-surface-subtle)]"
                 role="list"
                 aria-label="业务系统平台账户列表"
               >
@@ -1240,18 +1240,18 @@ export function PlatformAuthCenterPage({
                       <div className="flex items-center gap-2">
                         <span
                           className={`w-1 h-3.5 rounded-full ${
-                            section.id === 'personal' ? 'bg-[#00AEEC]' : 'bg-indigo-500'
+                            section.id === 'personal' ? 'bg-[var(--wbx-primary-solid)]' : 'bg-indigo-500'
                           }`}
                           aria-hidden="true"
                         />
-                        <h2 className="text-[12.5px] font-bold text-[#18191C] tracking-tight">
+                        <h2 className="text-[12.5px] font-bold text-[var(--wbx-text)] tracking-tight">
                           {section.title}
                         </h2>
-                        <span className="text-[11.5px] text-[#86909C] tabular-nums">
+                        <span className="text-[11.5px] text-[var(--wbx-text-muted)] tabular-nums">
                           ({section.items.length})
                         </span>
                       </div>
-                      <span className="hidden sm:inline text-[11.5px] text-[#86909C]">
+                      <span className="hidden sm:inline text-[11.5px] text-[var(--wbx-text-muted)]">
                         {section.caption}
                       </span>
                     </div>
@@ -1270,10 +1270,10 @@ export function PlatformAuthCenterPage({
                             key={entry.key}
                             role="listitem"
                             data-platform-card={entry.key}
-                            className={`rounded-xl bg-white border p-4 flex flex-col justify-between transition-all duration-150 ${
+                            className={`rounded-xl bg-[var(--wbx-surface)] border p-4 flex flex-col justify-between transition-all duration-150 ${
                               isFocused
-                                ? 'border-[#00AEEC] ring-2 ring-[#00AEEC]/15 shadow-sm'
-                                : 'border-slate-200/90 hover:border-slate-300/95 shadow-[0_1px_2px_rgba(15,23,42,0.025)] hover:shadow-[0_4px_12px_rgba(15,23,42,0.04)]'
+                                ? 'border-[var(--wbx-primary)] ring-2 ring-[var(--wbx-primary-soft)] shadow-sm'
+                                : 'border-[var(--wbx-border)] hover:border-[var(--wbx-border-strong)] shadow-[0_1px_2px_rgba(15,23,42,0.025)] hover:shadow-[0_4px_12px_rgba(15,23,42,0.04)]'
                             }`}
                           >
                             {/* 卡片上半部：平台标识 + 状态与克制主操作 */}
@@ -1290,24 +1290,24 @@ export function PlatformAuthCenterPage({
 
                                 <div className="min-w-0 pt-0.5">
                                   <div className="flex items-center gap-2 min-w-0">
-                                    <h3 className="text-[15px] font-bold text-[#18191C] tracking-tight truncate">
+                                    <h3 className="text-[15px] font-bold text-[var(--wbx-text)] tracking-tight truncate">
                                       {entry.displayName}
                                     </h3>
-                                    <span className="text-[11px] font-medium text-[#61666D] bg-slate-100 px-1.5 py-0.5 rounded shrink-0">
+                                    <span className="text-[11px] font-medium text-[var(--wbx-text-secondary)] bg-[var(--wbx-surface-muted)] px-1.5 py-0.5 rounded shrink-0">
                                       {entry.scope === 'personal' ? '个人独立' : '全局共享'}
                                     </span>
                                     {accounts.length > 1 && (
-                                      <span className="text-[11px] font-semibold text-[#0086C4] bg-sky-50 px-1.5 py-0.5 rounded tabular-nums shrink-0">
+                                      <span className="text-[11px] font-semibold text-[var(--wbx-primary)] bg-[var(--wbx-primary-soft)] px-1.5 py-0.5 rounded tabular-nums shrink-0">
                                         {accounts.length} 账户
                                       </span>
                                     )}
                                   </div>
-                                  <div className="text-[12px] text-[#61666D] mt-1 truncate">
+                                  <div className="text-[12px] text-[var(--wbx-text-secondary)] mt-1 truncate">
                                     <span>{entry.authMethodLabel}</span>
-                                    <span className="mx-1.5 text-slate-300" aria-hidden="true">
+                                    <span className="mx-1.5 text-[var(--wbx-text-subtle)]" aria-hidden="true">
                                       ·
                                     </span>
-                                    <span className="text-[#86909C]">{entry.businessLine}</span>
+                                    <span className="text-[var(--wbx-text-muted)]">{entry.businessLine}</span>
                                   </div>
                                 </div>
                               </div>
@@ -1317,12 +1317,12 @@ export function PlatformAuthCenterPage({
                                 <span
                                   className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[11.5px] font-medium tabular-nums ${
                                     badge.tone === 'ready'
-                                      ? 'bg-emerald-50 text-emerald-700'
+                                      ? 'bg-[var(--wbx-success-soft)] text-[var(--wbx-success)]'
                                       : badge.tone === 'warn'
-                                        ? 'bg-amber-50 text-amber-700'
+                                        ? 'bg-[var(--wbx-warn-soft)] text-[var(--wbx-warn)]'
                                         : badge.tone === 'busy'
-                                          ? 'bg-sky-50 text-[#0086C4]'
-                                          : 'bg-slate-100/80 text-[#61666D]'
+                                          ? 'bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)]'
+                                          : 'bg-[var(--wbx-surface-muted)] text-[var(--wbx-text-secondary)]'
                                   }`}
                                 >
                                   <span
@@ -1332,7 +1332,7 @@ export function PlatformAuthCenterPage({
                                         : badge.tone === 'warn'
                                           ? 'bg-amber-500'
                                           : badge.tone === 'busy'
-                                            ? 'bg-[#00AEEC]'
+                                            ? 'bg-[var(--wbx-primary-solid)]'
                                             : 'bg-slate-400'
                                     }`}
                                     aria-hidden="true"
@@ -1346,7 +1346,7 @@ export function PlatformAuthCenterPage({
                                   onClick={() => void handleCheckPlatform(entry.key)}
                                   title="检测该平台连通性"
                                   aria-label={`检测${entry.displayName}连接`}
-                                  className="w-8 h-8 rounded-lg border border-slate-200/80 bg-white text-[#86909C] hover:text-[#18191C] hover:border-slate-300 hover:bg-slate-50 inline-flex items-center justify-center transition cursor-pointer disabled:opacity-45"
+                                  className="w-8 h-8 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text-muted)] hover:text-[var(--wbx-text)] hover:border-[var(--wbx-border-strong)] hover:bg-[var(--wbx-surface-hover)] inline-flex items-center justify-center transition cursor-pointer disabled:opacity-45"
                                 >
                                   <RefreshCw
                                     className={`w-3.5 h-3.5 ${pendingAction === 'verify' ? 'animate-spin' : ''}`}
@@ -1362,14 +1362,14 @@ export function PlatformAuthCenterPage({
                                       className={`h-8 px-3 rounded-lg text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 transition duration-150 cursor-pointer disabled:opacity-55 whitespace-nowrap ${
                                         badge.tone === 'warn'
                                           ? 'bg-amber-500 hover:bg-amber-600 text-white shadow-xs'
-                                          : 'border border-[#00AEEC]/30 bg-sky-50/60 text-[#0077A8] hover:bg-[#00AEEC] hover:text-white hover:border-[#00AEEC]'
+                                          : 'border border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] hover:bg-[var(--wbx-primary-solid-hover)] hover:text-white hover:border-[var(--wbx-primary)]'
                                       }`}
                                     >
                                       <LogIn className="w-3.5 h-3.5" />
                                       <span>{badge.tone === 'warn' ? '重新验证' : '登录授权'}</span>
                                     </button>
                                   ) : (
-                                    <span className="px-2 text-[11.5px] text-[#9499A0]">
+                                    <span className="px-2 text-[11.5px] text-[var(--wbx-text-subtle)]">
                                       管理员维护
                                     </span>
                                   )
@@ -1380,7 +1380,7 @@ export function PlatformAuthCenterPage({
                                       disabled={Boolean(pendingAction && pendingAction !== 'verify')}
                                       onClick={() => void handleAddNewAccount(card)}
                                       title="保持现有账户在线，再同时登录另一个账户"
-                                      className="h-8 px-2.5 rounded-lg border border-slate-200/90 bg-white hover:border-[#00AEEC]/70 hover:text-[#0086C4] hover:bg-sky-50/45 text-[#4E5969] text-[12px] font-medium inline-flex items-center justify-center gap-1 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                      className="h-8 px-2.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:border-[var(--wbx-primary)] hover:text-[var(--wbx-primary)] hover:bg-[var(--wbx-primary-soft-hover)] text-[var(--wbx-text-secondary)] text-[12px] font-medium inline-flex items-center justify-center gap-1 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
                                     >
                                       <Plus className="w-3.5 h-3.5" />
                                       <span>同时登录新账户</span>
@@ -1393,7 +1393,7 @@ export function PlatformAuthCenterPage({
                             {/* 已登录多账户驻留与一键切换子区 */}
                             {accounts.length > 0 && (
                               <div
-                                className="mt-3 rounded-lg bg-slate-50/85 border border-slate-200/75 divide-y divide-slate-200/60 overflow-hidden"
+                                className="mt-3 rounded-lg bg-[var(--wbx-surface-subtle)] border border-[var(--wbx-border)] divide-y divide-[var(--wbx-border)] overflow-hidden"
                                 role="list"
                                 aria-label={`${entry.displayName}已登录账户列表`}
                               >
@@ -1407,8 +1407,8 @@ export function PlatformAuthCenterPage({
                                       role="listitem"
                                       className={`px-3 py-2 transition-colors ${
                                         slot.isActive
-                                          ? 'bg-sky-50/50'
-                                          : 'bg-transparent hover:bg-white/85'
+                                          ? 'bg-[var(--wbx-primary-soft)]'
+                                          : 'bg-transparent hover:bg-[var(--wbx-surface-hover)]'
                                       }`}
                                     >
                                       {isEditingAlias ? (
@@ -1427,12 +1427,12 @@ export function PlatformAuthCenterPage({
                                                 setEditingSlotKey('');
                                               }
                                             }}
-                                            className="flex-1 h-7 rounded-md border border-[#00AEEC] bg-white px-2.5 text-[12px] text-[#18191C] focus:outline-none"
+                                            className="flex-1 h-7 rounded-md border border-[var(--wbx-primary)] bg-[var(--wbx-surface)] px-2.5 text-[12px] text-[var(--wbx-text)] focus:outline-none"
                                           />
                                           <button
                                             type="button"
                                             onClick={() => void handleSaveAccountAlias(entry.key, slot.slotId)}
-                                            className="h-7 px-2.5 rounded-md bg-[#00AEEC] text-white text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                            className="h-7 px-2.5 rounded-md bg-[var(--wbx-primary-solid)] text-white text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                                           >
                                             <Check className="w-3 h-3" />
                                             <span>保存</span>
@@ -1440,7 +1440,7 @@ export function PlatformAuthCenterPage({
                                           <button
                                             type="button"
                                             onClick={() => setEditingSlotKey('')}
-                                            className="h-7 px-2 rounded-md border border-slate-200 bg-white text-[#61666D] text-[11.5px] cursor-pointer"
+                                            className="h-7 px-2 rounded-md border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text-secondary)] text-[11.5px] cursor-pointer"
                                           >
                                             取消
                                           </button>
@@ -1459,7 +1459,7 @@ export function PlatformAuthCenterPage({
 
                                             <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0 flex-1">
                                               <span
-                                                className="text-[12.5px] font-semibold text-[#18191C] truncate"
+                                                className="text-[12.5px] font-semibold text-[var(--wbx-text)] truncate"
                                                 title={slot.displayTitle}
                                               >
                                                 {slot.displayTitle}
@@ -1467,15 +1467,15 @@ export function PlatformAuthCenterPage({
                                               <span
                                                 className={`text-[11px] shrink-0 font-medium ${
                                                   slot.tone === 'ready'
-                                                    ? 'text-emerald-700'
-                                                    : 'text-amber-700'
+                                                    ? 'text-[var(--wbx-success)]'
+                                                    : 'text-[var(--wbx-warn)]'
                                                 }`}
                                               >
                                                 {slot.badgeText}
                                               </span>
                                               {slot.subtitle && (
                                                 <span
-                                                  className="text-[11.5px] text-[#86909C] truncate max-w-[260px]"
+                                                  className="text-[11.5px] text-[var(--wbx-text-muted)] truncate max-w-[260px]"
                                                   title={slot.subtitle}
                                                 >
                                                   · {slot.subtitle}
@@ -1495,7 +1495,7 @@ export function PlatformAuthCenterPage({
                                                       void handleCheckAccountSlot(entry.key, slot)
                                                     }
                                                     title="单独检测此账户在线状态"
-                                                    className="h-6.5 px-2 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[#4E5969] text-[11.5px] font-medium inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                                    className="h-6.5 px-2 rounded-md border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-hover)] text-[var(--wbx-text-secondary)] text-[11.5px] font-medium inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
                                                   >
                                                     <RefreshCw className="w-3 h-3" />
                                                     <span>检测</span>
@@ -1507,7 +1507,7 @@ export function PlatformAuthCenterPage({
                                                   type="button"
                                                   disabled={Boolean(pendingAction && pendingAction !== 'verify')}
                                                   onClick={() => void handleStartLogin(entry.key, true)}
-                                                  className="h-6.5 px-2.5 rounded-md bg-[#00AEEC] hover:bg-[#009CD6] text-white text-[11.5px] font-semibold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                                  className="h-6.5 px-2.5 rounded-md bg-[var(--wbx-primary-solid)] hover:bg-[var(--wbx-primary-solid-hover)] text-white text-[11.5px] font-semibold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
                                                 >
                                                   <LogIn className="w-3 h-3" />
                                                   <span>重新登录</span>
@@ -1525,7 +1525,7 @@ export function PlatformAuthCenterPage({
                                                   }}
                                                   title="修改备注名"
                                                   aria-label={`修改${slot.displayTitle}备注`}
-                                                  className="w-6.5 h-6.5 rounded-md text-[#9499A0] hover:text-[#18191C] hover:bg-white inline-flex items-center justify-center transition cursor-pointer disabled:opacity-45"
+                                                  className="w-6.5 h-6.5 rounded-md text-[var(--wbx-text-subtle)] hover:text-[var(--wbx-text)] hover:bg-[var(--wbx-surface-hover)] inline-flex items-center justify-center transition cursor-pointer disabled:opacity-45"
                                                 >
                                                   <Edit3 className="w-3.5 h-3.5" />
                                                 </button>
@@ -1543,7 +1543,7 @@ export function PlatformAuthCenterPage({
                                                     : '移除此驻留账户'
                                                 }
                                                 aria-label={`移除${slot.displayTitle}`}
-                                                className="w-6.5 h-6.5 rounded-md text-[#9499A0] hover:text-rose-600 hover:bg-rose-50 inline-flex items-center justify-center transition cursor-pointer disabled:opacity-45"
+                                                className="w-6.5 h-6.5 rounded-md text-[var(--wbx-text-subtle)] hover:text-[var(--wbx-danger)] hover:bg-[var(--wbx-danger-soft)] inline-flex items-center justify-center transition cursor-pointer disabled:opacity-45"
                                               >
                                                 {slot.isActive ? (
                                                   <LogOut className="w-3.5 h-3.5" />
@@ -1560,8 +1560,8 @@ export function PlatformAuthCenterPage({
                                 })}
 
                                 {card.pendingNewAccount && card.canManage && (
-                                  <div className="px-3 py-2 bg-sky-50/55 flex items-center justify-between gap-2">
-                                    <span className="text-[12px] text-[#0086C4]">
+                                  <div className="px-3 py-2 bg-[var(--wbx-primary-soft)] flex items-center justify-between gap-2">
+                                    <span className="text-[12px] text-[var(--wbx-primary)]">
                                       等待登录新账户（已有账户已保留）
                                     </span>
                                     <div className="flex items-center gap-1.5 shrink-0">
@@ -1578,7 +1578,7 @@ export function PlatformAuthCenterPage({
                                               )[0] || accounts[0];
                                             void handleActivateAccountSlot(entry.key, latestSlot);
                                           }}
-                                          className="h-6.5 px-2.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[#61666D] text-[11.5px] font-medium cursor-pointer disabled:opacity-50"
+                                          className="h-6.5 px-2.5 rounded-md border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-hover)] text-[var(--wbx-text-secondary)] text-[11.5px] font-medium cursor-pointer disabled:opacity-50"
                                         >
                                           取消添加
                                         </button>
@@ -1587,7 +1587,7 @@ export function PlatformAuthCenterPage({
                                         type="button"
                                         disabled={Boolean(pendingAction && pendingAction !== 'verify')}
                                         onClick={() => void handleStartLogin(entry.key, true)}
-                                        className="h-6.5 px-2.5 rounded-md bg-[#00AEEC] hover:bg-[#009CD6] text-white text-[11.5px] font-semibold cursor-pointer disabled:opacity-50"
+                                        className="h-6.5 px-2.5 rounded-md bg-[var(--wbx-primary-solid)] hover:bg-[var(--wbx-primary-solid-hover)] text-white text-[11.5px] font-semibold cursor-pointer disabled:opacity-50"
                                       >
                                         继续登录
                                       </button>
@@ -1599,7 +1599,7 @@ export function PlatformAuthCenterPage({
 
                             {/* 子通道告警提示 */}
                             {warnProbes.length > 0 && accounts.length > 0 && (
-                              <div className="mt-2.5 rounded-lg bg-amber-50/85 border border-amber-200/70 px-3 py-1.5 text-[11.5px] text-amber-800 flex items-center justify-between gap-2">
+                              <div className="mt-2.5 rounded-lg bg-[var(--wbx-warn-soft)] border border-[var(--wbx-warn-border)] px-3 py-1.5 text-[11.5px] text-[var(--wbx-warn)] flex items-center justify-between gap-2">
                                 <span className="truncate">
                                   {warnProbes.map(p => `${p.label}${p.statusText}`).join(' · ')}
                                 </span>
@@ -1608,7 +1608,7 @@ export function PlatformAuthCenterPage({
                                     type="button"
                                     disabled={Boolean(pendingAction && pendingAction !== 'verify')}
                                     onClick={() => void handleStartLogin(entry.key, true)}
-                                    className="text-amber-700 hover:text-amber-950 font-semibold shrink-0 cursor-pointer"
+                                    className="text-[var(--wbx-warn)] hover:text-[var(--wbx-warn)] font-semibold shrink-0 cursor-pointer"
                                   >
                                     去处理
                                   </button>
@@ -1620,7 +1620,7 @@ export function PlatformAuthCenterPage({
                             {card.errorText && (
                               <div
                                 role="alert"
-                                className="mt-2.5 rounded-lg bg-rose-50/90 border border-rose-200/70 px-3 py-1.5 text-[11.5px] text-rose-700 flex items-center justify-between gap-2"
+                                className="mt-2.5 rounded-lg bg-[var(--wbx-danger-soft)] border border-[var(--wbx-danger-border)] px-3 py-1.5 text-[11.5px] text-[var(--wbx-danger)] flex items-center justify-between gap-2"
                               >
                                 <span>{card.errorText}</span>
                                 <button
@@ -1632,7 +1632,7 @@ export function PlatformAuthCenterPage({
                                       return next;
                                     })
                                   }
-                                  className="text-rose-500 hover:text-rose-800 shrink-0 cursor-pointer"
+                                  className="text-[var(--wbx-danger)] hover:text-[var(--wbx-danger)] shrink-0 cursor-pointer"
                                   aria-label="忽略错误提示"
                                 >
                                   <X className="w-3.5 h-3.5" />
@@ -1641,31 +1641,31 @@ export function PlatformAuthCenterPage({
                             )}
 
                             {/* 卡片底部结构化能力与关联业务信息栏（单行基线严格对齐，消除旧版空洞灰色「暂未登录」底框） */}
-                            <div className="mt-3.5 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-3 text-[11.5px]">
+                            <div className="mt-3.5 pt-2.5 border-t border-[var(--wbx-border)] flex items-center justify-between gap-3 text-[11.5px]">
                               <div
-                                className="flex items-center gap-1 min-w-0 flex-1 text-[#61666D]"
+                                className="flex items-center gap-1 min-w-0 flex-1 text-[var(--wbx-text-secondary)]"
                                 title={`关联业务模块：${entry.usedByModules.join(' / ')}`}
                               >
-                                <span className="text-[#9499A0] shrink-0">关联模块：</span>
-                                <span className="font-medium text-[#4E5969] truncate">
+                                <span className="text-[var(--wbx-text-subtle)] shrink-0">关联模块：</span>
+                                <span className="font-medium text-[var(--wbx-text-secondary)] truncate">
                                   {entry.usedByModules.join(' / ')}
                                 </span>
                               </div>
-                              <div className="flex items-center gap-1.5 shrink-0 text-[#86909C]">
+                              <div className="flex items-center gap-1.5 shrink-0 text-[var(--wbx-text-muted)]">
                                 {card.probes.map((probe, idx) => (
                                   <React.Fragment key={probe.id}>
                                     {idx > 0 && (
-                                      <span className="text-slate-300 select-none" aria-hidden="true">
+                                      <span className="text-[var(--wbx-text-subtle)] select-none" aria-hidden="true">
                                         ·
                                       </span>
                                     )}
                                     <span
                                       className={`inline-flex items-center gap-1 whitespace-nowrap ${
                                         probe.tone === 'ready'
-                                          ? 'text-emerald-700 font-medium'
+                                          ? 'text-[var(--wbx-success)] font-medium'
                                           : probe.tone === 'warn'
-                                            ? 'text-amber-700 font-medium'
-                                            : 'text-[#86909C]'
+                                            ? 'text-[var(--wbx-warn)] font-medium'
+                                            : 'text-[var(--wbx-text-muted)]'
                                       }`}
                                       title={`${probe.label}：${probe.statusText}`}
                                     >

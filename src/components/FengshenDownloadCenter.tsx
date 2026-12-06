@@ -247,16 +247,16 @@ class DownloadRequestError extends Error {
 
 function statusInfo(status: string) {
   const normalized = (status || '').toLowerCase();
-  if (['success', 'succeeded', 'completed', 'complete'].includes(normalized)) return { label: '已完成', color: 'text-emerald-700 bg-emerald-50 border border-emerald-200' };
-  if (['partial', 'partial_failed', 'partial_failure', 'partially_completed'].includes(normalized)) return { label: '部分完成', color: 'text-amber-700 bg-amber-50 border border-amber-200' };
-  if (['waiting_login', 'waiting_for_login', 'login_required', 'waiting_auth'].includes(normalized)) return { label: '等待认证', color: 'text-amber-700 bg-amber-50 border border-amber-200' };
-  if (['queued', 'pending', 'waiting'].includes(normalized)) return { label: '排队中', color: 'text-slate-600 bg-slate-100 border border-slate-200' };
-  if (['error', 'failed'].includes(normalized)) return { label: '失败', color: 'text-rose-700 bg-rose-50 border border-rose-200' };
-  if (['cancelled', 'canceled'].includes(normalized)) return { label: '已取消', color: 'text-slate-600 bg-slate-100 border border-slate-200' };
-  if (['interrupted', 'aborted'].includes(normalized)) return { label: '已中断', color: 'text-amber-700 bg-amber-50 border border-amber-200' };
-  if (['cancelling', 'canceling'].includes(normalized)) return { label: '正在停止', color: 'text-slate-600 bg-slate-100 border border-slate-200' };
-  if (normalized === 'empty' || normalized === 'no_data') return { label: '无记录', color: 'text-slate-600 bg-slate-100 border border-slate-200' };
-  return { label: normalized === 'running' || normalized === 'downloading' ? '下载中' : '处理中', color: 'text-sky-700 bg-sky-50 border border-sky-200' };
+  if (['success', 'succeeded', 'completed', 'complete'].includes(normalized)) return { label: '已完成', color: 'text-[var(--wbx-success)] bg-[var(--wbx-success-soft)] border border-[var(--wbx-success-border)]' };
+  if (['partial', 'partial_failed', 'partial_failure', 'partially_completed'].includes(normalized)) return { label: '部分完成', color: 'text-[var(--wbx-warn)] bg-[var(--wbx-warn-soft)] border border-[var(--wbx-warn-border)]' };
+  if (['waiting_login', 'waiting_for_login', 'login_required', 'waiting_auth'].includes(normalized)) return { label: '等待认证', color: 'text-[var(--wbx-warn)] bg-[var(--wbx-warn-soft)] border border-[var(--wbx-warn-border)]' };
+  if (['queued', 'pending', 'waiting'].includes(normalized)) return { label: '排队中', color: 'text-[var(--wbx-text-secondary)] bg-[var(--wbx-surface-muted)] border border-[var(--wbx-border)]' };
+  if (['error', 'failed'].includes(normalized)) return { label: '失败', color: 'text-[var(--wbx-danger)] bg-[var(--wbx-danger-soft)] border border-[var(--wbx-danger-border)]' };
+  if (['cancelled', 'canceled'].includes(normalized)) return { label: '已取消', color: 'text-[var(--wbx-text-secondary)] bg-[var(--wbx-surface-muted)] border border-[var(--wbx-border)]' };
+  if (['interrupted', 'aborted'].includes(normalized)) return { label: '已中断', color: 'text-[var(--wbx-warn)] bg-[var(--wbx-warn-soft)] border border-[var(--wbx-warn-border)]' };
+  if (['cancelling', 'canceling'].includes(normalized)) return { label: '正在停止', color: 'text-[var(--wbx-text-secondary)] bg-[var(--wbx-surface-muted)] border border-[var(--wbx-border)]' };
+  if (normalized === 'empty' || normalized === 'no_data') return { label: '无记录', color: 'text-[var(--wbx-text-secondary)] bg-[var(--wbx-surface-muted)] border border-[var(--wbx-border)]' };
+  return { label: normalized === 'running' || normalized === 'downloading' ? '下载中' : '处理中', color: 'text-[var(--wbx-primary)] bg-[var(--wbx-primary-soft)] border border-[var(--wbx-primary-border)]' };
 }
 
 function shanghaiToday() {
@@ -1902,8 +1902,8 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     catch (error) { setRequestError(error instanceof Error ? error.message : '文件领取失败，请重试'); }
     finally { fileBusyRef.current = false; setFileBusy(''); }
   };
-  const panel = 'rounded-xl border border-slate-200 bg-white';
-  const smallButton = 'inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed';
+  const panel = 'rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface)]';
+  const smallButton = 'inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--wbx-border-strong)] bg-[var(--wbx-surface)] px-3 py-2 text-xs text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface-hover)] disabled:opacity-40 disabled:cursor-not-allowed';
   const activeRun = selectedRun && !TERMINAL_STATUSES.has(selectedRun.status.toLowerCase());
   const waitingLogin = selectedRun && (selectedRun.phase === 'waiting_login' || ['waiting_login', 'waiting_for_login', 'login_required', 'waiting_auth'].includes(selectedRun.status.toLowerCase()));
   const selectedRecoverable = selectedRun?.items?.filter(recoverable) || [];
@@ -2068,33 +2068,33 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const runningCount = runs.filter(run => !TERMINAL_STATUSES.has(run.status.toLowerCase())).length;
   useEffect(() => { onActiveCountChange?.(runningCount); }, [runningCount, onActiveCountChange]);
   const failedItems = selectedRun?.items?.filter(item => ['error', 'failed', 'interrupted'].includes(item.status)) || [];
-  const choiceStyle = (selected: boolean) => `flex min-w-0 cursor-pointer items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-sm transition-all select-none ${selected ? 'border-sky-600 bg-sky-50 text-sky-900 font-medium shadow-2xs' : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50/80'}`;
+  const choiceStyle = (selected: boolean) => `flex min-w-0 cursor-pointer items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-sm transition-all select-none ${selected ? 'border-[var(--wbx-primary)] bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] font-medium shadow-2xs' : 'border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text-secondary)] hover:border-[var(--wbx-border-strong)] hover:bg-[var(--wbx-surface-hover)]'}`;
   const primaryButton = 'wb-primary';
-  const fieldStyle = 'min-w-0 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-sky-600 focus:outline-none [color-scheme:light]';
+  const fieldStyle = 'min-w-0 w-full rounded-lg border border-[var(--wbx-border-strong)] bg-[var(--wbx-surface)] px-3 py-2 text-sm text-[var(--wbx-text)] focus:border-[var(--wbx-primary)] focus:outline-none [color-scheme:light]';
 
   return (
-    <div className="relative z-10 mx-auto flex w-full max-w-full min-w-0 flex-col gap-4 pb-5 text-slate-900">
+    <div className="relative z-10 mx-auto flex w-full max-w-full min-w-0 flex-col gap-4 pb-5 text-[var(--wbx-text)]">
       {!embedded && <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="flex items-center gap-2.5 text-xl font-semibold"><CloudDownload size={23} className="text-sky-700" />下载中心</h1>
-          <p className="mt-1.5 text-sm text-slate-500">新建下载、跟踪进度、浏览产出文件；风神资料按城市和日期，蓝橙资料统一交付。</p>
+          <h1 className="flex items-center gap-2.5 text-xl font-semibold"><CloudDownload size={23} className="text-[var(--wbx-primary)]" />下载中心</h1>
+          <p className="mt-1.5 text-sm text-[var(--wbx-text-muted)]">新建下载、跟踪进度、浏览产出文件；风神资料按城市和日期，蓝橙资料统一交付。</p>
         </div>
       </header>}
 
-      {!hideNavigation && <nav aria-label="下载中心导航" className="flex gap-1 border-b border-slate-200">
-        {([['create', '新建下载'], ['history', '下载记录']] as const).map(([key, title]) => <button key={key} type="button" aria-pressed={view === key} onClick={() => setView(key)} className={`border-b-2 px-4 pb-3 pt-2 text-sm font-medium ${view === key ? 'border-sky-700 text-sky-700' : 'border-transparent text-slate-500 hover:text-slate-800'}`}>
-          {title}{key === 'history' && runningCount > 0 && <span className="ml-2 rounded-full bg-sky-50 px-2 py-0.5 text-xs text-sky-700">{runningCount} 进行中</span>}
+      {!hideNavigation && <nav aria-label="下载中心导航" className="flex gap-1 border-b border-[var(--wbx-border)]">
+        {([['create', '新建下载'], ['history', '下载记录']] as const).map(([key, title]) => <button key={key} type="button" aria-pressed={view === key} onClick={() => setView(key)} className={`border-b-2 px-4 pb-3 pt-2 text-sm font-medium ${view === key ? 'border-[var(--wbx-primary)] text-[var(--wbx-primary)]' : 'border-transparent text-[var(--wbx-text-muted)] hover:text-[var(--wbx-text)]'}`}>
+          {title}{key === 'history' && runningCount > 0 && <span className="ml-2 rounded-full bg-[var(--wbx-primary-soft)] px-2 py-0.5 text-xs text-[var(--wbx-primary)]">{runningCount} 进行中</span>}
         </button>)}
       </nav>}
 
       {invalidBaizeMix && <p role="alert" className="wb-notice">发薪平台资料仅支持独立下载，请清除其他资料选择。</p>}
       {invalidXiaoxiangMix && <p role="alert" className="wb-notice">灯塔资料仅支持独立下载，请清除其他资料选择。</p>}
-      {requestError && <div role="alert" className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700"><AlertCircle size={17} className="shrink-0 mt-0.5" />{requestError}<button type="button" aria-label="关闭错误提示" className="ml-auto shrink-0" onClick={() => setRequestError('')}><XCircle size={16} /></button></div>}
-      {pollError && <p role="status" className="text-xs text-amber-700">{pollError.includes('自动刷新') ? `${pollError}。` : `${pollError}，连接恢复后自动刷新。`}</p>}
-      {uncertainRetry && <div role="status" className="rounded-lg bg-amber-50 border border-amber-200 p-3 text-sm text-amber-800"><p>上次失败项处理结果尚未确认，请先确认原请求。</p><button type="button" className={`${smallButton} mt-2`} disabled={retryPending} onClick={() => void retrySelected()}>{retryPending ? '正在确认…' : '重新确认原分项请求'}</button></div>}
+      {requestError && <div role="alert" className="flex items-start gap-2 rounded-xl border border-[var(--wbx-danger-border)] bg-[var(--wbx-danger-soft)] p-3 text-sm text-[var(--wbx-danger)]"><AlertCircle size={17} className="shrink-0 mt-0.5" />{requestError}<button type="button" aria-label="关闭错误提示" className="ml-auto shrink-0" onClick={() => setRequestError('')}><XCircle size={16} /></button></div>}
+      {pollError && <p role="status" className="text-xs text-[var(--wbx-warn)]">{pollError.includes('自动刷新') ? `${pollError}。` : `${pollError}，连接恢复后自动刷新。`}</p>}
+      {uncertainRetry && <div role="status" className="rounded-lg bg-[var(--wbx-warn-soft)] border border-[var(--wbx-warn-border)] p-3 text-sm text-[var(--wbx-warn)]"><p>上次失败项处理结果尚未确认，请先确认原请求。</p><button type="button" className={`${smallButton} mt-2`} disabled={retryPending} onClick={() => void retrySelected()}>{retryPending ? '正在确认…' : '重新确认原分项请求'}</button></div>}
 
-      {runs.some(run => ['waiting_login', 'waiting_manual'].includes(run.phase || '')) && <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 border border-amber-200 p-3 text-sm text-amber-800"><span>有任务正在等待短信验证，请打开验证窗口输入验证码。</span><button type="button" className={smallButton} onClick={() => { selectRun(runs.find(run => ['waiting_login', 'waiting_manual'].includes(run.phase || ''))!); window.dispatchEvent(new CustomEvent('workbench:fengshen-verification')); }}>输入验证码</button></div>}
-      {uncertainCreate && view === 'history' && <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 border border-amber-200 p-3 text-sm text-amber-800"><span>原下载请求仍待确认，请先完成确认。</span><button type="button" className={smallButton} onClick={() => setView('create')}>返回确认原请求</button></div>}
+      {runs.some(run => ['waiting_login', 'waiting_manual'].includes(run.phase || '')) && <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--wbx-warn-soft)] border border-[var(--wbx-warn-border)] p-3 text-sm text-[var(--wbx-warn)]"><span>有任务正在等待短信验证，请打开验证窗口输入验证码。</span><button type="button" className={smallButton} onClick={() => { selectRun(runs.find(run => ['waiting_login', 'waiting_manual'].includes(run.phase || ''))!); window.dispatchEvent(new CustomEvent('workbench:fengshen-verification')); }}>输入验证码</button></div>}
+      {uncertainCreate && view === 'history' && <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--wbx-warn-soft)] border border-[var(--wbx-warn-border)] p-3 text-sm text-[var(--wbx-warn)]"><span>原下载请求仍待确认，请先完成确认。</span><button type="button" className={smallButton} onClick={() => setView('create')}>返回确认原请求</button></div>}
 
       {(() => {
         const stageMeta = getStageHeaderMeta(taskKind === 'generate' ? 'generate' : 'download', platform, view, globalConfig);
@@ -2111,7 +2111,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
           <>
             {view === 'create' && isGenerateMode && (
               optionsError && !options ? (
-                <div role="alert" className={`${panel} flex flex-wrap items-center gap-3 p-5 text-sm text-rose-700`}>
+                <div role="alert" className={`${panel} flex flex-wrap items-center gap-3 p-5 text-sm text-[var(--wbx-danger)]`}>
                   <AlertCircle size={17} />
                   {optionsError}
                   <button
@@ -2123,7 +2123,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                   </button>
                 </div>
               ) : !options ? (
-                <p role="status" className={`${panel} flex items-center gap-2 p-6 text-sm text-slate-500`}>
+                <p role="status" className={`${panel} flex items-center gap-2 p-6 text-sm text-[var(--wbx-text-muted)]`}>
                   <Loader2 size={16} className="animate-spin" />
                   正在加载业务报表配置…
                 </p>
@@ -2266,10 +2266,10 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
             )}
             {view === 'create' && !isGenerateMode && <>
             <section ref={downloadWorkbenchRef} className={`${panel} wb-task-form wb-download-workbench wbx-route-stage`} aria-label="新建下载配置">
-          {optionsError && !options ? <div role="alert" className="flex flex-wrap items-center gap-3 p-5 text-sm text-rose-700"><AlertCircle size={17} />{optionsError}<button className={smallButton} onClick={() => optionsError.includes('请刷新工作台') || optionsError.includes('账号页面已更新') ? location.reload() : setOptionVersion(version => version + 1)}>重新加载</button></div>
-            : !options ? <p role="status" className="flex items-center gap-2 p-6 text-sm text-slate-500"><Loader2 size={16} className="animate-spin" />正在加载下载选项…</p>
+          {optionsError && !options ? <div role="alert" className="flex flex-wrap items-center gap-3 p-5 text-sm text-[var(--wbx-danger)]"><AlertCircle size={17} />{optionsError}<button className={smallButton} onClick={() => optionsError.includes('请刷新工作台') || optionsError.includes('账号页面已更新') ? location.reload() : setOptionVersion(version => version + 1)}>重新加载</button></div>
+            : !options ? <p role="status" className="flex items-center gap-2 p-6 text-sm text-[var(--wbx-text-muted)]"><Loader2 size={16} className="animate-spin" />正在加载下载选项…</p>
             : <>
-              {optionsError && <p role="alert" className="wb-full-span flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800 sm:px-6"><AlertCircle size={14} />城市清单刷新失败，仍显示上次结果：{optionsError}</p>}
+              {optionsError && <p role="alert" className="wb-full-span flex items-center gap-2 border-b border-[var(--wbx-warn-border)] bg-[var(--wbx-warn-soft)] px-4 py-3 text-xs text-[var(--wbx-warn)] sm:px-6"><AlertCircle size={14} />城市清单刷新失败，仍显示上次结果：{optionsError}</p>}
               {/* @wbx:collection-main-start */}
               <div className="wb-download-main wbx-collection">
                 {platform ? (
@@ -2774,7 +2774,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                                 }
                               >
                                 {displayedDatasets.length === 0 && onlySelectedShown && (
-                                  <div className="col-span-full flex items-center justify-between gap-3 rounded-lg border border-sky-200 bg-sky-50/70 px-3.5 py-2.5 text-xs text-slate-700">
+                                  <div className="col-span-full flex items-center justify-between gap-3 rounded-lg border border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)] px-3.5 py-2.5 text-xs text-[var(--wbx-text-secondary)]">
                                     <span>当前分类下没有已勾选的资料。</span>
                                     <button
                                       type="button"
@@ -2847,7 +2847,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                                     : `已选 ${cities.length} / ${selectableCities.length}`}
                                 </span>
                                 {(optionsLoading || ((platform === 'lanorange_mdr' || mdrOnly) && stationDirectory.data?.status === 'loading')) && (
-                                  <span className="text-xs text-sky-600 flex items-center gap-1"><Loader2 size={12} className="animate-spin" />同步中</span>
+                                  <span className="text-xs text-[var(--wbx-primary)] flex items-center gap-1"><Loader2 size={12} className="animate-spin" />同步中</span>
                                 )}
                               </>
                             )}
@@ -3266,13 +3266,13 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                                 </div>
                                 {xiaoxiangDated && (
                                   <div className="wb-city-preset-group">
-                                    <label className="flex items-center gap-1.5 cursor-pointer text-xs text-slate-600">
+                                    <label className="flex items-center gap-1.5 cursor-pointer text-xs text-[var(--wbx-text-secondary)]">
                                       <input
                                         type="checkbox"
                                         checked={xiaoxiangAllDatesActive}
                                         disabled={formLocked}
                                         onChange={event => toggleXiaoxiangAllDates(event.target.checked)}
-                                        className="accent-sky-700 h-3.5 w-3.5 rounded border-slate-300"
+                                        className="accent-sky-700 h-3.5 w-3.5 rounded border-[var(--wbx-border-strong)]"
                                       />
                                       <span>不限日期（近12个月）</span>
                                     </label>
@@ -3364,52 +3364,52 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                           </div>
                         )}
                         {blueOnly && (
-                          <p className="mt-2.5 text-xs leading-relaxed text-slate-500">
+                          <p className="mt-2.5 text-xs leading-relaxed text-[var(--wbx-text-muted)]">
                             已选月份：{resolvedLanorangeMonths.join('、')}；勾选「价格档案」时按所选月份导出，其余人事表导出全量最新档案。
                           </p>
                         )}
                         {isMultiBatchMonthSubmit && (
-                          <p className="mt-2.5 text-xs leading-relaxed text-sky-700">
+                          <p className="mt-2.5 text-xs leading-relaxed text-[var(--wbx-primary)]">
                             {xiaoxiangDated
                               ? `已多选 ${activeSelectedMonths.length} 个月（灯塔单批上限 31 天），提交后将自动拆分为 ${monthRunChunks.length} 个下载任务依次执行。`
                               : `所选月份非连续区间，提交后将自动拆分为 ${monthRunChunks.length} 个下载任务（${monthRunChunks.map(c => c.months.join(' ~ ')).join('、')}）依次执行。`}
                           </p>
                         )}
 
-                        {!validDates && <p role="alert" className="mt-2.5 text-xs text-rose-700">开始日期不能晚于结束日期，请选择有效日期。</p>}
-                        {xiaoxiangOnly && !xiaoxiangAllDatesActive && activeSelectedMonths.length === 0 && validDates && !xiaoxiangDateValid && <p role="alert" className="mt-2.5 text-xs text-rose-700">灯塔资料只能选择昨天及更早的日期，且区间最长31天。</p>}
-                        {monthPreview.length > 0 && <p className="mt-2.5 text-xs leading-relaxed text-sky-700">整月资料自动下载：{monthPreview.join('、')}。</p>}
+                        {!validDates && <p role="alert" className="mt-2.5 text-xs text-[var(--wbx-danger)]">开始日期不能晚于结束日期，请选择有效日期。</p>}
+                        {xiaoxiangOnly && !xiaoxiangAllDatesActive && activeSelectedMonths.length === 0 && validDates && !xiaoxiangDateValid && <p role="alert" className="mt-2.5 text-xs text-[var(--wbx-danger)]">灯塔资料只能选择昨天及更早的日期，且区间最长31天。</p>}
+                        {monthPreview.length > 0 && <p className="mt-2.5 text-xs leading-relaxed text-[var(--wbx-primary)]">整月资料自动下载：{monthPreview.join('、')}。</p>}
                         {(activeDatasets.some(dataset => ['fraud', 'problem'].includes(dataset)) || activeDatasets.includes('delivery_waybill')) && (
                           <div className="wb-date-rule-bar">
                             {activeDatasets.some(dataset => ['fraud', 'problem'].includes(dataset)) && (
-                              <label className="flex items-center gap-1.5 cursor-pointer text-slate-500">
+                              <label className="flex items-center gap-1.5 cursor-pointer text-[var(--wbx-text-muted)]">
                                 <input
                                   type="checkbox"
                                   checked={refreshHistory}
                                   disabled={formLocked}
                                   onChange={event => setRefreshHistory(event.target.checked)}
-                                  className="accent-sky-700 h-3.5 w-3.5 rounded border-slate-300"
+                                  className="accent-sky-700 h-3.5 w-3.5 rounded border-[var(--wbx-border-strong)]"
                                 />
                                 <span>强制刷新24小时内历史运单</span>
                               </label>
                             )}
                             {activeDatasets.includes('delivery_waybill') && (
-                              <label className="flex items-center gap-1.5 cursor-pointer text-slate-500">
+                              <label className="flex items-center gap-1.5 cursor-pointer text-[var(--wbx-text-muted)]">
                                 <input
                                   type="checkbox"
                                   aria-label="运单全城送筛选"
                                   checked={waybillAllCitySend}
                                   disabled={formLocked}
                                   onChange={event => setWaybillAllCitySend(event.target.checked)}
-                                  className="accent-sky-700 h-3.5 w-3.5 rounded border-slate-300"
+                                  className="accent-sky-700 h-3.5 w-3.5 rounded border-[var(--wbx-border-strong)]"
                                 />
-                                <span>全城送 <span className="font-normal text-slate-400">（仅导出配送标品为全城送的运单）</span></span>
+                                <span>全城送 <span className="font-normal text-[var(--wbx-text-subtle)]">（仅导出配送标品为全城送的运单）</span></span>
                               </label>
                             )}
-                            {activeDatasets.includes('delivery_waybill') && <span className="font-normal text-slate-400">运单数据按运单终态时间筛选（当日仅含已完成运单）</span>}
+                            {activeDatasets.includes('delivery_waybill') && <span className="font-normal text-[var(--wbx-text-subtle)]">运单数据按运单终态时间筛选（当日仅含已完成运单）</span>}
                           </div>
                         )}
-                        {orderWindowWarning && <p role="alert" className="mt-3 rounded-lg bg-amber-50 border border-amber-200 p-3 text-xs text-amber-800">欺诈单仅支持最近 {orderWindowDays} 天（{earliestOrder} 至 {dailyDate}），请调整日期或取消该资料。</p>}
+                        {orderWindowWarning && <p role="alert" className="mt-3 rounded-lg bg-[var(--wbx-warn-soft)] border border-[var(--wbx-warn-border)] p-3 text-xs text-[var(--wbx-warn)]">欺诈单仅支持最近 {orderWindowDays} 天（{earliestOrder} 至 {dailyDate}），请调整日期或取消该资料。</p>}
                       </fieldset>
                     )}
                     </div>
@@ -3424,7 +3424,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                     <section className="wbx-card wbx-step wb-payout-recent-card" aria-label="发薪平台最近采集记录">
                       <div className="wb-step-card-header">
                         <div className="wb-step-badge">
-                          <History size={15} className="text-slate-500" />
+                          <History size={15} className="text-[var(--wbx-text-muted)]" />
                           <span className="wb-step-title">最近采集记录</span>
                           <span className="wb-step-count-pill tabular-nums">{payoutRuns.length} 条</span>
                         </div>
@@ -3489,8 +3489,8 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                 })()}
 
                 {uncertainCreate && <p className="wb-notice mt-3">原请求资料：{createAttempt.current?.payload.datasets.map(datasetLabel).join('、')}。本次继续确认原请求，分类不改变其内容。</p>}
-                {uncertainCreate && <p role="status" className="mt-3 rounded-lg bg-amber-50 border border-amber-200 p-3 text-sm text-amber-800">上次提交结果尚未确认，已锁定原选择。请点击“重新确认原请求”，继续确认同一任务。</p>}
-                {!uncertainCreate && matchingRun && <div className="mt-3 rounded-lg bg-sky-50 border border-sky-200 p-3 text-xs text-sky-800 space-y-2"><p>{completedMatch ? '相同选择已有文件，可直接查看和下载。' : '相同选择已有任务正在执行，可直接查看进度。'}</p>{completedMatch && <label className="flex items-center gap-2"><input type="checkbox" checked={duplicateApproval === currentSelectionKey} disabled={creating} onChange={event => setDuplicateApproval(event.target.checked ? currentSelectionKey : '')} />重新采集，创建新版本</label>}</div>}
+                {uncertainCreate && <p role="status" className="mt-3 rounded-lg bg-[var(--wbx-warn-soft)] border border-[var(--wbx-warn-border)] p-3 text-sm text-[var(--wbx-warn)]">上次提交结果尚未确认，已锁定原选择。请点击“重新确认原请求”，继续确认同一任务。</p>}
+                {!uncertainCreate && matchingRun && <div className="mt-3 rounded-lg bg-[var(--wbx-primary-soft)] border border-[var(--wbx-primary-border)] p-3 text-xs text-[var(--wbx-primary)] space-y-2"><p>{completedMatch ? '相同选择已有文件，可直接查看和下载。' : '相同选择已有任务正在执行，可直接查看进度。'}</p>{completedMatch && <label className="flex items-center gap-2"><input type="checkbox" checked={duplicateApproval === currentSelectionKey} disabled={creating} onChange={event => setDuplicateApproval(event.target.checked ? currentSelectionKey : '')} />重新采集，创建新版本</label>}</div>}
               </div>
               {/* @wbx:rail-start 执行规则与摘要（V2：右栏不再重复明细清单） */}
               <aside className="wbx-rail" aria-label="执行规则与摘要与开始任务">
@@ -3689,7 +3689,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                             {railHint.tone === 'warn' ? (
                               <AlertTriangle size={13} className="shrink-0" />
                             ) : (
-                              <span className="inline-block w-1.5 h-1.5 rounded-full bg-[#00AEEC] shrink-0" aria-hidden="true" />
+                              <span className="inline-block w-1.5 h-1.5 rounded-full bg-[var(--wbx-primary-solid)] shrink-0" aria-hidden="true" />
                             )}
                             <span>{railHint.text}</span>
                           </button>
@@ -3857,8 +3857,8 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   });
   return <div className="min-w-0 space-y-3 text-xs">
     {/* 精简关键概览栏 */}
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2.5">
-      <div className="flex flex-wrap items-center gap-2 text-slate-700">
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] px-3 py-2.5">
+      <div className="flex flex-wrap items-center gap-2 text-[var(--wbx-text-secondary)]">
         <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${statusInfo(selectedRun.status).color}`}>
           {activeRun ? phaseLabel(selectedRun.phase) : runStatusLabel}
         </span>
@@ -3866,8 +3866,8 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
           完成 {successItemsCount} / {totalItemsCount} 项
           {failedItems.length > 0 ? ` · 失败 ${failedItems.length} 项` : ''}
         </span>
-        {activeRun && selectedRun.phase_since && <span className="text-slate-500"><LiveElapsedLabel since={selectedRun.phase_since} /></span>}
-        {selectedRun.queue_position ? <span className="text-amber-700">排队第 {selectedRun.queue_position} 位</span> : null}
+        {activeRun && selectedRun.phase_since && <span className="text-[var(--wbx-text-muted)]"><LiveElapsedLabel since={selectedRun.phase_since} /></span>}
+        {selectedRun.queue_position ? <span className="text-[var(--wbx-warn)]">排队第 {selectedRun.queue_position} 位</span> : null}
       </div>
       <div className="flex items-center gap-1.5">
         {activeRun ? (
@@ -3883,18 +3883,18 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     </div>
 
     {activeRun && (
-      <div role="progressbar" aria-label="下载进度" aria-valuenow={Math.round(progress)} aria-valuemin={0} aria-valuemax={100} className="h-1.5 overflow-hidden rounded-full bg-slate-200">
-        <div style={{ width: `${progress}%` }} className="h-full bg-sky-700 transition-all" />
+      <div role="progressbar" aria-label="下载进度" aria-valuenow={Math.round(progress)} aria-valuemin={0} aria-valuemax={100} className="h-1.5 overflow-hidden rounded-full bg-[var(--wbx-surface-muted)]">
+        <div style={{ width: `${progress}%` }} className="h-full bg-[var(--wbx-primary-solid)] transition-all" />
       </div>
     )}
 
     {summaryHint && (
-      <p role="status" className={`rounded-md px-2.5 py-1.5 ${summaryDetail?.stage === 'failed' ? 'bg-rose-50 text-rose-700' : 'bg-sky-50 text-sky-700'}`}>
+      <p role="status" className={`rounded-md px-2.5 py-1.5 ${summaryDetail?.stage === 'failed' ? 'bg-[var(--wbx-danger-soft)] text-[var(--wbx-danger)]' : 'bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)]'}`}>
         {summaryHint}
       </p>
     )}
     {waitingLogin && (
-      <div className="rounded-lg bg-amber-50 border border-amber-200 p-2.5 text-amber-800 flex items-center justify-between gap-2">
+      <div className="rounded-lg bg-[var(--wbx-warn-soft)] border border-[var(--wbx-warn-border)] p-2.5 text-[var(--wbx-warn)] flex items-center justify-between gap-2">
         <span>{selectedRun.datasets.some(id => isLanorange(id) || isBaize(id) || isBenlai(id) || isXiaoxiang(id)) ? '此任务需要来源认证。' : '完成风神登录后，任务将继续。'}</span>
         {selectedRun.datasets.some(id => isLanorange(id) || isBaize(id) || isBenlai(id) || isXiaoxiang(id)) ? (
           <button className={smallButton} onClick={() => window.dispatchEvent(new CustomEvent('workbench:connections', { detail: selectedRun.datasets.some(isBaize) ? 'baize' : selectedRun.datasets.some(isBenlai) ? 'benlai' : selectedRun.datasets.some(isXiaoxiang) ? 'xiaoxiang' : 'lanorange' }))}>完成验证</button>
@@ -3904,13 +3904,13 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       </div>
     )}
     {selectedRun.phase === 'waiting_manual' && (
-      <p role="status" className="rounded-lg bg-amber-50 border border-amber-200 p-2.5 text-amber-800">平台要求额外验证，当前任务已暂停。</p>
+      <p role="status" className="rounded-lg bg-[var(--wbx-warn-soft)] border border-[var(--wbx-warn-border)] p-2.5 text-[var(--wbx-warn)]">平台要求额外验证，当前任务已暂停。</p>
     )}
     {selectedRun.error && (
-      <p role="alert" className="rounded-lg bg-rose-50 border border-rose-200 p-2.5 text-rose-700 break-words">{selectedRun.error}</p>
+      <p role="alert" className="rounded-lg bg-[var(--wbx-danger-soft)] border border-[var(--wbx-danger-border)] p-2.5 text-[var(--wbx-danger)] break-words">{selectedRun.error}</p>
     )}
     {canRecoverDetail(selectedRun) && (
-      <div className="rounded-lg bg-sky-50 border border-sky-200 p-2.5 text-sky-800 flex items-center justify-between gap-2">
+      <div className="rounded-lg bg-[var(--wbx-primary-soft)] border border-[var(--wbx-primary-border)] p-2.5 text-[var(--wbx-primary)] flex items-center justify-between gap-2">
         <span>可继续查询已提交的明细任务。</span>
         <button type="button" className={smallButton} disabled={!!resumingRunId} onClick={() => void resumeDetail()}>
           {resumingRunId ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}恢复下载
@@ -3920,9 +3920,9 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
 
     {/* 异常/失败子项直接高亮展示 */}
     {failedItems.length > 0 && (
-      <div className="space-y-2 rounded-lg border border-rose-200/80 bg-rose-50/40 p-2.5">
+      <div className="space-y-2 rounded-lg border border-[var(--wbx-danger-border)] bg-[var(--wbx-danger-soft)] p-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="font-medium text-rose-800">异常待处理项（{failedItems.length}）</span>
+          <span className="font-medium text-[var(--wbx-danger)]">异常待处理项（{failedItems.length}）</span>
           {!activeRun && selectedRecoverable.length > 0 && (
             <button
               type="button"
@@ -3937,9 +3937,9 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
         </div>
         <div className="space-y-1.5 max-h-56 overflow-y-auto">
           {failedItems.map((item, index) => (
-            <div key={`${itemKey(item)}-fail-${index}`} className="rounded-md bg-white border border-rose-100 px-2.5 py-2">
+            <div key={`${itemKey(item)}-fail-${index}`} className="rounded-md bg-[var(--wbx-surface)] border border-rose-100 px-2.5 py-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-slate-800">{item.city} · {datasetLabel(item.dataset)}</span>
+                <span className="font-medium text-[var(--wbx-text)]">{item.city} · {datasetLabel(item.dataset)}</span>
                 <div className="flex items-center gap-1.5 shrink-0">
                   {!activeRun && recoverable(item) && (
                     <button
@@ -3955,7 +3955,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                   <span className={`rounded px-1.5 py-0.5 ${statusInfo(item.status).color}`}>{statusInfo(item.status).label}</span>
                 </div>
               </div>
-              {item.error && <p className="mt-1 text-rose-700 break-words">{item.error}</p>}
+              {item.error && <p className="mt-1 text-[var(--wbx-danger)] break-words">{item.error}</p>}
             </div>
           ))}
         </div>
@@ -3965,11 +3965,11 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     {/* 精简关键节点日志 */}
     {keyLogs.length > 0 && (
       <div className="space-y-1.5">
-        <div className="text-[11px] font-medium text-slate-500">关键执行节点（{keyLogs.length}）</div>
-        <ol className="space-y-1 rounded-lg border border-slate-200/80 bg-white p-2.5 max-h-48 overflow-y-auto">
+        <div className="text-[11px] font-medium text-[var(--wbx-text-muted)]">关键执行节点（{keyLogs.length}）</div>
+        <ol className="space-y-1 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] p-2.5 max-h-48 overflow-y-auto">
           {keyLogs.map((log, index) => (
-            <li key={index} className="flex items-start gap-2 text-slate-700 leading-relaxed">
-              <span className="shrink-0 font-mono text-[11px] text-slate-400 tabular-nums">{displayTime(log.time).slice(-8)}</span>
+            <li key={index} className="flex items-start gap-2 text-[var(--wbx-text-secondary)] leading-relaxed">
+              <span className="shrink-0 font-mono text-[11px] text-[var(--wbx-text-subtle)] tabular-nums">{displayTime(log.time).slice(-8)}</span>
               <span className="break-words">{log.message}</span>
             </li>
           ))}
@@ -3978,16 +3978,16 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     )}
 
     {/* 详细子项与完整日志默认折叠 */}
-    <div className="space-y-2 border-t border-slate-200 pt-2.5 text-slate-500">
+    <div className="space-y-2 border-t border-[var(--wbx-border)] pt-2.5 text-[var(--wbx-text-muted)]">
       {totalItemsCount > 0 && (
         <details key={`items-${selectedRun.id}`}>
-          <summary className="cursor-pointer w-fit hover:text-slate-800">
+          <summary className="cursor-pointer w-fit hover:text-[var(--wbx-text)]">
             查看全部子项明细（{successItemsCount}/{totalItemsCount} 成功）
           </summary>
           <div className="mt-2 max-h-64 space-y-1.5 overflow-y-auto">
             {(selectedRun.items || []).map((item, index) => (
-              <div key={`${itemKey(item)}-${index}`} className="flex items-center justify-between gap-2 rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5">
-                <span className="text-slate-700 truncate">{item.city} · {datasetLabel(item.dataset)}</span>
+              <div key={`${itemKey(item)}-${index}`} className="flex items-center justify-between gap-2 rounded border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] px-2.5 py-1.5">
+                <span className="text-[var(--wbx-text-secondary)] truncate">{item.city} · {datasetLabel(item.dataset)}</span>
                 <span className={`shrink-0 rounded px-1.5 py-0.5 ${statusInfo(item.status).color}`}>{statusInfo(item.status).label}</span>
               </div>
             ))}
@@ -3996,16 +3996,16 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       )}
       {!!selectedRun.logs?.length && selectedRun.logs.length > keyLogs.length && (
         <details>
-          <summary className="cursor-pointer w-fit hover:text-slate-800">展开完整原始日志（{selectedRun.logs.length} 条）</summary>
-          <div className="mt-2 max-h-48 space-y-1 overflow-y-auto font-mono bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-[11px] text-slate-600">
+          <summary className="cursor-pointer w-fit hover:text-[var(--wbx-text)]">展开完整原始日志（{selectedRun.logs.length} 条）</summary>
+          <div className="mt-2 max-h-48 space-y-1 overflow-y-auto font-mono bg-[var(--wbx-surface-subtle)] border border-[var(--wbx-border)] rounded-lg p-2.5 text-[11px] text-[var(--wbx-text-secondary)]">
             {selectedRun.logs.map((log, index) => (
-              <p key={index} className="break-words"><span className="mr-2 text-slate-400">{displayTime(log.time)}</span>{log.message}</p>
+              <p key={index} className="break-words"><span className="mr-2 text-[var(--wbx-text-subtle)]">{displayTime(log.time)}</span>{log.message}</p>
             ))}
           </div>
         </details>
       )}
       <details>
-        <summary className="cursor-pointer w-fit hover:text-slate-800">任务信息与说明下载</summary>
+        <summary className="cursor-pointer w-fit hover:text-[var(--wbx-text)]">任务信息与说明下载</summary>
         <div className="mt-2 space-y-1.5 pl-1">
           <p>编号：{selectedRun.archive_code || selectedRun.id.slice(0, 6).toUpperCase()} · 周期：{selectedRun.start} 至 {selectedRun.end}</p>
           <p className="break-all">目录：{selectedRun.archive_relative_dir || '默认归档目录'}</p>
@@ -4068,20 +4068,20 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
           <div className="wb-preset-modal-summary">
             {presetModal.type === 'region' ? (
               <div>
-                <div className="font-medium text-slate-700 mb-1">
+                <div className="font-medium text-[var(--wbx-text-secondary)] mb-1">
                   {presetModal.mode === 'create' ? '将包含以下已选城市：' : '当前预设所含城市：'}
                 </div>
-                <div className="text-xs text-slate-600 break-words leading-relaxed">
+                <div className="text-xs text-[var(--wbx-text-secondary)] break-words leading-relaxed">
                   {(presetModal.mode === 'create' ? (blueOnly ? blueCities : cities) : (presetModal.cities || [])).join('、') || '（未选城市）'}
                 </div>
                 {presetModal.mode === 'edit' && (
-                  <label className="flex items-center gap-2 mt-2 pt-2 border-t border-slate-200 text-xs text-sky-700 cursor-pointer">
+                  <label className="flex items-center gap-2 mt-2 pt-2 border-t border-[var(--wbx-border)] text-xs text-[var(--wbx-primary)] cursor-pointer">
                     <input
                       type="checkbox"
                       checked={!!presetModal.syncWithCurrentSelection}
                       disabled={!(blueOnly ? blueCities : cities).length}
                       onChange={e => setPresetModal(prev => prev ? { ...prev, syncWithCurrentSelection: e.target.checked } : null)}
-                      className="rounded text-sky-600 focus:ring-sky-500"
+                      className="rounded text-[var(--wbx-primary)] focus:ring-[var(--wbx-primary-soft)]"
                     />
                     <span>以当前已勾选的 {(blueOnly ? blueCities : cities).length} 个城市覆盖更新此预设</span>
                   </label>
@@ -4089,20 +4089,20 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
               </div>
             ) : (
               <div>
-                <div className="font-medium text-slate-700 mb-1">
+                <div className="font-medium text-[var(--wbx-text-secondary)] mb-1">
                   {presetModal.mode === 'create' ? '将包含以下已选资料：' : '当前预设所含资料：'}
                 </div>
-                <div className="text-xs text-slate-600 break-words leading-relaxed">
+                <div className="text-xs text-[var(--wbx-text-secondary)] break-words leading-relaxed">
                   {(presetModal.mode === 'create' ? datasets : (presetModal.datasets || [])).map(datasetLabel).join('、') || '（未选资料）'}
                 </div>
                 {presetModal.mode === 'edit' && (
-                  <label className="flex items-center gap-2 mt-2 pt-2 border-t border-slate-200 text-xs text-sky-700 cursor-pointer">
+                  <label className="flex items-center gap-2 mt-2 pt-2 border-t border-[var(--wbx-border)] text-xs text-[var(--wbx-primary)] cursor-pointer">
                     <input
                       type="checkbox"
                       checked={!!presetModal.syncWithCurrentSelection}
                       disabled={!datasets.length}
                       onChange={e => setPresetModal(prev => prev ? { ...prev, syncWithCurrentSelection: e.target.checked } : null)}
-                      className="rounded text-sky-600 focus:ring-sky-500"
+                      className="rounded text-[var(--wbx-primary)] focus:ring-[var(--wbx-primary-soft)]"
                     />
                     <span>以当前已勾选的 {datasets.length} 类资料覆盖更新此预设</span>
                   </label>
@@ -4112,7 +4112,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
           </div>
 
           <div className="space-y-1.5">
-            <label htmlFor="custom-preset-input" className="block text-xs font-medium text-slate-700">
+            <label htmlFor="custom-preset-input" className="block text-xs font-medium text-[var(--wbx-text-secondary)]">
               预设名称
             </label>
             <input
@@ -4157,7 +4157,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                   setPresetModal(null);
                 }
               }}
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
+              className="w-full px-3 py-2 text-sm border border-[var(--wbx-border-strong)] rounded-lg focus:outline-none focus:ring-2 focus:ring-[var(--wbx-primary-soft)]"
             />
           </div>
 
@@ -4165,7 +4165,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
             {presetModal.mode === 'edit' && presetModal.id && (
               <button
                 type="button"
-                className="mr-auto inline-flex items-center gap-1 text-xs text-rose-600 hover:text-rose-700 hover:bg-rose-50 px-2.5 py-1.5 rounded transition-colors"
+                className="mr-auto inline-flex items-center gap-1 text-xs text-[var(--wbx-danger)] hover:text-[var(--wbx-danger)] hover:bg-[var(--wbx-danger-soft)] px-2.5 py-1.5 rounded transition-colors"
                 onClick={() => {
                   if (presetModal.type === 'region') {
                     saveRegionPresetsToStorage(regionPresets.filter(r => r.id !== presetModal.id));

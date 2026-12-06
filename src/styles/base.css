@@ -22,14 +22,13 @@
   body {
     min-height: 100dvh;
     overflow-x: hidden;
-    background-color: #EAF0F7;
-    background-image:
-      radial-gradient(1080px 580px at 8% 0%, rgba(0, 174, 236, 0.16), transparent 64%),
-      radial-gradient(960px 540px at 92% 4%, rgba(56, 189, 248, 0.13), transparent 62%),
-      radial-gradient(900px 520px at 78% 96%, rgba(14, 165, 233, 0.10), transparent 68%),
-      radial-gradient(760px 460px at 18% 92%, rgba(99, 102, 241, 0.06), transparent 66%),
-      linear-gradient(155deg, #E7F0F9 0%, #F1F5FA 48%, #E9F2FA 100%);
+    background-color: var(--wbx-canvas-bg);
+    background-image: var(--wbx-canvas-image);
     background-repeat: no-repeat;
+    transition: background-color 180ms ease, color 180ms ease;
+  }
+  html[data-theme-mode="dark"] body {
+    letter-spacing: 0.012em;
   }
   #root { min-height: 100dvh; isolation: isolate; position: relative; z-index: 1; }
 

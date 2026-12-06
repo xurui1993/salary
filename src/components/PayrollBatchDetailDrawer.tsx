@@ -537,13 +537,13 @@ export function PayrollBatchDetailDrawer({
           <div>
             <dt>任务编号</dt>
             <dd className="tabular-nums flex items-center gap-1.5">
-              <span className="font-mono font-medium text-slate-800" title={task.id || ''}>
+              <span className="font-mono font-medium text-[var(--wbx-text)]" title={task.id || ''}>
                 {task.id ? task.id.slice(0, 6).toUpperCase() : '—'}
               </span>
               {task.id && (
                 <button
                   type="button"
-                  className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] text-slate-500 hover:bg-slate-100 hover:text-slate-800 transition-colors"
+                  className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] text-[var(--wbx-text-muted)] hover:bg-[var(--wbx-surface-hover)] hover:text-[var(--wbx-text)] transition-colors"
                   title={`复制完整任务编号：${task.id}`}
                   onClick={() => {
                     navigator.clipboard?.writeText(task.id).catch(() => {});
@@ -551,7 +551,7 @@ export function PayrollBatchDetailDrawer({
                     window.setTimeout(() => setCopiedTaskId(false), 1600);
                   }}
                 >
-                  {copiedTaskId ? <Check size={11} className="text-emerald-600" /> : <Copy size={11} />}
+                  {copiedTaskId ? <Check size={11} className="text-[var(--wbx-success)]" /> : <Copy size={11} />}
                   <span>{copiedTaskId ? '已复制' : '复制'}</span>
                 </button>
               )}
@@ -636,18 +636,18 @@ export function PayrollBatchDetailDrawer({
             return (
               <div className="pq-drawer__section space-y-3">
                 {/* 精简 4 步关键阶段条 */}
-                <div className="grid grid-cols-4 gap-1.5 rounded-lg border border-slate-200/80 bg-slate-50/70 p-2">
+                <div className="grid grid-cols-4 gap-1.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] p-2">
                   {stageItems.map((item, idx) => (
                     <div key={item.label} className="flex items-center gap-1.5 min-w-0">
                       <span
                         className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold ${
                           item.state === 'done'
-                            ? 'bg-emerald-100 text-emerald-700'
+                            ? 'bg-[var(--wbx-success-soft)] text-[var(--wbx-success)]'
                             : item.state === 'error'
-                              ? 'bg-rose-100 text-rose-700'
+                              ? 'bg-[var(--wbx-danger-soft)] text-[var(--wbx-danger)]'
                               : item.state === 'active'
-                                ? 'bg-sky-100 text-sky-700'
-                                : 'bg-slate-200/80 text-slate-500'
+                                ? 'bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)]'
+                                : 'bg-[var(--wbx-surface-muted)] text-[var(--wbx-text-muted)]'
                         }`}
                       >
                         {item.state === 'done' ? '✓' : item.state === 'error' ? '!' : idx + 1}
@@ -655,12 +655,12 @@ export function PayrollBatchDetailDrawer({
                       <span
                         className={`truncate text-xs ${
                           item.state === 'done'
-                            ? 'text-slate-700 font-medium'
+                            ? 'text-[var(--wbx-text-secondary)] font-medium'
                             : item.state === 'error'
-                              ? 'text-rose-700 font-medium'
+                              ? 'text-[var(--wbx-danger)] font-medium'
                               : item.state === 'active'
-                                ? 'text-sky-700 font-semibold'
-                                : 'text-slate-400'
+                                ? 'text-[var(--wbx-primary)] font-semibold'
+                                : 'text-[var(--wbx-text-subtle)]'
                         }`}
                       >
                         {item.label}

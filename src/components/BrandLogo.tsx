@@ -4,17 +4,25 @@ import { SIDEBAR_BRAND, SIDEBAR_BRAND_HINT } from '../lib/appMeta';
 export interface BrandLogoProps {
   collapsed?: boolean;
   onClick?: () => void;
+  surface?: 'sidebar' | 'page';
 }
 
 /**
  * 系统原生简约标识 —— 精密账表与汇聚流线单色线框徽标
- * 与浅色工作台线条、字阶与品牌宝石蓝体系高度统一，去除暗底渐变与彩色光效。
+ * 侧栏模式跟随 --wbx-logo-* / --wbx-sidebar-* 令牌，页面卡片模式跟随 --wbx-text / --wbx-primary 令牌。
  */
-export function BrandLogo({ collapsed = false, onClick }: BrandLogoProps) {
+export function BrandLogo({ collapsed = false, onClick, surface = 'sidebar' }: BrandLogoProps) {
+  const isPage = surface === 'page';
+  const fillBg = isPage ? 'var(--wbx-surface-subtle)' : 'var(--wbx-logo-bg)';
+  const strokeBorder = isPage ? 'var(--wbx-border-strong)' : 'var(--wbx-logo-border)';
+  const strokeInk = isPage ? 'var(--wbx-text)' : 'var(--wbx-logo-ink)';
+  const strokeAccent = isPage ? 'var(--wbx-primary)' : 'var(--wbx-logo-accent)';
+  const strokeMuted = isPage ? 'var(--wbx-text-muted)' : 'var(--wbx-logo-muted)';
+
   return (
     <button
       type="button"
-      className={`wbx-brand-logo${collapsed ? ' is-collapsed' : ''}`}
+      className={`wbx-brand-logo${collapsed ? ' is-collapsed' : ''}${isPage ? ' is-page-surface' : ''}`}
       onClick={onClick}
       title={`${SIDEBAR_BRAND} · ${SIDEBAR_BRAND_HINT}`}
       aria-label={SIDEBAR_BRAND}
@@ -34,8 +42,8 @@ export function BrandLogo({ collapsed = false, onClick }: BrandLogoProps) {
             width="28"
             height="28"
             rx="7.5"
-            fill="#F8FAFC"
-            stroke="#CBD5E1"
+            fill={fillBg}
+            stroke={strokeBorder}
             strokeWidth="1.2"
           />
           <rect
@@ -44,7 +52,7 @@ export function BrandLogo({ collapsed = false, onClick }: BrandLogoProps) {
             width="7"
             height="6.5"
             rx="1.6"
-            stroke="#0F172A"
+            stroke={strokeInk}
             strokeWidth="1.5"
           />
           <rect
@@ -53,7 +61,7 @@ export function BrandLogo({ collapsed = false, onClick }: BrandLogoProps) {
             width="7"
             height="6.5"
             rx="1.6"
-            stroke="#026AA2"
+            stroke={strokeAccent}
             strokeWidth="1.5"
           />
           <rect
@@ -62,12 +70,12 @@ export function BrandLogo({ collapsed = false, onClick }: BrandLogoProps) {
             width="7"
             height="6"
             rx="1.6"
-            stroke="#64748B"
+            stroke={strokeMuted}
             strokeWidth="1.5"
           />
           <path
             d="M16.5 19.5H23.5M20 16.5V22.5"
-            stroke="#026AA2"
+            stroke={strokeAccent}
             strokeWidth="1.6"
             strokeLinecap="round"
           />
@@ -75,8 +83,18 @@ export function BrandLogo({ collapsed = false, onClick }: BrandLogoProps) {
       </span>
       {!collapsed && (
         <span className="wbx-brand-logo__wordmark">
-          <strong className="wbx-brand-logo__title">{SIDEBAR_BRAND}</strong>
-          <small className="wbx-brand-logo__sub">{SIDEBAR_BRAND_HINT}</small>
+          <strong
+            className="wbx-brand-logo__title"
+            style={isPage ? { color: 'var(--wbx-text)' } : undefined}
+          >
+            {SIDEBAR_BRAND}
+          </strong>
+          <small
+            className="wbx-brand-logo__sub"
+            style={isPage ? { color: 'var(--wbx-text-muted)' } : undefined}
+          >
+            {SIDEBAR_BRAND_HINT}
+          </small>
         </span>
       )}
     </button>

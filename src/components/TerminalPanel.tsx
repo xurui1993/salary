@@ -148,7 +148,7 @@ export function TerminalPanel({
             disabled={filtered.length === 0}
             title="复制当前筛选日志"
           >
-            {copied ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
+            {copied ? <Check size={13} className="text-[var(--wbx-success)]" /> : <Copy size={13} />}
             <span>{copied ? '已复制' : '复制'}</span>
           </button>
           <button

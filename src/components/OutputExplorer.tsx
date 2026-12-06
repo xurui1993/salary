@@ -65,16 +65,16 @@ const FileTreeItem = ({ item, level = 0 }: { item: any; level?: number; appTheme
         onClick={() => (item.is_dir ? toggleDir({ stopPropagation: () => {} } as any) : downloadItem())}
         className={`flex items-center justify-between py-3 px-4 rounded-xl border cursor-pointer mb-2 relative group overflow-hidden ${
           item.is_dir
-            ? 'bg-sky-50 hover:bg-sky-100/70 border-sky-200'
+            ? 'bg-[var(--wbx-primary-soft)] hover:bg-[var(--wbx-primary-soft-hover)] border-[var(--wbx-primary-border)]'
             : isExcel || isCsv
-              ? 'bg-emerald-50/40 hover:bg-emerald-50 border-emerald-100 hover:border-emerald-300'
-              : 'bg-white hover:bg-slate-50 border-slate-200'
+              ? 'bg-[var(--wbx-success-soft)] hover:bg-[var(--wbx-success-soft)] border-emerald-100 hover:border-[var(--wbx-success-border)]'
+              : 'bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-hover)] border-[var(--wbx-border)]'
         }`}
       >
         <div className="flex items-center gap-3 overflow-hidden flex-1">
           {item.is_dir ? (
             <div className={`shrink-0 ${expanded ? 'rotate-90' : ''}`}>
-              <ChevronRight className="w-4 h-4 text-slate-500" />
+              <ChevronRight className="w-4 h-4 text-[var(--wbx-text-muted)]" />
             </div>
           ) : (
             <div className="w-4 h-4 shrink-0" />
@@ -83,10 +83,10 @@ const FileTreeItem = ({ item, level = 0 }: { item: any; level?: number; appTheme
           <div
             className={`p-2 rounded-lg shrink-0 border ${
               item.is_dir
-                ? 'bg-sky-100/80 border-sky-200 text-sky-700'
+                ? 'bg-[var(--wbx-primary-soft)] border-[var(--wbx-primary-border)] text-[var(--wbx-primary)]'
                 : isExcel || isCsv
-                  ? 'bg-emerald-100/80 border-emerald-200 text-emerald-600'
-                  : 'bg-slate-100 border-slate-200 text-slate-600'
+                  ? 'bg-[var(--wbx-success-soft)] border-[var(--wbx-success-border)] text-[var(--wbx-success)]'
+                  : 'bg-[var(--wbx-surface-muted)] border-[var(--wbx-border)] text-[var(--wbx-text-secondary)]'
             }`}
           >
             {item.is_dir ? (
@@ -105,14 +105,14 @@ const FileTreeItem = ({ item, level = 0 }: { item: any; level?: number; appTheme
                   ? 'text-sky-950 font-semibold'
                   : isExcel || isCsv
                     ? 'text-emerald-950 font-bold'
-                    : 'text-slate-800'
+                    : 'text-[var(--wbx-text)]'
               }`}
             >
               {item.name}
             </span>
             <div className="flex items-center gap-3 mt-0.5">
               {!item.is_dir && item.size && (
-                <span className="text-[11px] font-mono text-slate-500 flex items-center gap-2">
+                <span className="text-[11px] font-mono text-[var(--wbx-text-muted)] flex items-center gap-2">
                   <span>{formatSize(item.size)}</span>
                   {item.mtime && (
                     <>
@@ -126,7 +126,7 @@ const FileTreeItem = ({ item, level = 0 }: { item: any; level?: number; appTheme
                 </span>
               )}
               {item.is_dir && (
-                <span className="text-[11px] font-mono text-sky-700 flex items-center gap-2">
+                <span className="text-[11px] font-mono text-[var(--wbx-primary)] flex items-center gap-2">
                   <span>目录文件夹</span>
                   {item.mtime && (
                     <>
@@ -141,11 +141,11 @@ const FileTreeItem = ({ item, level = 0 }: { item: any; level?: number; appTheme
               )}
             </div>
           </div>
-          {loading && <Loader2 className="w-4 h-4 text-sky-700 shrink-0" />}
+          {loading && <Loader2 className="w-4 h-4 text-[var(--wbx-primary)] shrink-0" />}
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <span className="text-[11px] font-mono opacity-0 group-hover:opacity-100 mr-2 text-slate-500">
+          <span className="text-[11px] font-mono opacity-0 group-hover:opacity-100 mr-2 text-[var(--wbx-text-muted)]">
             {item.is_dir ? (expanded ? '点击收起' : '点击展开') : isDownloaded ? '已发起下载' : '点击下载'}
           </span>
 
@@ -154,10 +154,10 @@ const FileTreeItem = ({ item, level = 0 }: { item: any; level?: number; appTheme
             aria-label={item.is_dir ? `展开 ${item.name}` : `下载 ${item.name}`} 
             className={`p-2 rounded-lg border shrink-0 ${
               isDownloaded
-                ? 'bg-emerald-100 text-emerald-700 border-emerald-200'
+                ? 'bg-[var(--wbx-success-soft)] text-[var(--wbx-success)] border-[var(--wbx-success-border)]'
                 : item.is_dir
-                  ? 'bg-sky-50 text-sky-700 border-sky-200 hover:bg-sky-100'
-                  : 'bg-emerald-50 text-emerald-600 border-emerald-100 hover:bg-emerald-100'
+                  ? 'bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] border-[var(--wbx-primary-border)] hover:bg-[var(--wbx-primary-soft-hover)]'
+                  : 'bg-[var(--wbx-success-soft)] text-[var(--wbx-success)] border-emerald-100 hover:bg-[var(--wbx-success-soft)]'
             }`}
           >
             {isDownloaded ? <CheckCircle className="w-4 h-4" /> : <Download className="w-4 h-4" />}
@@ -167,7 +167,7 @@ const FileTreeItem = ({ item, level = 0 }: { item: any; level?: number; appTheme
 
       {downloadError && <p role="alert" className="wb-error">{downloadError}</p>}
       {expanded && children.length > 0 && (
-        <div className="overflow-hidden pl-4 ml-3 border-l border-slate-200 mt-1">
+        <div className="overflow-hidden pl-4 ml-3 border-l border-[var(--wbx-border)] mt-1">
           {children.map((child, idx) => (
             <FileTreeItem key={idx} item={child} level={level + 1} />
           ))}
@@ -228,19 +228,19 @@ export function OutputExplorer({
   );
 
   return (
-    <div className="h-full w-full flex flex-col relative z-20 bg-slate-50 text-slate-800 border border-slate-200 rounded-xl overflow-hidden">
-      <div className="h-[3px] w-full bg-sky-600 shrink-0" />
+    <div className="h-full w-full flex flex-col relative z-20 bg-[var(--wbx-surface-subtle)] text-[var(--wbx-text)] border border-[var(--wbx-border)] rounded-xl overflow-hidden">
+      <div className="h-[3px] w-full bg-[var(--wbx-primary-solid)] shrink-0" />
 
-      <div className="flex items-center justify-between p-4 border-b shrink-0 bg-white border-slate-200">
+      <div className="flex items-center justify-between p-4 border-b shrink-0 bg-[var(--wbx-surface)] border-[var(--wbx-border)]">
         <div className="flex items-center gap-3">
-          <div className="p-2.5 rounded-xl shrink-0 bg-sky-50 text-sky-700">
+          <div className="p-2.5 rounded-xl shrink-0 bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)]">
             <Package className="w-5 h-5" />
           </div>
           <div className="flex flex-col">
-            <span className="text-[14px] font-bold tracking-wide text-slate-900">
+            <span className="text-[14px] font-bold tracking-wide text-[var(--wbx-text)]">
               {title || '任务输出结果'}
             </span>
-            <span className="text-[11px] font-mono text-slate-500 truncate max-w-[200px]" title={folderName}>
+            <span className="text-[11px] font-mono text-[var(--wbx-text-muted)] truncate max-w-[200px]" title={folderName}>
               目录: {folderName}
             </span>
           </div>
@@ -253,7 +253,7 @@ export function OutputExplorer({
               placeholder="搜索产出表名..."
               value={filterQuery}
               onChange={e => setFilterQuery(e.target.value)}
-              className="text-xs px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-sky-600 w-36"
+              className="text-xs px-2.5 py-1.5 rounded-lg border border-[var(--wbx-border-strong)] bg-[var(--wbx-surface)] focus:outline-none focus:border-[var(--wbx-primary)] w-36"
             />
           )}
           <button
@@ -261,8 +261,8 @@ export function OutputExplorer({
             disabled={zipDownloading || items.length === 0}
             className={`flex items-center gap-2 px-4 py-2 font-bold tracking-wider rounded-xl text-xs ${
               zipDownloading
-                ? 'bg-sky-100 text-sky-700 cursor-not-allowed border border-sky-200'
-                : 'bg-sky-700 hover:bg-sky-800 text-white shadow-sm'
+                ? 'bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] cursor-not-allowed border border-[var(--wbx-primary-border)]'
+                : 'bg-[var(--wbx-primary-solid)] hover:bg-[var(--wbx-primary-solid-hover)] text-white shadow-sm'
             }`}
           >
             {zipDownloading ? (
@@ -279,7 +279,7 @@ export function OutputExplorer({
           {onClose && (
             <button
               onClick={onClose}
-              className="p-2 rounded-xl border bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-500 hover:text-slate-800"
+              className="p-2 rounded-xl border bg-[var(--wbx-surface-muted)] hover:bg-[var(--wbx-surface-hover)] border-[var(--wbx-border)] text-[var(--wbx-text-muted)] hover:text-[var(--wbx-text)]"
               title="收起结果面板"
             >
               <X className="w-4.5 h-4.5" />
@@ -291,20 +291,20 @@ export function OutputExplorer({
       {downloadError && <div role="alert" className="wb-error"><p>{downloadError}</p><p>可直接使用下方每个文件的下载按钮，逐个领取；无需重新核算或重新采集。</p></div>}
       <div className="flex-1 overflow-y-auto p-4 custom-scrollbar">
         {loading ? (
-          <div className="flex flex-col justify-center items-center h-full gap-3 text-slate-500 text-sm">
-            <Loader2 className="w-7 h-7 text-sky-700 animate-spin" />
+          <div className="flex flex-col justify-center items-center h-full gap-3 text-[var(--wbx-text-muted)] text-sm">
+            <Loader2 className="w-7 h-7 text-[var(--wbx-primary)] animate-spin" />
             <span className="font-mono text-xs">正在提取服务器数据源...</span>
           </div>
         ) : filteredItems.length === 0 ? (
-          <div className="flex flex-col justify-center items-center h-full gap-4 text-slate-500 text-sm py-12">
-            <div className="p-4 rounded-full bg-slate-100">
-              <Package className="w-8 h-8 opacity-40 text-slate-400" strokeWidth={1.5} />
+          <div className="flex flex-col justify-center items-center h-full gap-4 text-[var(--wbx-text-muted)] text-sm py-12">
+            <div className="p-4 rounded-full bg-[var(--wbx-surface-muted)]">
+              <Package className="w-8 h-8 opacity-40 text-[var(--wbx-text-subtle)]" strokeWidth={1.5} />
             </div>
             <div className="text-center">
               <p className="text-[13px] font-medium tracking-wide">
                 {filterQuery ? '未找到匹配的文件' : '任务中暂无输出文件'}
               </p>
-              <p className="text-[11px] font-mono text-slate-500 mt-1">
+              <p className="text-[11px] font-mono text-[var(--wbx-text-muted)] mt-1">
                 {filterQuery ? 'NO MATCHING FILES' : 'NO OUTPUT FILES FOUND'}
               </p>
             </div>

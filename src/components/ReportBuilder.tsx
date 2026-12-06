@@ -793,18 +793,18 @@ export function ReportBuilder(props: ReportBuilderProps) {
 
               {!scopeSummary.needsDate && scopeSummary.needsSeparation && (
                 <div className="wb-date-rule-bar" role="group" aria-label="报表站点范围">
-                  <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-700">
+                  <label className="flex items-center gap-2 cursor-pointer font-medium text-[var(--wbx-text-secondary)]">
                     <input
                       type="checkbox"
                       aria-label="排除取分离站点"
                       checked={effectiveExcludeSeparation}
                       disabled={locked}
                       onChange={event => handleExcludeSeparationChange(event.target.checked)}
-                      className="accent-sky-700 h-3.5 w-3.5 rounded border-slate-300"
+                      className="accent-sky-700 h-3.5 w-3.5 rounded border-[var(--wbx-border-strong)]"
                     />
                     <span>
                       排除取分离站点{' '}
-                      <span className="font-normal text-slate-400">
+                      <span className="font-normal text-[var(--wbx-text-subtle)]">
                         （不勾选则下载全部站点）
                       </span>
                     </span>
@@ -943,36 +943,36 @@ export function ReportBuilder(props: ReportBuilderProps) {
             {(scopeSummary.needsSeparation || isProblemReport) && (
               <div className="wb-date-rule-bar flex-wrap" role="group" aria-label="报表过滤与重采选项">
                 {scopeSummary.needsSeparation && (
-                  <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-700">
+                  <label className="flex items-center gap-2 cursor-pointer font-medium text-[var(--wbx-text-secondary)]">
                     <input
                       type="checkbox"
                       aria-label="排除取分离站点"
                       checked={effectiveExcludeSeparation}
                       disabled={locked}
                       onChange={event => handleExcludeSeparationChange(event.target.checked)}
-                      className="accent-sky-700 h-3.5 w-3.5 rounded border-slate-300"
+                      className="accent-sky-700 h-3.5 w-3.5 rounded border-[var(--wbx-border-strong)]"
                     />
                     <span>
                       排除取分离站点{' '}
-                      <span className="font-normal text-slate-400">
+                      <span className="font-normal text-[var(--wbx-text-subtle)]">
                         （不勾选则下载全部站点）
                       </span>
                     </span>
                   </label>
                 )}
                 {isProblemReport && (
-                  <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-700">
+                  <label className="flex items-center gap-2 cursor-pointer font-medium text-[var(--wbx-text-secondary)]">
                     <input
                       type="checkbox"
                       aria-label="强制重采历史日期问题单"
                       checked={Boolean(props.refreshHistory)}
                       disabled={locked}
                       onChange={event => props.onRefreshHistory?.(event.target.checked)}
-                      className="accent-sky-700 h-3.5 w-3.5 rounded border-slate-300"
+                      className="accent-sky-700 h-3.5 w-3.5 rounded border-[var(--wbx-border-strong)]"
                     />
                     <span>
                       强制重采历史日期{' '}
-                      <span className="font-normal text-slate-400">
+                      <span className="font-normal text-[var(--wbx-text-subtle)]">
                         （已结案历史日期默认复用缓存，勾选后重新抓取）
                       </span>
                     </span>
@@ -991,7 +991,7 @@ export function ReportBuilder(props: ReportBuilderProps) {
           >
             <div className="wb-step-card-header">
               <div className="wb-step-badge">
-                <History size={15} className="text-[#61666D] shrink-0" aria-hidden="true" />
+                <History size={15} className="text-[var(--wbx-text-secondary)] shrink-0" aria-hidden="true" />
                 <span className="wb-step-title">最近生成记录</span>
                 <span className="wb-step-count-pill tabular-nums">
                   {props.recentRuns.length > 0 ? `${props.recentRuns.length} 条` : '暂无记录'}
@@ -1207,7 +1207,7 @@ export function ReportBuilder(props: ReportBuilderProps) {
                       item.connected ? (
                         <span
                           key={item.id}
-                          className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-1.5 py-0.5 text-[11.5px] font-medium text-emerald-700"
+                          className="inline-flex items-center gap-1 rounded-md bg-[var(--wbx-success-soft)] px-1.5 py-0.5 text-[11.5px] font-medium text-[var(--wbx-success)]"
                         >
                           <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
                           {item.name}
@@ -1217,12 +1217,12 @@ export function ReportBuilder(props: ReportBuilderProps) {
                           key={item.id}
                           type="button"
                           onClick={item.onConnect}
-                          className="inline-flex items-center gap-1.5 rounded-md border border-slate-200/90 bg-white px-2 py-0.5 text-[11.5px] font-medium text-[#18191C] hover:border-[#00AEEC]/45 hover:bg-sky-50/40 transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-1.5 rounded-md border border-[var(--wbx-border)] bg-[var(--wbx-surface)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--wbx-text)] hover:border-[var(--wbx-primary-border)] hover:bg-[var(--wbx-primary-soft-hover)] transition-colors cursor-pointer"
                           title={`点击登录${item.name}`}
                         >
                           <span className="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true" />
                           <span>{item.name}</span>
-                          <span className="text-[11px] font-medium text-[#0086C4]">去登录</span>
+                          <span className="text-[11px] font-medium text-[var(--wbx-primary)]">去登录</span>
                         </button>
                       ),
                     )}

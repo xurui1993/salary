@@ -105,7 +105,7 @@ export function PlatformDock({
         <div className="wbx-popover__head">
           <div>
             <span className="wbx-popover__title">五大业务平台连接中心</span>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-[var(--wbx-text-muted)] mt-0.5">
               支持扫码或账号直连 · 授权状态实时同步
             </p>
           </div>

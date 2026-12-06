@@ -363,19 +363,19 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
   }, [sharePath]);
 
   return (
-    <div className="w-full max-w-full min-w-0 text-slate-900">
-      <header className="flex flex-wrap items-end justify-between gap-3 border-b border-slate-200 pb-3">
+    <div className="w-full max-w-full min-w-0 text-[var(--wbx-text)]">
+      <header className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--wbx-border)] pb-3">
         <div>
           <h2 className="text-lg font-semibold">组内共享</h2>
-          <p className="mt-1 text-xs text-slate-500">
+          <p className="mt-1 text-xs text-[var(--wbx-text-muted)]">
             仅列出已完成任务的成品文件；局域网同事可直接下载或打包，也可切换到已添加的组内共享电脑。
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1">
+          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-[var(--wbx-surface-muted)] p-1">
             <button
               type="button"
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium ${active === 'local' ? 'bg-white text-sky-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium ${active === 'local' ? 'bg-[var(--wbx-surface)] text-[var(--wbx-primary)] shadow-sm' : 'text-[var(--wbx-text-secondary)] hover:text-[var(--wbx-text)]'}`}
               onClick={() => switchSource('local')}
             >
               <HardDrive size={14} />
@@ -385,18 +385,18 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
               <button
                 key={source.id}
                 type="button"
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium ${active === source.id ? 'bg-white text-sky-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium ${active === source.id ? 'bg-[var(--wbx-surface)] text-[var(--wbx-primary)] shadow-sm' : 'text-[var(--wbx-text-secondary)] hover:text-[var(--wbx-text)]'}`}
                 title={source.unc}
                 onClick={() => switchSource(source.id)}
               >
                 <Network size={14} />
                 {source.name}
-                <span className={`h-1.5 w-1.5 rounded-full ${sourceState[source.id] === false ? 'bg-rose-500' : sourceState[source.id] ? 'bg-emerald-500' : 'bg-slate-300'}`} />
+                <span className={`h-1.5 w-1.5 rounded-full ${sourceState[source.id] === false ? 'bg-rose-500' : sourceState[source.id] ? 'bg-emerald-500' : 'bg-[var(--wbx-border-strong)]'}`} />
               </button>
             ))}
             <button
               type="button"
-              className="inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
+              className="inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium text-[var(--wbx-text-secondary)] hover:text-[var(--wbx-text)]"
               onClick={() => {
                 setAddOpen(value => !value);
                 setError('');
@@ -419,23 +419,23 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
 
       {addOpen && (
         <form
-          className="mt-3 flex flex-wrap items-end gap-2 rounded-xl border border-sky-200 bg-sky-50/60 p-3"
+          className="mt-3 flex flex-wrap items-end gap-2 rounded-xl border border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)] p-3"
           onSubmit={addSource}
         >
-          <label className="flex min-w-[140px] flex-1 flex-col gap-1 text-xs text-slate-600">
+          <label className="flex min-w-[140px] flex-1 flex-col gap-1 text-xs text-[var(--wbx-text-secondary)]">
             电脑名称
             <input
-              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
+              className="rounded-lg border border-[var(--wbx-border-strong)] bg-[var(--wbx-surface)] px-2.5 py-1.5 text-sm"
               placeholder="例如：同事老王"
               value={form.name}
               maxLength={30}
               onChange={event => setForm(prev => ({ ...prev, name: event.target.value }))}
             />
           </label>
-          <label className="flex min-w-[280px] flex-[2] flex-col gap-1 text-xs text-slate-600">
+          <label className="flex min-w-[280px] flex-[2] flex-col gap-1 text-xs text-[var(--wbx-text-secondary)]">
             共享路径（UNC）
             <input
-              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
+              className="rounded-lg border border-[var(--wbx-border-strong)] bg-[var(--wbx-surface)] px-2.5 py-1.5 text-sm"
               placeholder="\\\\192.168.1.20\\薪酬成品"
               value={form.unc}
               maxLength={400}
@@ -450,7 +450,7 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
             <X size={13} />
             取消
           </button>
-          <p className="basis-full text-[11px] leading-relaxed text-slate-500">
+          <p className="basis-full text-[11px] leading-relaxed text-[var(--wbx-text-muted)]">
             请先在这台电脑的资源管理器访问一次该共享并勾选「记住我的凭据」，系统使用本机 Windows 账号读取；当前共 {sources.length}/{maxSources} 台。
           </p>
         </form>
@@ -458,8 +458,8 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
 
       {(error || notice) && (
         <div className="mt-3 space-y-2">
-          {error && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div>}
-          {notice && <div role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{notice}</div>}
+          {error && <div role="alert" className="rounded-lg border border-[var(--wbx-danger-border)] bg-[var(--wbx-danger-soft)] px-3 py-2 text-sm text-[var(--wbx-danger)]">{error}</div>}
+          {notice && <div role="status" className="rounded-lg border border-[var(--wbx-success-border)] bg-[var(--wbx-success-soft)] px-3 py-2 text-sm text-[var(--wbx-success)]">{notice}</div>}
         </div>
       )}
 
@@ -467,34 +467,34 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
         <section className="mt-4" aria-label="本机成品文件">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label className="relative flex w-full max-w-sm items-center">
-              <Search size={14} className="pointer-events-none absolute left-2.5 text-slate-400" />
+              <Search size={14} className="pointer-events-none absolute left-2.5 text-[var(--wbx-text-subtle)]" />
               <input
-                className="w-full rounded-lg border border-slate-300 bg-white py-1.5 pl-8 pr-2.5 text-sm"
+                className="w-full rounded-lg border border-[var(--wbx-border-strong)] bg-[var(--wbx-surface)] py-1.5 pl-8 pr-2.5 text-sm"
                 placeholder="搜索任务、城市或文件名"
                 value={query}
                 onChange={event => setQuery(event.target.value)}
               />
             </label>
-            <span className="text-xs text-slate-500 tabular-nums">
+            <span className="text-xs text-[var(--wbx-text-muted)] tabular-nums">
               {recordsLoading ? '加载中…' : `${visibleRecords.length} 个已完成任务`}
             </span>
           </div>
 
-          {recordsError && <p role="alert" className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">{recordsError}</p>}
+          {recordsError && <p role="alert" className="mt-3 rounded-lg border border-[var(--wbx-warn-border)] bg-[var(--wbx-warn-soft)] px-3 py-2 text-sm text-[var(--wbx-warn)]">{recordsError}</p>}
 
           {recordsLoading && (
             <div className="mt-3 space-y-2">
               {[0, 1, 2].map(index => (
-                <div key={index} className="h-20 animate-pulse rounded-xl border border-slate-200 bg-slate-50" />
+                <div key={index} className="h-20 animate-pulse rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]" />
               ))}
             </div>
           )}
 
           {!recordsLoading && !recordsError && visibleRecords.length === 0 && (
-            <div className="mt-6 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-10 text-center">
-              <FolderOpen size={22} className="mx-auto text-slate-400" />
-              <p className="mt-2 text-sm font-medium text-slate-700">{query ? '没有匹配的成品文件' : '暂无已完成任务的成品文件'}</p>
-              <p className="mt-1 text-xs text-slate-500">数据采集或核算任务完成后，成品会出现在这里，可直接下载或打包。</p>
+            <div className="mt-6 rounded-xl border border-dashed border-[var(--wbx-border-strong)] bg-[var(--wbx-surface-subtle)] px-4 py-10 text-center">
+              <FolderOpen size={22} className="mx-auto text-[var(--wbx-text-subtle)]" />
+              <p className="mt-2 text-sm font-medium text-[var(--wbx-text-secondary)]">{query ? '没有匹配的成品文件' : '暂无已完成任务的成品文件'}</p>
+              <p className="mt-1 text-xs text-[var(--wbx-text-muted)]">数据采集或核算任务完成后，成品会出现在这里，可直接下载或打包。</p>
             </div>
           )}
 
@@ -509,11 +509,11 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
                 KIND_LABEL[record.kind] || '后台任务',
               ].filter(Boolean).join(' · ');
               return (
-                <article key={record.id} className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+                <article key={record.id} className="rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface)] p-3 shadow-sm">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <h3 className="truncate text-sm font-semibold text-slate-900" title={displayTitle(record)}>{displayTitle(record)}</h3>
-                      <p className="mt-0.5 text-xs text-slate-500 tabular-nums">{meta}</p>
+                      <h3 className="truncate text-sm font-semibold text-[var(--wbx-text)]" title={displayTitle(record)}>{displayTitle(record)}</h3>
+                      <p className="mt-0.5 text-xs text-[var(--wbx-text-muted)] tabular-nums">{meta}</p>
                     </div>
                     {!special && files.length > 1 && bundle && (
                       <button
@@ -528,7 +528,7 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
                     )}
                   </div>
 
-                  <ul className="mt-2 divide-y divide-slate-100 rounded-lg bg-slate-50/70">
+                  <ul className="mt-2 divide-y divide-[var(--wbx-border)] rounded-lg bg-[var(--wbx-surface-subtle)]">
                     {special && (
                       <FileRow
                         name={taskFileTarget(record)?.name || '审批结果'}
@@ -549,7 +549,7 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
                       );
                     })}
                     {!special && files.length === 0 && (
-                      <li className="px-3 py-2 text-xs text-slate-500">该任务暂无可单独下载的成品，请使用打包下载。</li>
+                      <li className="px-3 py-2 text-xs text-[var(--wbx-text-muted)]">该任务暂无可单独下载的成品，请使用打包下载。</li>
                     )}
                   </ul>
                 </article>
@@ -560,10 +560,10 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
       ) : (
         <section className="mt-4" aria-label="共享电脑文件">
           {activeSource && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface)] px-3 py-2">
               <div className="min-w-0">
-                <p className="truncate text-sm font-medium text-slate-900">{activeSource.name}</p>
-                <p className="truncate text-xs text-slate-500" title={activeSource.unc}>{activeSource.unc}</p>
+                <p className="truncate text-sm font-medium text-[var(--wbx-text)]">{activeSource.name}</p>
+                <p className="truncate text-xs text-[var(--wbx-text-muted)]" title={activeSource.unc}>{activeSource.unc}</p>
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -587,13 +587,13 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
             </div>
           )}
 
-          <nav className="mt-3 flex flex-wrap items-center gap-1 text-xs text-slate-600" aria-label="共享目录路径">
+          <nav className="mt-3 flex flex-wrap items-center gap-1 text-xs text-[var(--wbx-text-secondary)]" aria-label="共享目录路径">
             {breadcrumb.map((item, index) => (
               <React.Fragment key={item.path || 'root'}>
-                {index > 0 && <ChevronRight size={12} className="text-slate-400" />}
+                {index > 0 && <ChevronRight size={12} className="text-[var(--wbx-text-subtle)]" />}
                 <button
                   type="button"
-                  className={`rounded px-1.5 py-0.5 ${index === breadcrumb.length - 1 ? 'font-medium text-slate-900' : 'hover:bg-slate-100'}`}
+                  className={`rounded px-1.5 py-0.5 ${index === breadcrumb.length - 1 ? 'font-medium text-[var(--wbx-text)]' : 'hover:bg-[var(--wbx-surface-hover)]'}`}
                   onClick={() => setSharePath(item.path)}
                 >
                   {item.label}
@@ -605,29 +605,29 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
           {listingLoading && (
             <div className="mt-3 space-y-2">
               {[0, 1, 2].map(index => (
-                <div key={index} className="h-10 animate-pulse rounded-lg bg-slate-100" />
+                <div key={index} className="h-10 animate-pulse rounded-lg bg-[var(--wbx-surface-muted)]" />
               ))}
             </div>
           )}
 
           {!listingLoading && listingError && (
-            <div role="alert" className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
+            <div role="alert" className="mt-3 rounded-lg border border-[var(--wbx-danger-border)] bg-[var(--wbx-danger-soft)] px-3 py-2 text-sm text-[var(--wbx-danger)]">
               {listingError}
               <button type="button" className="ml-2 underline" onClick={() => setReload(value => value + 1)}>重试</button>
             </div>
           )}
 
           {!listingLoading && !listingError && entries.length === 0 && (
-            <div className="mt-3 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-10 text-center">
-              <FolderOpen size={22} className="mx-auto text-slate-400" />
-              <p className="mt-2 text-sm font-medium text-slate-700">这个文件夹是空的</p>
+            <div className="mt-3 rounded-xl border border-dashed border-[var(--wbx-border-strong)] bg-[var(--wbx-surface-subtle)] px-4 py-10 text-center">
+              <FolderOpen size={22} className="mx-auto text-[var(--wbx-text-subtle)]" />
+              <p className="mt-2 text-sm font-medium text-[var(--wbx-text-secondary)]">这个文件夹是空的</p>
             </div>
           )}
 
           {!listingLoading && !listingError && entries.length > 0 && (
-            <div className="mt-3 overflow-hidden rounded-xl border border-slate-200 bg-white">
+            <div className="mt-3 overflow-hidden rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface)]">
               <table className="min-w-full text-sm">
-                <thead className="bg-slate-50 text-xs text-slate-500">
+                <thead className="bg-[var(--wbx-surface-subtle)] text-xs text-[var(--wbx-text-muted)]">
                   <tr>
                     <th className="px-3 py-2 text-left font-medium">名称</th>
                     <th className="w-24 px-3 py-2 text-right font-medium">大小</th>
@@ -635,9 +635,9 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
                     <th className="w-24 px-3 py-2 text-right font-medium">操作</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-[var(--wbx-border)]">
                   {entries.map(entry => (
-                    <tr key={entry.name} className="hover:bg-slate-50/70">
+                    <tr key={entry.name} className="hover:bg-[var(--wbx-surface-hover)]">
                       <td className="px-3 py-2">
                         <button
                           type="button"
@@ -645,19 +645,19 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
                           onClick={() => openEntry(entry)}
                           title={entry.name}
                         >
-                          {entry.dir ? <Folder size={15} className="shrink-0 text-amber-500" /> : <FileSpreadsheet size={15} className="shrink-0 text-sky-600" />}
+                          {entry.dir ? <Folder size={15} className="shrink-0 text-amber-500" /> : <FileSpreadsheet size={15} className="shrink-0 text-[var(--wbx-primary)]" />}
                           <span className="truncate">{entry.name}</span>
                         </button>
                       </td>
-                      <td className="px-3 py-2 text-right text-xs text-slate-500 tabular-nums">{entry.dir ? '—' : formatPickupSize(entry.size)}</td>
-                      <td className="px-3 py-2 text-right text-xs text-slate-500 tabular-nums">{formatShareTime(entry.mtime)}</td>
+                      <td className="px-3 py-2 text-right text-xs text-[var(--wbx-text-muted)] tabular-nums">{entry.dir ? '—' : formatPickupSize(entry.size)}</td>
+                      <td className="px-3 py-2 text-right text-xs text-[var(--wbx-text-muted)] tabular-nums">{formatShareTime(entry.mtime)}</td>
                       <td className="px-3 py-2 text-right">
                         {entry.dir ? (
-                          <button type="button" className="text-xs text-sky-700 hover:underline" onClick={() => openEntry(entry)}>进入</button>
+                          <button type="button" className="text-xs text-[var(--wbx-primary)] hover:underline" onClick={() => openEntry(entry)}>进入</button>
                         ) : (
                           <button
                             type="button"
-                            className="inline-flex items-center gap-1 text-xs font-medium text-sky-700 hover:underline disabled:opacity-50"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-[var(--wbx-primary)] hover:underline disabled:opacity-50"
                             disabled={!!busy}
                             onClick={() => openEntry(entry)}
                           >
@@ -678,7 +678,7 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
           {sharePath && (
             <button
               type="button"
-              className="mt-2 text-xs text-sky-700 hover:underline"
+              className="mt-2 text-xs text-[var(--wbx-primary)] hover:underline"
               onClick={() => setSharePath(parentSharePath(sharePath))}
             >
               返回上一级
@@ -689,19 +689,19 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
 
       {shareInfo && (
         <section
-          className="mt-5 rounded-xl border border-slate-200/85 bg-white px-4 py-3"
+          className="mt-5 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface)] px-4 py-3"
           aria-label="共享给同事"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <HardDrive size={15} className="text-slate-500 shrink-0" />
-              <h3 className="text-[13px] font-semibold text-[#18191C]">共享给同事（本机）</h3>
+              <HardDrive size={15} className="text-[var(--wbx-text-muted)] shrink-0" />
+              <h3 className="text-[13px] font-semibold text-[var(--wbx-text)]">共享给同事（本机）</h3>
               {shareInfo.local && (
                 <>
-                  <span className="text-slate-300" aria-hidden="true">·</span>
+                  <span className="text-[var(--wbx-text-subtle)]" aria-hidden="true">·</span>
                   <span
                     className={`text-[12px] font-medium ${
-                      shareInfo.shared ? 'text-emerald-700' : 'text-slate-500'
+                      shareInfo.shared ? 'text-[var(--wbx-success)]' : 'text-[var(--wbx-text-muted)]'
                     }`}
                   >
                     {shareInfo.shared ? `已共享为「${shareInfo.share_name}」` : '尚未开启局域网共享'}
@@ -714,7 +714,7 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
                 type="button"
                 aria-expanded={shareGuideOpen}
                 onClick={() => setShareGuideOpen(prev => !prev)}
-                className="inline-flex items-center gap-1 text-[12px] font-medium text-[#0086C4] hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--wbx-primary)] hover:underline cursor-pointer whitespace-nowrap shrink-0"
               >
                 <span>{shareGuideOpen ? '收起配置指引' : '查看共享指引'}</span>
                 <ChevronDown
@@ -726,21 +726,21 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
           </div>
 
           {!shareInfo.local ? (
-            <p className="mt-2 text-[12px] text-slate-500">
+            <p className="mt-2 text-[12px] text-[var(--wbx-text-muted)]">
               当前为远程访问；共享路径仅在运行本系统的主机电脑上展示。
             </p>
           ) : shareInfo.shared || shareGuideOpen ? (
-            <div className="mt-2.5 pt-2.5 border-t border-slate-100 space-y-2">
+            <div className="mt-2.5 pt-2.5 border-t border-[var(--wbx-border)] space-y-2">
               <div className="flex flex-wrap items-center gap-2">
                 <code
-                  className="max-w-full truncate rounded-md bg-slate-50 border border-slate-200/70 px-2 py-1 text-[12px] text-slate-700"
+                  className="max-w-full truncate rounded-md bg-[var(--wbx-surface-subtle)] border border-[var(--wbx-border)] px-2 py-1 text-[12px] text-[var(--wbx-text-secondary)]"
                   title={shareInfo.path}
                 >
                   {shareInfo.path || '成品目录不可用'}
                 </code>
                 <button
                   type="button"
-                  className="inline-flex items-center gap-1 text-[12px] font-medium text-[#0086C4] hover:underline cursor-pointer"
+                  className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--wbx-primary)] hover:underline cursor-pointer"
                   onClick={() => void copy(shareInfo.path, 'path')}
                 >
                   {copied === 'path' ? <Check size={12} /> : <Copy size={12} />}
@@ -748,19 +748,19 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
                 </button>
               </div>
               {!shareInfo.shared && (
-                <p className="text-[12px] leading-relaxed text-slate-500">
+                <p className="text-[12px] leading-relaxed text-[var(--wbx-text-muted)]">
                   在 Windows 中右键该目录 → 属性 → 共享，设置共享名与读取权限；同事即可在资源管理器输入{' '}
-                  <code className="rounded bg-slate-50 px-1.5 py-0.5 text-slate-700">{`\\\\本机IP\\共享名`}</code> 访问。
+                  <code className="rounded bg-[var(--wbx-surface-subtle)] px-1.5 py-0.5 text-[var(--wbx-text-secondary)]">{`\\\\本机IP\\共享名`}</code> 访问。
                 </p>
               )}
               {shareInfo.lan_urls.length > 0 && (
-                <div className="flex flex-wrap items-center gap-2 text-[12px] text-slate-600">
+                <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--wbx-text-secondary)]">
                   <span>同事也可通过网页领取：</span>
                   {shareInfo.lan_urls.map(url => (
                     <button
                       key={url}
                       type="button"
-                      className="inline-flex items-center gap-1 rounded bg-slate-50 px-2 py-0.5 text-[#0086C4] hover:underline cursor-pointer"
+                      className="inline-flex items-center gap-1 rounded bg-[var(--wbx-surface-subtle)] px-2 py-0.5 text-[var(--wbx-primary)] hover:underline cursor-pointer"
                       onClick={() => void copy(url, url)}
                     >
                       {copied === url ? <Check size={11} /> : <Copy size={11} />}
@@ -770,18 +770,18 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
                 </div>
               )}
               {shareInfo.error && (
-                <p className="text-[11.5px] text-slate-500">提示：{shareInfo.error}</p>
+                <p className="text-[11.5px] text-[var(--wbx-text-muted)]">提示：{shareInfo.error}</p>
               )}
             </div>
           ) : (
             shareInfo.lan_urls.length > 0 && (
-              <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px] text-slate-600">
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px] text-[var(--wbx-text-secondary)]">
                 <span>局域网同事可直接网页领取：</span>
                 {shareInfo.lan_urls.map(url => (
                   <button
                     key={url}
                     type="button"
-                    className="inline-flex items-center gap-1 rounded bg-slate-50 px-2 py-0.5 text-[#0086C4] hover:underline cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded bg-[var(--wbx-surface-subtle)] px-2 py-0.5 text-[var(--wbx-primary)] hover:underline cursor-pointer"
                     onClick={() => void copy(url, url)}
                   >
                     {copied === url ? <Check size={11} /> : <Copy size={11} />}
@@ -798,7 +798,7 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
       {confirmRemoveSource &&
         createPortal(
           <div
-            className="fixed inset-0 z-[1000] flex items-center justify-center bg-slate-900/40 backdrop-blur-[2px] p-4"
+            className="fixed inset-0 z-[1000] flex items-center justify-center bg-[var(--wbx-backdrop)] backdrop-blur-[2px] p-4"
             role="dialog"
             aria-modal="true"
             aria-label="确认移除共享电脑"
@@ -807,28 +807,28 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
             }}
           >
             <div
-              className="w-full max-w-[400px] rounded-2xl bg-white border border-slate-200/90 shadow-xl overflow-hidden"
+              className="w-full max-w-[400px] rounded-2xl bg-[var(--wbx-surface)] border border-[var(--wbx-border)] shadow-xl overflow-hidden"
               onClick={e => e.stopPropagation()}
             >
               <div className="px-5 pt-5 pb-4 flex items-start gap-3">
-                <div className="w-9 h-9 rounded-xl bg-amber-50 border border-amber-200/80 text-amber-600 flex items-center justify-center shrink-0">
+                <div className="w-9 h-9 rounded-xl bg-[var(--wbx-warn-soft)] border border-[var(--wbx-warn-border)] text-[var(--wbx-warn)] flex items-center justify-center shrink-0">
                   <AlertTriangle className="w-4.5 h-4.5" />
                 </div>
                 <div className="min-w-0">
-                  <h3 className="text-[14.5px] font-semibold text-[#18191C]">
+                  <h3 className="text-[14.5px] font-semibold text-[var(--wbx-text)]">
                     移除共享电脑「{confirmRemoveSource.name}」？
                   </h3>
-                  <p className="text-[12px] text-slate-500 leading-relaxed mt-1">
+                  <p className="text-[12px] text-[var(--wbx-text-muted)] leading-relaxed mt-1">
                     仅移除本系统的访问记录，不会影响对方电脑上的共享文件夹与历史文件。
                   </p>
                 </div>
               </div>
-              <div className="px-5 py-3 border-t border-slate-100 bg-slate-50/50 flex items-center justify-end gap-2">
+              <div className="px-5 py-3 border-t border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] flex items-center justify-end gap-2">
                 <button
                   type="button"
                   disabled={removingSource}
                   onClick={() => setConfirmRemoveSource(null)}
-                  className="h-8 px-3.5 rounded-lg border border-slate-200 bg-white text-[12px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                  className="h-8 px-3.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[12px] font-medium text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface-hover)] cursor-pointer disabled:opacity-50"
                 >
                   取消
                 </button>
@@ -852,13 +852,13 @@ export function FilePickup({ apiFetch }: { apiFetch: Fetcher }) {
 function FileRow({ name, busy, onDownload }: { name: string; busy: boolean; onDownload: () => void }) {
   return (
     <li className="flex items-center justify-between gap-2 px-3 py-2">
-      <span className="flex min-w-0 items-center gap-2 text-xs text-slate-700">
-        <FileSpreadsheet size={14} className="shrink-0 text-sky-600" />
+      <span className="flex min-w-0 items-center gap-2 text-xs text-[var(--wbx-text-secondary)]">
+        <FileSpreadsheet size={14} className="shrink-0 text-[var(--wbx-primary)]" />
         <span className="truncate" title={name}>{name}</span>
       </span>
       <button
         type="button"
-        className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-sky-700 hover:underline disabled:opacity-50"
+        className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[var(--wbx-primary)] hover:underline disabled:opacity-50"
         disabled={busy}
         onClick={onDownload}
       >
