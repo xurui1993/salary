@@ -892,8 +892,12 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   useLayoutEffect(() => {
     if (!xiaoxiangDated && xiaoxiangAllDates) setXiaoxiangAllDates(false);
   }, [xiaoxiangDated, xiaoxiangAllDates]);
-  const yesterday = new Date(shanghaiToday() + 'T00:00:00Z'); yesterday.setUTCDate(yesterday.getUTCDate() - 1);
+  const todayStr = shanghaiToday();
+  const yesterday = new Date(todayStr + 'T00:00:00Z'); yesterday.setUTCDate(yesterday.getUTCDate() - 1);
   const dailyDate = yesterday.toISOString().slice(0, 10);
+  const waybillOnly =
+    activeDatasets.length > 0 &&
+    activeDatasets.every(dataset => dataset === 'delivery_waybill');
   const mdrOnly: boolean =
     platform === 'lanorange_mdr' ||
     (!platform && !payoutOnly && !xiaoxiangOnly && !abnormalRidersOnly && activeDatasets.length > 0 && activeDatasets.every(isMdr));
@@ -910,17 +914,22 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const attendanceDateMax = new Date(shanghaiToday() + 'T00:00:00Z'); attendanceDateMax.setUTCDate(attendanceDateMax.getUTCDate() - 1); const attendanceLast = attendanceDateMax.toISOString().slice(0, 10);
   const attendanceDateMin = new Date(shanghaiToday() + 'T00:00:00Z'); attendanceDateMin.setUTCDate(attendanceDateMin.getUTCDate() - 90); const attendanceFirst = attendanceDateMin.toISOString().slice(0, 10);
   const xiaoxiangDateMin = new Date(`${shanghaiToday()}T00:00:00Z`); xiaoxiangDateMin.setUTCDate(xiaoxiangDateMin.getUTCDate() - 365); const xiaoxiangFirst = xiaoxiangDateMin.toISOString().slice(0, 10);
+  const maxSelectableDate = hasAttendance
+    ? attendanceLast
+    : waybillOnly
+      ? todayStr
+      : dailyDate;
   const priceMonthOptions = recentReportMonthCodes;
   const enabledMonthOptions = priceMonthOptions.filter(month => {
-    const monthRange = computeMonthSelectionRange(month, shanghaiToday(), { capAtYesterday: true });
+    const monthRange = computeMonthSelectionRange(month, todayStr, { capAtYesterday: !waybillOnly });
     const expectedStart = hasAttendance && monthRange.start < attendanceFirst ? attendanceFirst : monthRange.start;
     const expectedEnd = hasAttendance && monthRange.end > attendanceLast ? attendanceLast : monthRange.end;
     return monthRange.start <= monthRange.end && !(hasAttendance && (monthRange.end < attendanceFirst || monthRange.start > attendanceLast)) && expectedStart <= expectedEnd;
   });
   const activeSelectedMonths = selectedMonths.filter(month => enabledMonthOptions.includes(month)).slice(0, 1);
   const monthRunChunks = !xiaoxiangAllDatesActive && activeSelectedMonths.length > 0
-    ? buildMultiMonthRunRanges(activeSelectedMonths, shanghaiToday(), {
-        capAtYesterday: true,
+    ? buildMultiMonthRunRanges(activeSelectedMonths, todayStr, {
+        capAtYesterday: !waybillOnly,
         minDate: hasAttendance ? attendanceFirst : undefined,
         maxDate: hasAttendance ? attendanceLast : undefined,
         maxDaysPerRun: xiaoxiangDated ? 31 : undefined,
@@ -989,6 +998,11 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       }
     }
   },[xiaoxiangOnly,xiaoxiangAllDatesActive,dailyDate,activeSelectedMonthsKey]);
+  useLayoutEffect(() => {
+    if (waybillOnly || xiaoxiangOnly || mdrOnly || payoutOnly || archiveOnly || merchantSnapshotOnly || abnormalRidersOnly) return;
+    if (end > dailyDate) setEnd(dailyDate);
+    if (start > dailyDate) setStart(dailyDate);
+  }, [waybillOnly, xiaoxiangOnly, mdrOnly, payoutOnly, archiveOnly, merchantSnapshotOnly, abnormalRidersOnly, dailyDate, start, end]);
   const downloadWorkbenchRef = useRef<HTMLElement | null>(null);
   const merchantDateValid=merchantSnapshotOnly||(validDates&&start>=attendanceFirst&&end<=attendanceLast);
   const invalidBaizeMix = !platform && datasets.some(isPayoutPlatform) && !datasets.every(isPayoutPlatform);
@@ -1318,10 +1332,11 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
         fRawDatasets.every(isMerchant) &&
         !fRawDatasets.includes('attendance_detail');
       const fHasAtt = fNonBaize.includes('attendance_detail');
+      const fWaybillOnly = fNonBaize.length > 0 && fNonBaize.every(id => id === 'delivery_waybill');
       const fMonths = pScope.selectedMonths.filter(m => priceMonthOptions.includes(m));
       const fChunks = !fAbnormalOnly && fMonths.length > 0
         ? buildMultiMonthRunRanges(fMonths, today, {
-            capAtYesterday: false,
+            capAtYesterday: !fWaybillOnly,
             minDate: fHasAtt ? attendanceFirst : undefined,
             maxDate: fHasAtt ? attendanceLast : undefined,
           })
@@ -1435,8 +1450,8 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const syncMonthSelection = (nextMonths: string[]) => {
     const valid = nextMonths.filter(m => enabledMonthOptions.includes(m));
     const single = valid.length > 0 ? [valid[0]] : enabledMonthOptions.length > 0 ? [enabledMonthOptions[0]] : [];
-    const chunks = buildMultiMonthRunRanges(single, shanghaiToday(), {
-      capAtYesterday: true,
+    const chunks = buildMultiMonthRunRanges(single, todayStr, {
+      capAtYesterday: !waybillOnly,
       minDate: hasAttendance ? attendanceFirst : undefined,
       maxDate: hasAttendance ? attendanceLast : undefined,
       maxDaysPerRun: xiaoxiangDated ? 31 : undefined,
@@ -2945,8 +2960,8 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                                     rangeStart={start}
                                     rangeEnd={end}
                                     min={hasAttendance ? attendanceFirst : xiaoxiangOnly ? xiaoxiangFirst : undefined}
-                                    max={hasAttendance ? attendanceLast : dailyDate}
-                                    today={shanghaiToday()}
+                                    max={maxSelectableDate}
+                                    today={todayStr}
                                     disabled={formLocked}
                                     onChange={nextDate => {
                                       setXiaoxiangAllDates(false);
@@ -2974,7 +2989,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                         {!xiaoxiangAllDatesActive && (
                           <div className="wb-month-grid-3" role="radiogroup" aria-label="处理月份列表（单选）">
                           {priceMonthOptions.map(month => {
-                            const monthRange = computeMonthSelectionRange(month, shanghaiToday(), { capAtYesterday: true });
+                            const monthRange = computeMonthSelectionRange(month, todayStr, { capAtYesterday: !waybillOnly });
                             const invalidSpan = monthRange.start > monthRange.end;
                             const monthDisabled = formLocked || invalidSpan || (hasAttendance && (monthRange.end < attendanceFirst || monthRange.start > attendanceLast));
                             const expectedStart = hasAttendance && monthRange.start < attendanceFirst ? attendanceFirst : monthRange.start;
