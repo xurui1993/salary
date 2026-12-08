@@ -174,6 +174,9 @@ def _refresh(run):
             valid = (type(total) is int and type(current) is int and total > 0)
             ratio = min(1.0, max(0.0, current / total)) if valid else 0
             progress = 99 if stage == "failed" else min(99, 90 + round(9 * ratio))
+    # 任务主状态尚未进入终态（如多城市运单/明细合并、发布归档阶段）时，进度上限锁定 99%，避免出现「100% 处理中」。
+    if run.get("status") in {"queued", "running", "preparing", "waiting_login", "waiting_manual", "cancelling", "stopping"} and progress >= 100:
+        progress = 99
     run["progress"] = progress
 
 

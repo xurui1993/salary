@@ -1344,6 +1344,47 @@ class SummaryScopeTests(unittest.TestCase):
             self.assertIsNone(jobs.delivery_scope_error(entry, config, '.xlsx'))
             self.assertIsNotNone(jobs.delivery_scope_error({**entry, 'start': '2026-09-01'}, config, '.xlsx'))
 
+    def test_active_run_progress_caps_at_99_until_terminal(self):
+        run = {
+            "status": "running",
+            "items": [{"status": "success"}, {"status": "success"}],
+            "files": [],
+            "phase": "publishing",
+        }
+        jobs._refresh(run)
+        self.assertEqual(run["progress"], 99)
+
+        run["status"] = "cancelling"
+        jobs._refresh(run)
+        self.assertEqual(run["progress"], 99)
+
+        run["status"] = "success"
+        jobs._refresh(run)
+        self.assertEqual(run["progress"], 100)
+
+    def test_delivery_waybill_skips_secondary_excel_reformat(self):
+        import download_service
+        self.assertIn("delivery_waybill", download_service.NATIVE_FORMATTED_DATASETS)
+
+    def test_excel_formatter_propagates_download_cancelled(self):
+        import tempfile
+        from openpyxl import Workbook
+        from download_service import DownloadCancelled
+        from excel_formatter import format_workbook
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sample.xlsx"
+            wb = Workbook()
+            wb.active.append(["A", "B"])
+            wb.active.append([1, 2])
+            wb.save(path)
+
+            def abort():
+                raise DownloadCancelled("下载任务已取消")
+
+            with self.assertRaises(DownloadCancelled):
+                format_workbook(path, cancelled=abort)
+
 
 if __name__ == "__main__":
     unittest.main()

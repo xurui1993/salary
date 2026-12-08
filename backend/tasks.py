@@ -268,7 +268,12 @@ async def run_raise_price_gen(salary_file, price_file):
         yield create_log_event(">>> 正在打开【工资表工作薄】进行单价替换...", "INFO")
         await asyncio.sleep(0.05)
 
-        from fast_price_refresh import apply_fast_price_refresh, can_use_fast_ooxml_refresh
+        from fast_price_refresh import (
+            _has_existing_price,
+            apply_fast_price_refresh,
+            build_openpyxl_price_change_remark,
+            can_use_fast_ooxml_refresh,
+        )
         if can_use_fast_ooxml_refresh(salary_file):
             ok_fast, fast_msg, _fast_stats = await asyncio.to_thread(
                 apply_fast_price_refresh,
@@ -501,17 +506,16 @@ async def run_raise_price_gen(salary_file, price_file):
                     income_price_changed += 1
                     price_changed = True
 
-            if price_changed and remark_col_idx != -1:
+            if price_changed and _has_existing_price(old_inc_price) and remark_col_idx != -1:
                 old_label = _fmt_price_label(old_inc_price)
                 new_label = _fmt_price_label(final_leishen_price)
                 remark_cell = ws_income.cell(row=r_idx, column=remark_col_idx)
-                remark_cell.value = f"价格变动原单价{old_label}，变更单价{new_label}"
-                _mark_red_font(remark_cell)
+                remark_cell.value = build_openpyxl_price_change_remark(old_label, new_label, remark_cell.font)
                 income_remark_changed += 1
 
         yield create_progress_event(0.7)
         yield create_log_event(
-            f">>> 🎯 单价更新完成：日单量变动 {daily_changed} 处、配送所得表蓝橙单价变动 {income_price_changed} 处、备注变动 {income_remark_changed} 处（仅单价变动行标红字并备注变动详情，未填充红色背景）",
+            f">>> 🎯 单价更新完成：日单量变动 {daily_changed} 处、配送所得表蓝橙单价变动 {income_price_changed} 处、调价备注 {income_remark_changed} 处（仅原有值单价变更时写入富文本调价备注，未填充红色背景）",
             "SUCCESS",
         )
         

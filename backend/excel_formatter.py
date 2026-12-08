@@ -97,19 +97,23 @@ def _format_standard_xlsx(path: Path) -> None:
         raise
 
 
-def _format_streaming_xlsx(path: Path) -> None:
+def _format_streaming_xlsx(path: Path, cancelled=None) -> None:
     src = load_workbook(path, read_only=True, data_only=False)
     dst = Workbook(write_only=True)
     tmp_path = None
     has_sheets = False
     try:
         for sheet in src.worksheets:
+            if cancelled is not None:
+                cancelled()
             if sheet.sheet_state != 'visible':
                 continue
             rows_iter = sheet.iter_rows(values_only=False)
             first_batch = []
             widths: dict[int, float] = {}
             for row in rows_iter:
+                if cancelled is not None and len(first_batch) % 256 == 0:
+                    cancelled()
                 if len(first_batch) < WIDTH_SAMPLE_ROWS:
                     vals = [(c.value, c.number_format, c.data_type) for c in row]
                     for col_idx, (val, _, _) in enumerate(vals, start=1):
@@ -140,11 +144,17 @@ def _format_streaming_xlsx(path: Path) -> None:
                 ws.append(out)
 
             for idx, vals in enumerate(first_batch):
+                if cancelled is not None and idx % 256 == 0:
+                    cancelled()
                 _emit(vals, is_header=(idx == 0))
-            for row in rows_iter:
+            for idx, row in enumerate(rows_iter):
+                if cancelled is not None and idx % 256 == 0:
+                    cancelled()
                 _emit([(c.value, c.number_format, c.data_type) for c in row], is_header=False)
         has_sheets = bool(dst.worksheets)
         if has_sheets:
+            if cancelled is not None:
+                cancelled()
             handle, tmp_name = tempfile.mkstemp(prefix='.fmt_', suffix='.xlsx', dir=path.parent)
             os.close(handle)
             tmp_path = Path(tmp_name)
@@ -217,8 +227,8 @@ def _convert_csv_to_xlsx(src_path: Path, dst_path: Path) -> Path:
         dst.close()
 
 
-def format_workbook(path: Path | str, *, log=None) -> Path:
-    """对 .xlsx 文件套用全平台统一排版。失败时静默保留原文件不阻断发布。"""
+def format_workbook(path: Path | str, *, log=None, cancelled=None) -> Path:
+    """对 .xlsx 文件套用全平台统一排版。失败时静默保留原文件不阻断发布；取消异常原样上抛。"""
     target = Path(path)
     if not target.is_file():
         return target
@@ -226,14 +236,18 @@ def format_workbook(path: Path | str, *, log=None) -> Path:
     if suffix != '.xlsx':
         return target
     try:
+        if cancelled is not None:
+            cancelled()
         size = target.stat().st_size
         if size == 0:
             return target
         if size >= STREAM_THRESHOLD_BYTES:
-            _format_streaming_xlsx(target)
+            _format_streaming_xlsx(target, cancelled=cancelled)
         else:
             _format_standard_xlsx(target)
     except Exception as exc:
+        if exc.__class__.__name__ == 'DownloadCancelled':
+            raise
         if log:
             log(f'[排版] {target.name} 统一排版跳过（保留原文件）：{exc}')
     return target

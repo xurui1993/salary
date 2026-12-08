@@ -98,6 +98,7 @@ NATIVE_FORMATTED_DATASETS = frozenset({
     'abnormal_riders',
     'rider_monthly',
     'invitation_summary',
+    'delivery_waybill',
 })
 
 
@@ -1113,7 +1114,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             )
             if target.suffix.lower() == '.xlsx' and not skip_reformat:
                 from excel_formatter import format_workbook
-                format_workbook(target, log=progress_log)
+                format_workbook(target, log=progress_log, cancelled=lambda: _checkpoint(cancelled))
                 source_size = target.stat().st_size
                 target_hash = _hash(target)
         finally:
@@ -2475,13 +2476,14 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                 def merge_rider_details():
                     pairs = [(value["city"], root / detail_files[value["city"]]["relative_path"])
                              for value in detail_items]
+                    set_phase("publishing")
+                    progress_log(f"[合并] 正在合并骑手数据明细（{len(pairs)} 个城市）…")
                     merged_dir = root / "原始资料" / "骑手数据明细合并"
                     merged_dir.mkdir(parents=True, exist_ok=True)
                     from download_pipeline import reserve_local_work
                     reserve_local_work()
                     tmp = merged_dir / ('.合并_' + uuid.uuid4().hex + '.csv')
                     merge_rider_detail_csv(pairs, tmp)
-                    set_phase("publishing")
                     merged = publish(tmp, root, {**detail_items[0], "city": "多城市",
                                                  "pre_formatted": True})
                     files.append(merged)
@@ -2496,6 +2498,8 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                     from waybill_workbook import merge_waybill_workbooks
                     sources = [root / waybill_files[value["city"]]["relative_path"]
                                for value in waybill_items]
+                    set_phase("publishing")
+                    progress_log(f"[合并] 正在合并运单数据（{len(sources)} 个城市）…")
                     merged_dir = root / "原始资料" / "运单数据合并"
                     merged_dir.mkdir(parents=True, exist_ok=True)
                     from download_pipeline import reserve_local_work

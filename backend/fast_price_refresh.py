@@ -67,6 +67,18 @@ def _fmt_price_label(val) -> str:
     return norm if norm else '无单价'
 
 
+def _has_existing_price(val) -> bool:
+    """判断原蓝橙单价是否为有效单价（空值或「无单价」均视为无原单价）。"""
+    norm = _norm_compare(val)
+    return bool(norm) and norm != '无单价'
+
+
+REMARK_PREFIX_COLOR = 'FF374151'  # 深灰加粗：【调价】
+REMARK_OLD_COLOR = 'FFDC2626'     # 红色删除线：旧值
+REMARK_ARROW_COLOR = 'FF6B7280'   # 灰色： → 
+REMARK_NEW_COLOR = 'FF15803D'     # 深绿加粗：新值
+
+
 def _is_summary_row(col1_val, col2_val, col3_val) -> bool:
     for v in (col1_val, col2_val, col3_val):
         s = str(v or '').strip()
@@ -121,6 +133,71 @@ def _set_cell_value(cell: ET.Element, value) -> None:
         if text != text.strip() or '\n' in text:
             t_el.set('{http://www.w3.org/XML/1998/namespace}space', 'preserve')
         t_el.text = text
+
+
+def _set_price_change_remark_cell(
+    cell: ET.Element,
+    old_label: str,
+    new_label: str,
+    font_name: str | None = None,
+    font_size: str | None = None,
+) -> None:
+    """写入高辨识度富文本调价备注：【调价】旧值(红+删除线) → 新值(深绿+加粗)。"""
+    for tag in (f'{_M}f', f'{_M}v', f'{_M}is'):
+        el = cell.find(tag)
+        if el is not None:
+            cell.remove(el)
+    cell.attrib['t'] = 'inlineStr'
+    is_el = ET.SubElement(cell, f'{_M}is')
+
+    runs = (
+        ('【调价】', REMARK_PREFIX_COLOR, True, False),
+        (old_label, REMARK_OLD_COLOR, False, True),
+        (' → ', REMARK_ARROW_COLOR, False, False),
+        (new_label, REMARK_NEW_COLOR, True, False),
+    )
+    for text, color_rgb, is_bold, is_strike in runs:
+        r_el = ET.SubElement(is_el, f'{_M}r')
+        rpr = ET.SubElement(r_el, f'{_M}rPr')
+        # 严格遵循 OOXML CT_RPrElt 顺序：rFont -> b -> strike -> color -> sz
+        if font_name:
+            ET.SubElement(rpr, f'{_M}rFont', {'val': str(font_name)})
+        if is_bold:
+            ET.SubElement(rpr, f'{_M}b')
+        if is_strike:
+            ET.SubElement(rpr, f'{_M}strike')
+        ET.SubElement(rpr, f'{_M}color', {'rgb': color_rgb})
+        if font_size:
+            ET.SubElement(rpr, f'{_M}sz', {'val': str(font_size)})
+        t_el = ET.SubElement(r_el, f'{_M}t')
+        if text != text.strip() or '\n' in text:
+            t_el.set('{http://www.w3.org/XML/1998/namespace}space', 'preserve')
+        t_el.text = text
+
+
+def build_openpyxl_price_change_remark(old_label: str, new_label: str, base_font=None):
+    """构造与 OOXML 路径完全一致的 openpyxl 富文本调价备注。"""
+    from openpyxl.cell.rich_text import CellRichText, TextBlock
+    from openpyxl.cell.text import InlineFont
+
+    font_name = getattr(base_font, 'name', None) if base_font is not None else None
+    font_size = (
+        (getattr(base_font, 'sz', None) or getattr(base_font, 'size', None))
+        if base_font is not None
+        else None
+    )
+    common = {}
+    if font_name:
+        common['rFont'] = font_name
+    if font_size:
+        common['sz'] = font_size
+
+    return CellRichText(
+        TextBlock(InlineFont(b=True, color=REMARK_PREFIX_COLOR, **common), '【调价】'),
+        TextBlock(InlineFont(strike=True, color=REMARK_OLD_COLOR, **common), old_label),
+        TextBlock(InlineFont(color=REMARK_ARROW_COLOR, **common), ' → '),
+        TextBlock(InlineFont(b=True, color=REMARK_NEW_COLOR, **common), new_label),
+    )
 
 
 def _get_or_create_cell(row_el: ET.Element, row_idx: int, col_idx: int) -> ET.Element:
@@ -248,6 +325,20 @@ class _StyleAppender:
         self._nofill_xf_cache[orig_s] = new_s
         self.modified = True
         return new_s
+
+    def font_metrics(self, orig_s: int) -> tuple[str | None, str | None]:
+        """读取原单元格样式的字体名与字号，供富文本 run 继承。"""
+        if not (0 <= orig_s < len(self.xfs)):
+            return None, None
+        font_id = int(self.xfs[orig_s].attrib.get('fontId', '0') or '0')
+        if not (0 <= font_id < len(self.fonts)):
+            return None, None
+        font_el = self.fonts[font_id]
+        name_el = font_el.find(f'{_M}name')
+        sz_el = font_el.find(f'{_M}sz')
+        name = name_el.attrib.get('val') if name_el is not None else None
+        sz = sz_el.attrib.get('val') if sz_el is not None else None
+        return name, sz
 
     def to_bytes(self) -> bytes:
         return ET.tostring(self.root, encoding='utf-8', xml_declaration=True)
@@ -530,15 +621,14 @@ def apply_fast_price_refresh(
                 income_price_changed += 1
                 price_changed = True
 
-        # 仅当重刷后单价发生改变时，覆盖备注列为「价格变动原单价X，变更单价Y」并标红字；未变动行保留原备注与原字体颜色
-        if price_changed and remark_col_idx != -1:
+        # 仅当原蓝橙单价有值且重刷后发生变更时，写入富文本调价备注；原为「无单价」/空时保留原备注不动
+        if price_changed and _has_existing_price(old_p) and remark_col_idx != -1:
             old_label = _fmt_price_label(old_p)
             new_label = _fmt_price_label(final_price)
-            new_remark = f'价格变动原单价{old_label}，变更单价{new_label}'
             rm_cell = cmap.get(remark_col_idx) or _get_or_create_cell(row_el, r_idx, remark_col_idx)
-            _set_cell_value(rm_cell, new_remark)
             orig_s = int(rm_cell.attrib.get('s', '0') or '0')
-            rm_cell.set('s', str(styles.red_font_style(orig_s)))
+            font_name, font_size = styles.font_metrics(orig_s)
+            _set_price_change_remark_cell(rm_cell, old_label, new_label, font_name, font_size)
             income_remark_changed += 1
 
     replacements = {
@@ -566,6 +656,6 @@ def apply_fast_price_refresh(
     }
     summary = (
         f'单价更新完成：日单量变动 {daily_changed} 处、配送所得表蓝橙单价变动 {income_price_changed} 处、'
-        f'备注变动 {income_remark_changed} 处（变动单元格已标红字，未填充红色背景）'
+        f'调价备注 {income_remark_changed} 处（仅原有值单价变更时写入富文本调价备注，未填充红色背景）'
     )
     return True, summary, stats
