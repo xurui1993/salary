@@ -47,7 +47,7 @@ def _slot_files_ready(files, slot_id):
     return pool._slot_has_primary_files(SOURCE, files, slot_id)
 
 
-def ensure_account(source, account_type, log=None, cancelled=None, wait_timeout=600.0):
+def ensure_account(source, account_type, log=None, cancelled=None, wait_timeout=600.0, ignore_run_id=None):
     """确保平台当前激活的是指定类型的账号；必要时自动切换并验证。
 
     平台正被其他任务占用时排队等待（不直接失败），超时才报错。
@@ -61,7 +61,8 @@ def ensure_account(source, account_type, log=None, cancelled=None, wait_timeout=
     while True:
         _check(cancelled)
         try:
-            with control.idle_guard(source):
+            guard = control.idle_guard(source, ignore_run_id=ignore_run_id) if ignore_run_id else control.idle_guard(source)
+            with guard:
                 try:
                     return _switch(source, account_type, label, log, cancelled)
                 except HTTPException as exc:

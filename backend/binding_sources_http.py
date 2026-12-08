@@ -143,12 +143,26 @@ def retained_employee_export(output, params):
 
 
 class BindingSources:
-    def __init__(self, root, log, cancelled):
+    def __init__(self, root, log, cancelled, required_account_type=None, ignore_run_id=None):
         self.root, self.log, self.cancelled = Path(root), log, cancelled
+        self.required_account_type = required_account_type
+        self.ignore_run_id = ignore_run_id
         self.results = {}
 
     def employees(self):
         if 'baize' in self.results: return self.results['baize']
+        if self.required_account_type:
+            from account_autoswitch import AccountSwitchError, ensure_account
+            try:
+                ensure_account(
+                    'baize',
+                    self.required_account_type,
+                    log=self.log,
+                    cancelled=self.cancelled,
+                    ignore_run_id=self.ignore_run_id,
+                )
+            except AccountSwitchError as exc:
+                raise BillCollectionError(str(exc)) from None
         region = '小象超市'
         with authenticated('baize', self.log, self.cancelled) as session:
             user = identity('baize', session).get('user', {})

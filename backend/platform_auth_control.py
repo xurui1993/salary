@@ -484,7 +484,7 @@ def check(source, force=False, deep=False):
 
 
 @contextmanager
-def idle_guard(source: str | None = None):
+def idle_guard(source: str | None = None, ignore_run_id: str | None = None):
     """Hold the task creation lock and collection lock through local credential moves."""
     from parttime_source import COLLECTION_LOCK
     from download_jobs import get_manager, ACTIVE_STATUSES
@@ -498,9 +498,15 @@ def idle_guard(source: str | None = None):
         with manager._lock:
             with manager._connection() as db:
                 if scoped_personal:
-                    active = db.execute('SELECT 1 FROM download_runs WHERE owner = ? AND status IN (?,?,?,?) LIMIT 1', (wid, *sorted(ACTIVE_STATUSES))).fetchone()
+                    if ignore_run_id:
+                        active = db.execute('SELECT 1 FROM download_runs WHERE owner = ? AND id != ? AND status IN (?,?,?,?) LIMIT 1', (wid, ignore_run_id, *sorted(ACTIVE_STATUSES))).fetchone()
+                    else:
+                        active = db.execute('SELECT 1 FROM download_runs WHERE owner = ? AND status IN (?,?,?,?) LIMIT 1', (wid, *sorted(ACTIVE_STATUSES))).fetchone()
                 else:
-                    active = db.execute('SELECT 1 FROM download_runs WHERE status IN (?,?,?,?) LIMIT 1', tuple(sorted(ACTIVE_STATUSES))).fetchone()
+                    if ignore_run_id:
+                        active = db.execute('SELECT 1 FROM download_runs WHERE id != ? AND status IN (?,?,?,?) LIMIT 1', (ignore_run_id, *sorted(ACTIVE_STATUSES))).fetchone()
+                    else:
+                        active = db.execute('SELECT 1 FROM download_runs WHERE status IN (?,?,?,?) LIMIT 1', tuple(sorted(ACTIVE_STATUSES))).fetchone()
             if active or (not scoped_personal and any(not task.done() for task in list(RUNNERS))):
                 raise HTTPException(409, '当前有排队或运行中的任务，请结束后再退出或切换平台账号')
             yield

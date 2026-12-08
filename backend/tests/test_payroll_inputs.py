@@ -80,6 +80,9 @@ class PayrollInputTests(unittest.TestCase):
         preflight = patch('auth_preflight.gate_datasets', lambda *args, **kwargs: None)
         preflight.start()
         self.addCleanup(preflight.stop)
+        baize_patch = patch('baize_accounts.snapshot', lambda force=False: {'state': 'ready', 'account_type': 'shanggou'})
+        baize_patch.start()
+        self.addCleanup(baize_patch.stop)
 
     def delivery(self, folder=None, name='配送费.csv', rows=True):
         path = (folder or self.source) / name

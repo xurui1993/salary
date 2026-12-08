@@ -536,6 +536,30 @@ def start_download(folder, state, manager):
         readiness(state)
         save(folder, state)
         return
+    if 'payment_binding' in config['datasets']:
+        from baize_accounts import snapshot as baize_snapshot
+        account = baize_snapshot(force=True)
+        state['baize_account'] = account
+        state.pop('auth_required', None)
+        if account.get('account_type') != 'shanggou':
+            def account_log(text):
+                entries = state.setdefault('execution_logs', [])
+                if not entries or entries[-1].get('text') != text:
+                    entries.append({'text': text, 'level': 'INFO'})
+            from account_autoswitch import AccountSwitchError, ensure_account
+            try:
+                account = ensure_account('baize', 'shanggou', log=account_log)
+            except AccountSwitchError as exc:
+                state['status'] = 'waiting_materials'
+                state['pause_reason'] = str(exc)
+                state['auth_required'] = {'source': 'baize', 'account_type': 'shanggou',
+                                          'message': str(exc)}
+                state['baize_account'] = account
+                save(folder, state)
+                return
+            state['baize_account'] = account
+            state.pop('auth_required', None)
+            save(folder, state)
     # Payroll needs this city; standalone Blue Orange retains its full export policy.
     config.pop('lanorange_full_delivery', None)
     config['lanorange_by_city'] = True

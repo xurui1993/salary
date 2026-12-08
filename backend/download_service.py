@@ -1380,7 +1380,8 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
         def _early_material_log(message, *args, **kwargs):
             progress_log('[资料] ' + str(message), *args, **kwargs)
         early_binding_sources = BindingSources(
-            root / '原始资料' / '支付绑定公共来源', _early_material_log, cancelled)
+            root / '原始资料' / '支付绑定公共来源', _early_material_log, cancelled,
+            required_account_type='shanggou', ignore_run_id=config.get('_run_id'))
         early_months = sorted({value['start'][:7] for value in requested
                                if value['dataset'] == 'payment_binding'})
         early_materials_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='binding-materials')
@@ -1668,7 +1669,9 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             def material_log(message, *args, **kwargs):
                 # 后台资料日志不得改变当前城市/子项的采集阶段。
                 progress_log('[资料] ' + str(message), *args, **kwargs)
-            binding_sources = BindingSources(root / '原始资料' / '支付绑定公共来源', material_log, cancelled)
+            binding_sources = BindingSources(
+                root / '原始资料' / '支付绑定公共来源', material_log, cancelled,
+                required_account_type='shanggou', ignore_run_id=config.get('_run_id'))
             months = sorted({value['start'][:7] for value in requested if value['dataset'] == 'payment_binding'})
             materials_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='binding-materials')
             def prefetch_materials():
@@ -1875,7 +1878,9 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                     from binding_download import month_periods, generate_binding
                     from binding_sources_http import BindingSources
                     if binding_sources is None:
-                        binding_sources = BindingSources(root / '原始资料' / '支付绑定公共来源', progress_log, cancelled)
+                        binding_sources = BindingSources(
+                            root / '原始资料' / '支付绑定公共来源', progress_log, cancelled,
+                            required_account_type='shanggou', ignore_run_id=config.get('_run_id'))
                     for month, first, last in month_periods(config['start'], config['end']):
                         if (city, month) in failed_batch_keys:
                             continue
@@ -1968,7 +1973,8 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                     def _bg_material_log(message, *args, **kwargs):
                                         progress_log('[资料] ' + str(message), *args, **kwargs)
                                     bg_sources = BindingSources(
-                                        root / '原始资料' / '支付绑定公共来源', _bg_material_log, cancelled)
+                                        root / '原始资料' / '支付绑定公共来源', _bg_material_log, cancelled,
+                                        required_account_type='shanggou', ignore_run_id=config.get('_run_id'))
                                     def _fetch_rider_lane(lane, kind):
                                         with lane.capture() as messages:
                                             try:

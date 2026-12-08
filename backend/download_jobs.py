@@ -1744,7 +1744,7 @@ class DownloadManager:
             if selected.intersection(GENERATOR_DEPENDENCIES) and not selected.issubset(set(MDR_DATASETS) | {'abnormal_riders'}):
                 from download_pipeline import reserve_local_work
                 reserve_local_work()
-            result = self.executor_fn({**config, "owner": owner, "archive_created_at": run["created_at"], 'result_layout': run.get('result_layout', 1)},
+            result = self.executor_fn({**config, "owner": owner, "archive_created_at": run["created_at"], 'result_layout': run.get('result_layout', 1), "_run_id": run_id},
                                       run_dir, log, cancelled, update_item)
             if not isinstance(result, list):
                 raise ValueError("下载文件清单无效")
