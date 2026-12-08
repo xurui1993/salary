@@ -117,6 +117,42 @@ class ShanggouAutoswitchTests(unittest.TestCase):
 
         mock_ensure.assert_not_called()
 
+    def test_ensure_account_fast_path_skips_idle_guard_when_already_matched(self):
+        with (
+            patch.object(account_autoswitch, '_snapshot', return_value={'state': 'ready', 'account_type': 'shanggou'}),
+            patch.object(account_autoswitch.control, 'idle_guard', side_effect=AssertionError('should not acquire idle_guard')),
+        ):
+            result = account_autoswitch.ensure_account('baize', 'shanggou')
+
+        self.assertEqual(result['account_type'], 'shanggou')
+
+    def test_ensure_account_throttles_repeated_busy_logs(self):
+        from fastapi import HTTPException
+        logs = []
+        calls = {'n': 0}
+
+        class _BusyGuard:
+            def __enter__(self):
+                calls['n'] += 1
+                if calls['n'] <= 3:
+                    raise HTTPException(409, '资料采集正在进行，请任务结束后再切换账号')
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with (
+            patch.object(account_autoswitch, '_snapshot', return_value={'state': 'ready', 'account_type': 'xiaoxiang'}),
+            patch.object(account_autoswitch.control, 'idle_guard', return_value=_BusyGuard()),
+            patch.object(account_autoswitch, '_switch', return_value={'state': 'ready', 'account_type': 'shanggou'}),
+            patch.object(account_autoswitch, '_sleep', lambda *a, **kw: None),
+        ):
+            result = account_autoswitch.ensure_account('baize', 'shanggou', log=logs.append, wait_timeout=60.0)
+
+        self.assertEqual(result['account_type'], 'shanggou')
+        # 连续 3 次 409（都在 30 秒节流窗口内）只应输出 1 条等待日志
+        self.assertEqual(len(logs), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

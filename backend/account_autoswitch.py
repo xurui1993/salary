@@ -57,7 +57,13 @@ def ensure_account(source, account_type, log=None, cancelled=None, wait_timeout=
         raise AccountSwitchError('暂不支持自动切换该平台账号')
     label = LABELS.get(account_type, account_type)
     log = log or (lambda message, *args, **kwargs: None)
+    _check(cancelled)
+    # 当前账号经核验已匹配目标类型时无需切槽，直接放行，避免在持锁任务内触发 idle_guard 自死锁。
+    current = _snapshot()
+    if _matched(current, account_type):
+        return current
     deadline = time.monotonic() + wait_timeout
+    last_wait_log = 0.0
     while True:
         _check(cancelled)
         try:
@@ -71,9 +77,12 @@ def ensure_account(source, account_type, log=None, cancelled=None, wait_timeout=
         except HTTPException as exc:
             if exc.status_code != 409:
                 raise AccountSwitchError(str(exc.detail or exc)) from None
-            if time.monotonic() >= deadline:
+            now = time.monotonic()
+            if now >= deadline:
                 raise AccountSwitchError('商翼账号正被其他任务占用，请任务结束后重新发起') from None
-            log('[账号] {}；等待空闲后自动切换{}'.format(exc.detail, label))
+            if last_wait_log == 0.0 or now - last_wait_log >= 30.0:
+                log('[账号] {}；等待空闲后自动切换{}'.format(exc.detail, label))
+                last_wait_log = now
             _sleep(IDLE_POLL_SECONDS, cancelled)
 
 

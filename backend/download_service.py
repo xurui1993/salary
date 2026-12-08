@@ -1372,6 +1372,20 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
         and not early_materials_cfg.get(value['city'] + '|' + value['start'][:7])
         for value in requested
     )
+    if early_fresh_binding and runner_factory is None:
+        # 必须在 managed_runner() 获取 COLLECTION_LOCK 之前完成闪购商翼账号切换，
+        # 否则后台预拉取线程调用 idle_guard('baize') 会与当前任务主线程形成 COLLECTION_LOCK 自死锁。
+        from account_autoswitch import AccountSwitchError, ensure_account
+        try:
+            ensure_account(
+                'baize',
+                'shanggou',
+                log=progress_log,
+                cancelled=cancelled,
+                ignore_run_id=config.get('_run_id'),
+            )
+        except AccountSwitchError as exc:
+            raise BillCollectionError(str(exc)) from None
     if (mdr_items and early_fresh_binding and config.get('task_kind') != 'payroll_source'
             and runner_factory is None):
         from concurrent.futures import ThreadPoolExecutor
