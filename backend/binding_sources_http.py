@@ -14,20 +14,53 @@ from fengshen_bill import BillCollectionError, atomic_json
 from shangyi_sources import validate_employees
 
 
+def _request_error_brief(exc):
+    if isinstance(exc, requests.Timeout):
+        return '请求超时'
+    if isinstance(exc, requests.exceptions.SSLError):
+        return 'SSL 握手失败'
+    if isinstance(exc, requests.ConnectionError):
+        return '网络连接中断'
+    return type(exc).__name__
+
+
 def authenticated(source, log, cancelled):
     session = None
-    try:
-        session = client(source)
-        identity(source, session)
-        return session
-    except requests.RequestException:
-        if session is not None: session.close()
-        raise BillCollectionError(SOURCES[source]['label'] + '连接失败，请检查网络后重试') from None
-    except SourceAuthenticationRequired:
-        if session is not None: session.close()
-    except Exception:
-        if session is not None: session.close()
-        raise SourceProbeUnavailable('身份接口暂未确认，请检查网络或权限；原会话保留，不会自动打开认证窗口') from None
+    last_exc = None
+    max_attempts = 3
+    for attempt in range(1, max_attempts + 1):
+        session = None
+        try:
+            session = client(source)
+            identity(source, session)
+            return session
+        except requests.RequestException as exc:
+            if session is not None:
+                session.close()
+                session = None
+            last_exc = exc
+            brief = _request_error_brief(exc)
+            if attempt < max_attempts:
+                delay = 1.5 * attempt
+                log(f"[重试] {SOURCES[source]['label']}身份接口{brief}，{delay:.1f} 秒后进行第 {attempt + 1}/{max_attempts} 次重试")
+                if cancelled is not None and cancelled.wait(delay):
+                    raise BillCollectionError(SOURCES[source]['label'] + '认证检查已取消') from None
+                if cancelled is None:
+                    time.sleep(delay)
+                continue
+            raise BillCollectionError(
+                f"{SOURCES[source]['label']}连接失败（{brief}，已重试 {max_attempts} 次），请检查网络后重试"
+            ) from None
+        except SourceAuthenticationRequired:
+            if session is not None:
+                session.close()
+                session = None
+            break
+        except Exception:
+            if session is not None:
+                session.close()
+                session = None
+            raise SourceProbeUnavailable('身份接口暂未确认，请检查网络或权限；原会话保留，不会自动打开认证窗口') from None
     log('[认证] 正在复用已保存的浏览器会话；仅在失效时打开登录窗口')
     if AUTH.refresh(source):
         session = None

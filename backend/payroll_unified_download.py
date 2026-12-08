@@ -1,10 +1,27 @@
 """One public payroll download job; platform permission scopes stay internal."""
+import calendar
 import copy
 import csv
+import datetime as dt
 import hashlib
 from pathlib import Path
 import threading
 import time
+
+
+def _rider_detail_window(start_str, today=None):
+    """按核算当月整月 + 次月整月计算骑手数据明细窗口；次月未结束时截断至当日。"""
+    anchor = dt.date.fromisoformat(str(start_str)[:10])
+    month_start = dt.date(anchor.year, anchor.month, 1)
+    next_year = anchor.year + (1 if anchor.month == 12 else 0)
+    next_month = 1 if anchor.month == 12 else anchor.month + 1
+    next_month_end = dt.date(next_year, next_month, calendar.monthrange(next_year, next_month)[1])
+    if today is None:
+        today = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
+    window_end = min(next_month_end, today)
+    if window_end < month_start:
+        window_end = month_start
+    return month_start.isoformat(), window_end.isoformat()
 
 
 def merge_tables(paths, target):
@@ -101,6 +118,13 @@ def execute(config, run_dir, log, cancelled, update_item, runner_factory=None):
     single=config.get('payroll_scope_mode')=='single'
     scopes=[('selected',None)] if single else [('city',None)]+[(str(agency),agency) for agency in config.get('payroll_scope_agencies',[])]
     requested=_requested_items(config)
+    parent_key_by_city_dataset={(d['city'],d['dataset']):_item_key(d) for d in requested}
+    def map_parent_key(raw_key):
+        if raw_key in parent_key_by_city_dataset.values():
+            return raw_key
+        if isinstance(raw_key,tuple) and len(raw_key)>=2:
+            return parent_key_by_city_dataset.get((raw_key[0],raw_key[1]),raw_key)
+        return raw_key
     def publish_available(final=False):
         with state_lock:
             for description in requested:
@@ -140,6 +164,13 @@ def execute(config, run_dir, log, cancelled, update_item, runner_factory=None):
             child=copy.deepcopy(config)
             for field in ('payroll_unified','payroll_scope_mode','payroll_scope_agencies','retry_items'):child.pop(field,None)
             child['datasets']=datasets
+            if datasets == ['rider_detail']:
+                from download_service import covered_months
+                rd_start, rd_end = _rider_detail_window(config['start'])
+                child['start'] = rd_start
+                child['end'] = rd_end
+                child['months'] = covered_months(dt.date.fromisoformat(rd_start), dt.date.fromisoformat(rd_end))
+                safe_log(f"[骑手详情] 按核算当月+次月拉取骑手数据明细：{rd_start} 至 {rd_end}")
             if real_download:
                 child['_payroll_child_internal']=True
                 if datasets==order_kinds and order_kinds:
@@ -154,6 +185,7 @@ def execute(config, run_dir, log, cancelled, update_item, runner_factory=None):
             child_requested=_requested_items(child)
             authentication_needed=False
             def remember_failure(key,reason):
+                key=map_parent_key(key)
                 reason=source_reason(reason)
                 with state_lock:
                     if reason not in failures.setdefault(key,[]):failures[key].append(reason)
@@ -163,8 +195,9 @@ def execute(config, run_dir, log, cancelled, update_item, runner_factory=None):
                 if not rel:return
                 path=(child_dir/rel).resolve()
                 if path.is_relative_to(child_dir.resolve()) and path.is_file():
+                    mapped_key=map_parent_key(key)
                     with state_lock:
-                        if path not in available.setdefault(key,[]):available[key].append(path)
+                        if path not in available.setdefault(mapped_key,[]):available[mapped_key].append(path)
             internal_stop=threading.Event()
             class Cancellation:
                 def is_set(self):return cancelled.is_set() or internal_stop.is_set()
@@ -206,7 +239,9 @@ def execute(config, run_dir, log, cancelled, update_item, runner_factory=None):
                     affected=[description for description in child_requested if _item_key(description)==key] or child_requested
                     for description in affected:remember_failure(_item_key(description),event['error'])
                 elif event.get('status') not in ('success','error','cancelled'):
-                    safe_update({**{k:event[k] for k in ('city','dataset','start','end')},'status':'running','phase':event.get('phase','downloading')})
+                    parent_desc = next((d for d in requested if d['city']==event.get('city') and d['dataset']==event.get('dataset')), None)
+                    base_desc = {k: parent_desc[k] for k in ('city','dataset','start','end')} if parent_desc else {k:event[k] for k in ('city','dataset','start','end')}
+                    safe_update({**base_desc,'status':'running','phase':event.get('phase','downloading')})
             try:
                 returned=execute_downloads(child,child_dir,safe_log,Cancellation(),changed,runner_factory) or []
                 for info in returned:
@@ -229,7 +264,7 @@ def execute(config, run_dir, log, cancelled, update_item, runner_factory=None):
                     from parttime_source import SourceError
                     raise SourceError('骑手支付绑定的平台验证或导出未完成，本次未生成工资表；已有资料保留')
             for description in child_requested:
-                key=_item_key(description)
+                key=map_parent_key(_item_key(description))
                 with state_lock:
                     has_file=key in available
                     item_failures=list(failures.get(key,()))

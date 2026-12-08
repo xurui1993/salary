@@ -64,10 +64,11 @@ def collect(folder,state,manager):
                 continue
             except Exception as exc:reasons.append('资料整理失败：'+source_reason(exc,'input_validation'))
         from payroll_inputs import _try_reuse_historical_backup
-        if _try_reuse_historical_backup(folder, state, kind, usable_dir=destination, reason='风神实时抓取未返回可用资料'):
+        if kind != 'payment_binding' and _try_reuse_historical_backup(folder, state, kind, usable_dir=destination, reason='风神实时抓取未返回可用资料'):
             continue
         note=input_note(reasons)
-        state['items'][kind]={'label':old['label'],'status':'unavailable' if kind=='delivery_fee' else 'omitted',
+        mandatory_kind = kind == 'delivery_fee' or (state.get('mode') == 'fengshen' and kind == 'payment_binding')
+        state['items'][kind]={'label':old['label'],'status':'unavailable' if mandatory_kind else 'omitted',
                               'note':note}
         message=f"【{old['label']}】{note}"
         history=state.setdefault('execution_logs',[])
@@ -96,6 +97,18 @@ def inputs(folder,state):
         if not path.is_relative_to(base):raise ValueError()
         validate_upload(path,'delivery_fee',readability_only=True)
     except Exception:raise SourceError('模板或配送费无法读取，本次任务结束') from None
+    if state.get('mode') == 'fengshen':
+        binding_item = state['items'].get('payment_binding') or {}
+        if binding_item.get('status') != 'ready' or not binding_item.get('file'):
+            reason = binding_item.get('note') or binding_item.get('error') or '实时抓取失败'
+            raise SourceError(f'骑手支付绑定获取失败，核算已暂停：{reason}')
+        binding_path = (base / binding_item['file']).resolve()
+        if not binding_path.is_relative_to(base):
+            raise SourceError('骑手支付绑定文件目录无效，核算已暂停')
+        try:
+            validate_upload(binding_path, 'payment_binding', readability_only=True)
+        except Exception as exc:
+            raise SourceError(f'骑手支付绑定无法读取，核算已暂停：{exc}') from None
     return root
 
 

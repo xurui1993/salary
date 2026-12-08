@@ -20,7 +20,7 @@ from fengshen_bill import atomic_json, PLATFORM_SHEET_NAMES
 router = APIRouter(prefix='/api/parttime/preparations')
 LABELS = {'delivery_fee': '配送费', 'penalty': '违规扣款', 'rider_monthly': '骑手账单',
           'fraud': '欺诈单', 'problem': '问题单', 'payment_binding': '骑手支付绑定',
-          'lanorange_part_price': '价格档案'}
+          'lanorange_part_price': '价格档案', 'rider_detail': '骑手数据明细'}
 LOCK = threading.RLock()
 _BATCH_LOCKS = weakref.WeakValueDictionary()
 _BATCH_LOCK_GUARD = threading.Lock()
@@ -226,6 +226,8 @@ def validate_upload(path, kind, readability_only=False):
             return '骑手id' in columns and bool(columns & {'账单时间', '日期'})
         if kind == 'fraud':
             return {'骑手id', '运单id', '欺诈是否成立'}.issubset(columns)
+        if kind == 'rider_detail':
+            return '骑手id' in columns and bool(columns & {'日期', '团队名称', '有效完成单'})
         return {'骑手id', '运单号', '类型'}.issubset(columns)
     valid = False
     try:
@@ -266,7 +268,13 @@ def validate_upload(path, kind, readability_only=False):
 
 def readiness(state):
     if state.get('input_policy')=='readable_delivery_v1':
-        state['status']='ready' if state['items']['delivery_fee']['status']=='ready' else 'waiting_materials'
+        delivery_ready = state['items']['delivery_fee']['status'] == 'ready'
+        binding_ok = state.get('mode') != 'fengshen' or state['items'].get('payment_binding', {}).get('status') == 'ready'
+        state['status'] = 'ready' if (delivery_ready and binding_ok) else 'waiting_materials'
+        if delivery_ready and not binding_ok:
+            binding_item = state['items'].get('payment_binding') or {}
+            reason = binding_item.get('note') or binding_item.get('error') or '骑手支付绑定未获取成功'
+            state['pause_reason'] = f'骑手支付绑定获取失败，核算已暂停：{reason}'
         return
     state['status'] = 'ready' if all(value['status'] in ('ready', 'omitted')
                                      for value in state['items'].values()) else 'waiting_materials'
@@ -306,6 +314,7 @@ def create(source, wid, mode, download_owner=None, root=None):
     matched['rider_monthly'] = [p for p in files if p != template and
                               ('骑手账单' in p.name or 'UB' in p.name.upper())]
     matched['penalty'] = [p for p in files if p != template and '违规' in p.name]
+    matched['rider_detail'] = [p for p in files if p != template and ('骑手数据明细' in p.name or '骑手详情' in p.name)]
     if mode == 'manual' and not matched['delivery_fee']:
         raise SourceError('手动核算必须上传 template 和配送费；其他资料可选')
     key = uuid.uuid4().hex
@@ -514,6 +523,8 @@ def start_download(folder, state, manager):
     if _beyond_window:
         usable_dir = (folder / 'input' / 'usable') if state.get('input_policy') == 'readable_delivery_v1' else None
         for kind in list(LABELS):
+            if kind == 'payment_binding':
+                continue
             if state['items'].get(kind, {}).get('status') == 'pending':
                 _try_reuse_historical_backup(
                     folder, state, kind, usable_dir=usable_dir, reason='账期超出风神可抓取范围'
@@ -691,7 +702,7 @@ def collect_finished(folder, state, manager):
             if kind not in state['items'] or state['items'][kind]['status'] in ('ready', 'omitted'):
                 continue
             if item['status'] != 'success':
-                if _try_reuse_historical_backup(folder, state, kind, reason='风神实时抓取未成功'):
+                if kind != 'payment_binding' and _try_reuse_historical_backup(folder, state, kind, reason='风神实时抓取未成功'):
                     continue
                 state['items'][kind].update(status='failed', error=item.get('error') or '下载未完成',
                     recovery_allowed=item.get('recovery', {}).get('mode') in ('resume_existing', 'retry_unsubmitted'),

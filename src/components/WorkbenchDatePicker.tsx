@@ -1,4 +1,5 @@
-import React, { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Calendar as CalendarIcon,
   ChevronDown,
@@ -88,6 +89,8 @@ export function WorkbenchDatePicker({
   const [pickingStep, setPickingStep] = useState<'start' | 'end'>('start');
   const [hoverDate, setHoverDate] = useState('');
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const [popoverStyle, setPopoverStyle] = useState<React.CSSProperties | null>(null);
 
   const parseInitialYearMonth = () => {
     const source = (
@@ -124,10 +127,73 @@ export function WorkbenchDatePicker({
     }
   }, [disabled, open]);
 
+  const updatePopoverPosition = useCallback(() => {
+    const anchor = rootRef.current;
+    if (!anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const margin = 12;
+    const gap = 7;
+    const measuredW = popoverRef.current?.offsetWidth || 318;
+    const popW = Math.min(measuredW, vw - margin * 2);
+    const popH = popoverRef.current?.offsetHeight || 390;
+
+    let left = align === 'right' ? rect.right - popW : rect.left;
+    if (left + popW > vw - margin) {
+      left = vw - margin - popW;
+    }
+    if (left < margin) {
+      left = margin;
+    }
+
+    const spaceBelow = vh - rect.bottom - margin;
+    const spaceAbove = rect.top - margin;
+    let top: number;
+    if (spaceBelow >= popH + gap || spaceBelow >= spaceAbove) {
+      top = Math.min(rect.bottom + gap, Math.max(margin, vh - margin - popH));
+    } else {
+      top = Math.max(margin, rect.top - gap - popH);
+    }
+
+    setPopoverStyle({
+      position: 'fixed',
+      top: `${Math.round(top)}px`,
+      left: `${Math.round(left)}px`,
+      right: 'auto',
+      bottom: 'auto',
+      zIndex: 1200,
+      maxHeight: `calc(100vh - ${margin * 2}px)`,
+      overflowY: 'auto',
+    });
+  }, [align]);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPopoverStyle(null);
+      return;
+    }
+    updatePopoverPosition();
+    const rafId = window.requestAnimationFrame(updatePopoverPosition);
+    const handleReposition = () => updatePopoverPosition();
+    window.addEventListener('resize', handleReposition);
+    window.addEventListener('scroll', handleReposition, true);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', handleReposition);
+      window.removeEventListener('scroll', handleReposition, true);
+    };
+  }, [open, updatePopoverPosition, pickingMonthView, viewYear, viewMonth]);
+
   useEffect(() => {
     if (!open) return;
     const handleOutside = (event: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (
+        rootRef.current &&
+        !rootRef.current.contains(target) &&
+        (!popoverRef.current || !popoverRef.current.contains(target))
+      ) {
         setOpen(false);
       }
     };
@@ -413,13 +479,16 @@ export function WorkbenchDatePicker({
         </button>
       )}
 
-      {open && (
-        <div
-          role="dialog"
-          aria-modal="false"
-          aria-label={`${ariaLabel || '日期'}选择面板`}
-          className={`wb-datepicker-popover ${align === 'right' ? 'is-align-right !right-0 !left-auto' : ''}`}
-        >
+      {open &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            role="dialog"
+            aria-modal="false"
+            aria-label={`${ariaLabel || '日期'}选择面板`}
+            className="wb-datepicker-popover"
+            style={popoverStyle || { position: 'fixed', top: '-9999px', left: '-9999px', visibility: 'hidden' }}
+          >
           <div className="wb-dp-header">
             <div className="wb-dp-nav-group">
               <button
@@ -656,8 +725,9 @@ export function WorkbenchDatePicker({
               确定
             </button>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body,
+        )}
     </div>
   );
 }

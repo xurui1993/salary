@@ -71,9 +71,11 @@ def material_progress(state, runs):
         if relaxed:
             if status=='ready':detail='本次可用资料已读取'
             elif status=='validating':detail='正在整理资料'
+            elif value.get('status')=='unavailable':
+                status='failed';detail=value.get('note') or detail+'；获取失败'
             elif status in ('failed','omitted'):
                 status='omitted';detail=value.get('note') or detail+'；未参与本次核算'
-            group_status='success' if completed==len(scopes) else 'waiting_login' if status=='waiting_login' else 'running' if status in ('running','validating') else 'omitted' if status=='omitted' else 'queued'
+            group_status='success' if completed==len(scopes) else 'waiting_login' if status=='waiting_login' else 'running' if status in ('running','validating') else 'error' if status=='failed' else 'omitted' if status=='omitted' else 'queued'
             scope_label='统一资料'
             if state.get('download_scope')=='single_selection':
                 if 'exclude_separation' in state:

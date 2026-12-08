@@ -409,7 +409,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
         if skip_binding_check:
             log("未上传骑手支付绑定资料，跳过绑定校验；绑定状态显示未校验，未绑名单不作判定。", "INFO")
 
-        keywords = ["欺诈单", "问题单", "违规", "配送费", "骑手支付绑定", "兼职价格档案", "价格档案", "骑手账单"]
+        keywords = ["欺诈单", "问题单", "违规", "配送费", "骑手支付绑定", "兼职价格档案", "价格档案", "骑手账单", "骑手数据明细", "骑手详情"]
         ar = ["是否剔除", "剔除原因", "扣款金额"]
 
         dict1 = {
@@ -1022,7 +1022,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
             # An uploaded template may be a previous result. Raw business rows
             # must come only from this verified snapshot, never its old sheets.
             for sheet in wb1:
-                if sheet.title in {'配送单', '违规索赔', '问题单', '风神账单', '骑手支付绑定', '日维度单量'} or _is_delivery_sheet(sheet.title):
+                if sheet.title in {'配送单', '违规索赔', '问题单', '风神账单', '骑手支付绑定', '日维度单量', '骑手详情'} or _is_delivery_sheet(sheet.title):
                     if sheet.max_row > 1:
                         sheet.delete_rows(2, sheet.max_row - 1)
             if '核算资料说明' in wb1.sheetnames:
@@ -1474,6 +1474,8 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
             "违规扣款": 3,
             "骑手支付绑定": 4,
             "骑手账单": 4.5,
+            "骑手数据明细": 4.6,
+            "骑手详情": 4.6,
             "配送费": 5
         }
         files_to_process.sort(key=lambda x: sort_priority.get(x[1], 99))
@@ -1499,9 +1501,15 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                     and "欺诈单" not in wb_name
                     and "配送费" not in wb_name
                 )
+                is_rider_detail_only = (not is_price_archive and not is_payment_binding and not is_rider_bill_only) and (
+                    ("骑手数据明细" in wb_name or "骑手详情" in wb_name or kw in ("骑手数据明细", "骑手详情"))
+                    and not any(k in wb_name for k in dict1.keys())
+                    and "欺诈单" not in wb_name
+                    and "配送费" not in wb_name
+                )
 
                 _pre_stripped_csv = False
-                if is_price_archive or is_payment_binding or is_rider_bill_only:
+                if is_price_archive or is_payment_binding or is_rider_bill_only or is_rider_detail_only:
                     df_source = pd.DataFrame()
                 elif file_path.lower().endswith('.csv'):
                     is_csv_source = True
@@ -2906,21 +2914,21 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
 
                             def _clean_fengshen_cell(val, col_title):
                                 col_str = str(col_title or '').strip()
-                                if col_str in {"账单ID", "骑手ID", "代理商ID", "骑手所属站点ID", "基础薪资方案名称ID", "扣款方案名称ID"}:
-                                    if pd.isna(val) or val is None:
-                                        return ""
-                                    return str(val).strip()
-                                # 账单周期列和在职时间列无需转化，需保留原有格式
-                                if "账单周期" in col_str or "在职时间" in col_str:
+                                # 账单ID/方案名称ID/账单周期/在职时间属于非纯数字标识或文本区间，保留文本
+                                if col_str in {"账单ID", "基础薪资方案名称ID", "扣款方案名称ID"} or "账单周期" in col_str or "在职时间" in col_str:
                                     if pd.isna(val) or val is None or str(val).strip().lower() == 'nan':
                                         return ""
                                     return str(val).strip()
                                 
-                                # 其它列：将提取中的文本数值转化为数值格式
+                                # 其它列（含骑手ID、代理商ID、骑手所属站点ID及所有金额/单量列）：将纯数字文本转化为数值格式
                                 if pd.isna(val) or val is None:
                                     return None
                                 
+                                if isinstance(val, bool):
+                                    return val
                                 if isinstance(val, (int, float)):
+                                    if isinstance(val, float) and val.is_integer() and col_str in {"骑手ID", "代理商ID", "骑手所属站点ID"}:
+                                        return int(val)
                                     return val
                                 
                                 s_val = str(val).strip()
@@ -2930,7 +2938,10 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                                 clean_s = s_val.replace(',', '')
                                 try:
                                     if '.' in clean_s:
-                                        return float(clean_s)
+                                        f_val = float(clean_s)
+                                        if f_val.is_integer() and col_str in {"骑手ID", "代理商ID", "骑手所属站点ID"}:
+                                            return int(f_val)
+                                        return f_val
                                     else:
                                         return int(clean_s)
                                 except (ValueError, TypeError):
@@ -2956,6 +2967,103 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                             log(f"-> 成功提取【{wb_name}】风神账单数据 {bill_rows_added} 行，写入【风神账单】表", "SUCCESS")
                     except Exception as e:
                         raise RuntimeError(f"提取风神账单 [{wb_name}] 失败，核算已停止: {e}") from e
+
+                elif is_rider_detail_only:
+                    try:
+                        log(f"-> 正在解析骑手数据明细：[{wb_name}]...", "INFO")
+                        import csv as _csv_mod
+                        detail_headers = []
+                        detail_rows = []
+                        if file_path.lower().endswith('.csv'):
+                            loaded_csv = False
+                            for enc in ('utf-8-sig', 'gb18030', 'gbk'):
+                                try:
+                                    with open(file_path, 'r', encoding=enc, newline='') as _f:
+                                        reader = _csv_mod.reader(_f)
+                                        first_row = next(reader, None)
+                                        if first_row is not None:
+                                            detail_headers = [str(c or '').strip() for c in first_row]
+                                            detail_rows = list(reader)
+                                    loaded_csv = True
+                                    break
+                                except UnicodeDecodeError:
+                                    continue
+                            if not loaded_csv:
+                                raise ValueError("无法识别骑手数据明细 CSV 编码")
+                        else:
+                            try:
+                                df_rd = read_excel(file_path, dtype=object)
+                            except Exception:
+                                df_rd = read_excel(file_path, engine='openpyxl', dtype=object)
+                            if df_rd is not None and not df_rd.empty:
+                                detail_headers = [str(c or '').strip() for c in df_rd.columns]
+                                detail_rows = df_rd.values.tolist()
+
+                        if detail_headers:
+                            if "骑手详情" not in wb1.sheetnames:
+                                ws_rd = fast_recreate_sheet(wb1, "骑手详情")
+                            else:
+                                ws_rd = wb1["骑手详情"]
+                                if ws_rd.max_row == 1 and (ws_rd.cell(row=1, column=1).value is None or str(ws_rd.cell(row=1, column=1).value).strip() == ''):
+                                    ws_rd = fast_recreate_sheet(wb1, "骑手详情")
+
+                            has_rd_header = (
+                                ws_rd.max_row >= 1
+                                and ws_rd.cell(row=1, column=1).value is not None
+                                and str(ws_rd.cell(row=1, column=1).value).strip() != ''
+                            )
+                            if not has_rd_header:
+                                ws_rd.append(detail_headers)
+
+                            text_col_tokens = ("手机", "电话", "日期", "时间", "姓名", "名称", "分组", "等级", "状态", "身份证", "账号", "银行", "备注")
+                            is_text_col = [any(tok in hdr for tok in text_col_tokens) for hdr in detail_headers]
+                            is_id_col = ["id" in hdr.lower() for hdr in detail_headers]
+
+                            rd_added = 0
+                            for raw_row in detail_rows:
+                                if not raw_row or all(v is None or (isinstance(v, float) and pd.isna(v)) or str(v).strip() in ('', 'nan', 'None') for v in raw_row):
+                                    continue
+                                out_row = []
+                                for idx_c, cell_v in enumerate(raw_row):
+                                    if cell_v is None or (isinstance(cell_v, float) and pd.isna(cell_v)):
+                                        out_row.append(None)
+                                        continue
+                                    keep_text = is_text_col[idx_c] if idx_c < len(is_text_col) else False
+                                    col_is_id = is_id_col[idx_c] if idx_c < len(is_id_col) else False
+                                    if keep_text:
+                                        if isinstance(cell_v, float) and cell_v.is_integer():
+                                            out_row.append(str(int(cell_v)))
+                                        else:
+                                            s = str(cell_v).strip()
+                                            out_row.append("" if s.lower() == 'nan' else s)
+                                        continue
+                                    if isinstance(cell_v, bool):
+                                        out_row.append(cell_v)
+                                        continue
+                                    if isinstance(cell_v, (int, float)):
+                                        if isinstance(cell_v, float) and cell_v.is_integer() and col_is_id:
+                                            out_row.append(int(cell_v))
+                                        else:
+                                            out_row.append(cell_v)
+                                        continue
+                                    s = str(cell_v).strip()
+                                    if not s or s.lower() == 'nan':
+                                        out_row.append(None)
+                                        continue
+                                    clean_num = s.replace(',', '')
+                                    try:
+                                        if '.' in clean_num:
+                                            f_val = float(clean_num)
+                                            out_row.append(int(f_val) if (f_val.is_integer() and col_is_id) else f_val)
+                                        else:
+                                            out_row.append(int(clean_num))
+                                    except (ValueError, TypeError):
+                                        out_row.append(s)
+                                ws_rd.append(out_row)
+                                rd_added += 1
+                            log(f"-> 成功提取【{wb_name}】骑手数据明细 {rd_added} 行，写入【骑手详情】表", "SUCCESS")
+                    except Exception as e:
+                        log(f"提取骑手数据明细 [{wb_name}] 失败（不影响主核算继续）: {e}", "WARN")
 
                 elif "merchantfreelancer" in wb_name.lower():
                     try:
