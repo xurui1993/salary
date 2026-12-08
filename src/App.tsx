@@ -58,6 +58,8 @@ import {
   buildTaskReturnTarget,
   computeTaskHeaderCounts,
   detectTaskNotifications,
+  filterSuppressedTaskAlerts,
+  isFengshenExportAuthActive,
   readAutoJumpPreference,
   writeAutoJumpPreference,
   type TaskNotificationRecord,
@@ -1137,20 +1139,10 @@ function AuthenticatedWorkbench({
       }
     }
     taskSnapshotRef.current = nextSnapshot;
-    const isFengshenExportInlineActive =
-      fengshenAuthStatusRef.current?.purpose === 'export' &&
-      !!fengshenAuthStatusRef.current?.challenge_id &&
-      fengshenAuthStatusRef.current?.state !== 'ready';
-    const filteredAlerts = alerts.filter(item => {
-      if (
-        isFengshenExportInlineActive &&
-        item.status === 'waiting_login' &&
-        item.primarySystem === 'fengshen'
-      ) {
-        return false;
-      }
-      return true;
-    });
+    const filteredAlerts = filterSuppressedTaskAlerts(
+      alerts,
+      isFengshenExportAuthActive(fengshenAuthStatusRef.current),
+    );
     if (filteredAlerts.length > 0) {
       for (const item of filteredAlerts) {
         seenTaskAlertKeysRef.current.add(item.key);
@@ -1325,12 +1317,16 @@ function AuthenticatedWorkbench({
             payrollBatchId: id,
           });
         }
+        const visibleWaitCards = filterSuppressedTaskAlerts(
+          waitCards,
+          isFengshenExportAuthActive(fengshenAuthStatusRef.current),
+        );
         setTaskAlerts(prev => {
           const hadWait = prev.some(item => item.key.startsWith('payroll:waitlogin:'));
-          if (!hadWait && waitCards.length === 0) return prev;
-          const activeKeys = new Set(waitCards.map(card => card.key));
+          if (!hadWait && visibleWaitCards.length === 0) return prev;
+          const activeKeys = new Set(visibleWaitCards.map(card => card.key));
           const kept = prev.filter(item => !item.key.startsWith('payroll:waitlogin:') || activeKeys.has(item.key));
-          const refreshed = waitCards.map(card => {
+          const refreshed = visibleWaitCards.map(card => {
             const existing = kept.find(item => item.key === card.key);
             return existing ? { ...existing, subtitle: card.subtitle } : card;
           });
@@ -1412,6 +1408,7 @@ function AuthenticatedWorkbench({
     const onFengshenAuthAlert = (ev: Event) => {
       const detail = (ev as CustomEvent<FengshenAuthStatus & { __forceShow?: boolean }>).detail;
       if (!detail) return;
+      fengshenAuthStatusRef.current = detail;
       if (detail.state === 'ready' || !detail.challenge_id) {
         dismissedExportChallengeRef.current.clear();
         setTaskAlerts(prev => prev.filter(item => !item.key.startsWith('auth:fengshen:')));
@@ -1423,6 +1420,7 @@ function AuthenticatedWorkbench({
         if (detail.__forceShow) {
           dismissedExportChallengeRef.current.delete(detail.challenge_id);
         } else if (dismissedExportChallengeRef.current.has(detail.challenge_id)) {
+          setTaskAlerts(prev => filterSuppressedTaskAlerts(prev, true));
           return;
         }
         const subtitle =
@@ -1454,13 +1452,14 @@ function AuthenticatedWorkbench({
           },
         };
         setTaskAlerts(prev => {
-          const idx = prev.findIndex(x => x.key === alertKey);
+          const cleaned = filterSuppressedTaskAlerts(prev, true);
+          const idx = cleaned.findIndex(x => x.key === alertKey);
           if (idx >= 0) {
-            const next = [...prev];
-            next[idx] = { ...prev[idx], ...item, createdAt: prev[idx].createdAt };
+            const next = [...cleaned];
+            next[idx] = { ...cleaned[idx], ...item, createdAt: cleaned[idx].createdAt };
             return next;
           }
-          return [item, ...prev.filter(x => !x.key.startsWith('auth:fengshen:export:'))].slice(0, 4);
+          return [item, ...cleaned.filter(x => !x.key.startsWith('auth:fengshen:export:'))].slice(0, 4);
         });
         return;
       }
@@ -2680,7 +2679,7 @@ function AuthenticatedWorkbench({
 
       
       <TaskStatusNotifier
-        alerts={taskAlerts}
+        alerts={filterSuppressedTaskAlerts(taskAlerts, isFengshenExportAuthActive(fengshenAuthStatus))}
         onDismiss={key => {
           if (key.startsWith('auth:fengshen:export:')) {
             const challengeId = key.slice('auth:fengshen:export:'.length);

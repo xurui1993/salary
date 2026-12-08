@@ -6,9 +6,12 @@ import {
   buildTaskReturnTarget,
   computeTaskHeaderCounts,
   detectTaskNotifications,
+  filterSuppressedTaskAlerts,
+  isFengshenExportAuthActive,
   readAutoJumpPreference,
   writeAutoJumpPreference,
   type StorageLike,
+  type TaskStatusAlert,
 } from '../src/lib/taskWorkflow';
 
 function createMemoryStorage(initial: Record<string, string> = {}): StorageLike {
@@ -179,4 +182,94 @@ test('computeTaskHeaderCounts separates running, attention, and ready counts cle
     attentionCount: 3,
     readyCount: 2,
   });
+});
+
+test('isFengshenExportAuthActive only matches active export challenges', () => {
+  assert.equal(isFengshenExportAuthActive(null), false);
+  assert.equal(isFengshenExportAuthActive({ purpose: 'export', challenge_id: 'c1', state: 'waiting_login' }), true);
+  assert.equal(isFengshenExportAuthActive({ purpose: 'export', challenge_id: 'c1', state: 'ready' }), false);
+  assert.equal(isFengshenExportAuthActive({ purpose: 'export', challenge_id: '', state: 'waiting_login' }), false);
+  assert.equal(isFengshenExportAuthActive({ purpose: 'login', challenge_id: 'c1', state: 'waiting_login' }), false);
+});
+
+test('filterSuppressedTaskAlerts suppresses duplicate fengshen waiting_login cards during export SMS auth', () => {
+  const payrollFengshenWait: TaskStatusAlert = {
+    key: 'payroll:waitlogin:batch1:platform',
+    taskId: '',
+    kind: 'blocked',
+    status: 'waiting_login',
+    title: '三亚 · 等待平台登录',
+    subtitle: '资料准备已暂停，完成认证后自动继续',
+    primarySystem: 'fengshen',
+    canOpenDir: false,
+    needsAuth: true,
+    createdAt: 1000,
+    payrollBatchId: 'batch1',
+  };
+  const inlineExportSms: TaskStatusAlert = {
+    key: 'auth:fengshen:export:c1',
+    taskId: '',
+    kind: 'blocked',
+    status: 'waiting_login',
+    title: '风神导出安全验证',
+    subtitle: '请输入 6 位验证码',
+    primarySystem: 'fengshen',
+    canOpenDir: false,
+    needsAuth: false,
+    createdAt: 2000,
+    inlineAuth: {
+      challengeId: 'c1',
+      stage: 'sms_sent',
+      purpose: 'export',
+    },
+  };
+  const baizeWait: TaskStatusAlert = {
+    key: 'payroll:waitlogin:batch2:白泽',
+    taskId: '',
+    kind: 'blocked',
+    status: 'waiting_login',
+    title: '三亚 · 等待白泽登录',
+    subtitle: '资料准备已暂停，完成认证后自动继续',
+    primarySystem: 'baize',
+    canOpenDir: false,
+    needsAuth: true,
+    createdAt: 1500,
+    payrollBatchId: 'batch2',
+  };
+  const completedAlert: TaskStatusAlert = {
+    key: 'payroll:batch3:completed',
+    taskId: '',
+    kind: 'completed',
+    status: 'completed',
+    title: '海口 · 兼职核算完成',
+    subtitle: '核算完成，可下载结果',
+    primarySystem: 'payroll',
+    canOpenDir: false,
+    needsAuth: false,
+    createdAt: 1800,
+    payrollBatchId: 'batch3',
+  };
+
+  const allAlerts = [payrollFengshenWait, inlineExportSms, baizeWait, completedAlert];
+
+  // When export SMS auth is active: remove duplicate fengshen waiting_login, keep inline SMS + other platforms + completed
+  const activeFiltered = filterSuppressedTaskAlerts(allAlerts, true);
+  assert.deepEqual(
+    activeFiltered.map(item => item.key),
+    ['auth:fengshen:export:c1', 'payroll:waitlogin:batch2:白泽', 'payroll:batch3:completed'],
+  );
+
+  // Even after user dismisses the inline SMS card while challenge is still active, duplicate fengshen waiting_login stays suppressed
+  const afterDismissFiltered = filterSuppressedTaskAlerts([payrollFengshenWait, baizeWait], true);
+  assert.deepEqual(
+    afterDismissFiltered.map(item => item.key),
+    ['payroll:waitlogin:batch2:白泽'],
+  );
+
+  // When export SMS auth is NOT active: keep fengshen waiting_login card
+  const inactiveFiltered = filterSuppressedTaskAlerts([payrollFengshenWait, baizeWait], false);
+  assert.deepEqual(
+    inactiveFiltered.map(item => item.key),
+    ['payroll:waitlogin:batch1:platform', 'payroll:waitlogin:batch2:白泽'],
+  );
 });

@@ -314,3 +314,35 @@ export function detectTaskNotifications(
 
   return { alerts, nextSnapshot };
 }
+
+export interface FengshenExportAuthSnapshot {
+  purpose?: string | null;
+  challenge_id?: string | null;
+  state?: string | null;
+}
+
+export function isFengshenExportAuthActive(
+  status?: FengshenExportAuthSnapshot | null,
+): boolean {
+  return Boolean(
+    status &&
+      status.purpose === 'export' &&
+      status.challenge_id &&
+      status.state !== 'ready',
+  );
+}
+
+export function filterSuppressedTaskAlerts(
+  alerts: ReadonlyArray<TaskStatusAlert>,
+  fengshenExportAuthActive: boolean,
+): TaskStatusAlert[] {
+  if (!fengshenExportAuthActive) {
+    return [...alerts];
+  }
+  return alerts.filter(
+    item =>
+      Boolean(item.inlineAuth) ||
+      item.status !== 'waiting_login' ||
+      item.primarySystem !== 'fengshen',
+  );
+}
