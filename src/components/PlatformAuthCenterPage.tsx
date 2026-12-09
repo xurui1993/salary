@@ -715,6 +715,20 @@ export function PlatformAuthCenterPage({
     }
   }
 
+  async function handleReloginAccountSlot(
+    source: ConnectionChipKey,
+    slot: PlatformAccountSlotViewModel,
+  ) {
+    if (
+      supportsMultiAccount(source) &&
+      !slot.isActive &&
+      slot.slotId !== 'active_default'
+    ) {
+      await handleActivateAccountSlot(source, slot);
+    }
+    await handleStartLogin(source, true);
+  }
+
   async function handleSaveAccountAlias(source: ConnectionChipKey, slotId: string) {
     if (!acquireLock(source, 'alias')) return;
     try {
@@ -1274,15 +1288,17 @@ export function PlatformAuthCenterPage({
                             key={entry.key}
                             role="listitem"
                             data-platform-card={entry.key}
-                            className={`rounded-xl bg-[var(--wbx-surface)] border p-4 flex flex-col justify-between transition-all duration-150 ${
+                            className={`rounded-xl bg-[var(--wbx-surface)] border p-4 flex flex-col transition-all duration-150 ${
                               isFocused
                                 ? 'border-[var(--wbx-primary)] ring-2 ring-[var(--wbx-primary-soft)] shadow-sm'
                                 : 'border-[var(--wbx-border)] hover:border-[var(--wbx-border-strong)] shadow-[0_1px_2px_rgba(15,23,42,0.025)] hover:shadow-[0_4px_12px_rgba(15,23,42,0.04)]'
                             }`}
                           >
+                            {/* 卡片主体区：平台标识 + 账户列表 + 告警提示紧凑贴顶排布，避免同行等高拉伸时中部悬空 */}
+                            <div className="flex flex-col pb-3.5">
                             {/* 卡片上半部：平台标识 + 状态与克制主操作 */}
-                            <div className="flex flex-wrap items-start justify-between gap-2.5">
-                              <div className="flex items-start gap-3 min-w-[168px] flex-1">
+                            <div className="flex items-start justify-between gap-2.5">
+                              <div className="flex items-start gap-2.5 min-w-0 flex-1">
                                 <span
                                   className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
                                     ACCENT_ICON_STYLES[entry.accent] || ACCENT_ICON_STYLES.sky
@@ -1317,7 +1333,7 @@ export function PlatformAuthCenterPage({
                               </div>
 
                               {/* 右侧：状态指示 + 连通性刷新 + 登录/添加按钮 */}
-                              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              <div className="flex items-center gap-1.5 shrink-0">
                                 <span
                                   className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[11.5px] font-medium tabular-nums ${
                                     badge.tone === 'ready'
@@ -1397,7 +1413,7 @@ export function PlatformAuthCenterPage({
                             {/* 已登录多账户驻留与一键切换子区 */}
                             {accounts.length > 0 && (
                               <div
-                                className="mt-3 rounded-lg bg-[var(--wbx-surface-subtle)] border border-[var(--wbx-border)] divide-y divide-[var(--wbx-border)] overflow-hidden"
+                                className="mt-3.5 rounded-lg bg-[var(--wbx-surface-subtle)] border border-[var(--wbx-border)] divide-y divide-[var(--wbx-border)] overflow-hidden"
                                 role="list"
                                 aria-label={`${entry.displayName}已登录账户列表`}
                               >
@@ -1409,7 +1425,7 @@ export function PlatformAuthCenterPage({
                                     <div
                                       key={slot.slotId}
                                       role="listitem"
-                                      className={`px-3 py-2 transition-colors ${
+                                      className={`px-3 py-2.5 transition-colors ${
                                         slot.isActive
                                           ? 'bg-[var(--wbx-primary-soft)]'
                                           : 'bg-transparent hover:bg-[var(--wbx-surface-hover)]'
@@ -1510,7 +1526,7 @@ export function PlatformAuthCenterPage({
                                                 <button
                                                   type="button"
                                                   disabled={Boolean(pendingAction && pendingAction !== 'verify')}
-                                                  onClick={() => void handleStartLogin(entry.key, true)}
+                                                  onClick={() => void handleReloginAccountSlot(entry.key, slot)}
                                                   className="h-6.5 px-2.5 rounded-md bg-[var(--wbx-primary-solid)] hover:bg-[var(--wbx-primary-solid-hover)] text-white text-[11.5px] font-semibold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
                                                 >
                                                   <LogIn className="w-3 h-3" />
@@ -1644,8 +1660,10 @@ export function PlatformAuthCenterPage({
                               </div>
                             )}
 
-                            {/* 卡片底部结构化能力与关联业务信息栏（单行基线严格对齐，消除旧版空洞灰色「暂未登录」底框） */}
-                            <div className="mt-3.5 pt-2.5 border-t border-[var(--wbx-border)] flex items-center justify-between gap-3 text-[11.5px]">
+                            </div>
+
+                            {/* 卡片底部结构化能力与关联业务信息栏（沉底对齐，保持同行网格底边工整） */}
+                            <div className="mt-auto pt-3 border-t border-[var(--wbx-border)] flex items-center justify-between gap-2.5 text-[11.5px]">
                               <div
                                 className="flex items-center gap-1 min-w-0 flex-1 text-[var(--wbx-text-secondary)]"
                                 title={`关联业务模块：${entry.usedByModules.join(' / ')}`}

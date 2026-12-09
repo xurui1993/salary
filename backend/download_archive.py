@@ -221,10 +221,12 @@ def archive_filename(city, dataset, start, end, suffix=".csv", stamp=None, varia
         if dataset == 'rider_archive':
             return f"灯塔骑手档案{generated}{suffix}"
         if dataset == 'delivery_waybill':
-            # 运单数据按「名称_城市_起止日期」命名；合并成品 city 为「多城市」。
+            # 运单数据按「名称_城市_起止日期」命名；全城送筛选时标注「全城送」；合并成品 city 为「多城市」。
+            prefix = f"{title}_全城送" if variant == "全城送" else title
+            extra_marker = "" if variant == "全城送" else marker
             if first != last:
-                return f"{title}_{city}_{first.isoformat()}至{last.isoformat()}{marker}{suffix}"
-            return f"{title}_{city}_{first.isoformat()}{marker}{suffix}"
+                return f"{prefix}_{city}_{first.isoformat()}至{last.isoformat()}{extra_marker}{suffix}"
+            return f"{prefix}_{city}_{first.isoformat()}{extra_marker}{suffix}"
         if dataset in _RANGE_WORKBOOKS:
             # 通知附件合并成品按「名称_起_止」命名，日期为附件数据日期口径。
             if first != last:
@@ -335,6 +337,8 @@ def write_download_summary(run_dir, run):
             period = '账号全部可访问数据（全部状态、不按日期筛选）整理生成；含异常汇总/新蓝橙骑手档案/汇总'
         elif dataset in MONTHLY:
             period = f"{_text(item.get('start'))[:7]} 整月"
+        elif dataset == 'delivery_waybill' and run.get('waybill_all_city_send'):
+            period = f"{_text(item.get('start'))} 至 {_text(item.get('end'))}（仅全城送标品）"
         else:
             period = f"{_text(item.get('start'))} 至 {_text(item.get('end'))}"
         line = f"- {_text(item.get('city'))} | {label} | {period} | {STATUSES.get(item.get('status'), '未知')}"

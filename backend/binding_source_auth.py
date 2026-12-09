@@ -37,7 +37,7 @@ DINGTALK_CONFIRM_LABELS = ('同意', '确认登录', '确认授权', '继续登�
 _DEFAULT_AUTH_ROOT = Path(__file__).parent / '.local_auth'
 ROOT = _DEFAULT_AUTH_ROOT
 STATE_LIMIT = 256 * 1024
-KEEPALIVE_SECONDS = 300
+KEEPALIVE_SECONDS = 180
 CONSENT_TOGGLE = """(e,want)=>{
   if(!!e.checked===want)return true;
   let label=e.closest('label');
@@ -645,6 +645,7 @@ class SourceAuth:
         self.retry_forms = {}
         self.pending_credentials = {}
         self.credential_prompt = {}
+        self.prefilled_forms = {}
         self.auto_login_last = {}
         self.auto_login_failed_until = {}
 
@@ -826,6 +827,31 @@ class SourceAuth:
                             field['filled']=want
                         else:bindings[value['id']].fill(value['text'],timeout=3000)
                     if action=='fill_fields':
+                        if source == 'baize' and payload.get('submit_id') and self.prefilled_forms.get(source):
+                            sent_roles = {fields.get(v['id'], {}).get('role') for v in payload.get('values', []) if v.get('text')}
+                            if not ({'username', 'phone'} & sent_roles) or 'password' not in sent_roles:
+                                try:
+                                    saved_cred = load_credentials(source)
+                                except Exception:
+                                    saved_cred = None
+                                if saved_cred:
+                                    for f in desktop_now.get('fields', []):
+                                        role = f.get('role')
+                                        elem = bindings.get(f['id'])
+                                        if elem is None:
+                                            continue
+                                        if role in ('username', 'phone') and not ({'username', 'phone'} & sent_roles):
+                                            try:
+                                                if not (elem.input_value(timeout=800) or '').strip():
+                                                    elem.fill(saved_cred['username'], timeout=2500)
+                                            except Exception:
+                                                elem.fill(saved_cred['username'], timeout=2500)
+                                        elif role == 'password' and 'password' not in sent_roles:
+                                            try:
+                                                if not elem.input_value(timeout=800):
+                                                    elem.fill(saved_cred['password'], timeout=2500)
+                                            except Exception:
+                                                elem.fill(saved_cred['password'], timeout=2500)
                         if payload.get('submit_id'):bindings[payload['submit_id']].click(timeout=3000)
                     else:bindings[payload['id']].click(timeout=3000)
                 elif action == 'inspect':
@@ -976,6 +1002,8 @@ class SourceAuth:
                 started_at = getattr(self, 'login_started_at', {}).get(source, 0)
                 if started_at and time.monotonic() - started_at < 12.0:
                     desktop['form_detection'] = 'loading'
+            if source == 'baize' and desktop.get('fields') and not desktop.get('transitioning'):
+                self._prefill_baize_credentials(source, desktop, bindings)
             if SOURCES.get(source, {}).get('dingtalk_qr'):
                 from desktop_auth_page import trusted
                 preferred=self.login_mode(source);desktop['login_mode']=preferred
@@ -1468,6 +1496,12 @@ class SourceAuth:
                     except Exception as exc:
                         _log.warning('空间来源会话保活失败 wid=%s source=%s error=%s: %s',
                                      wid, source, type(exc).__name__, _safe_detail(exc))
+                try:
+                    from platform_auth_control import keepalive_multi_account_slots
+                    with bind_workspace(wid):
+                        keepalive_multi_account_slots()
+                except Exception as exc:
+                    _log.warning('空间多账号并发保活失败 wid=%s error=%s: %s', wid, type(exc).__name__, _safe_detail(exc))
             try:
                 from platform_auth_control import keepalive_multi_account_slots
                 with bind_workspace(self._wid):
@@ -1475,6 +1509,35 @@ class SourceAuth:
             except Exception as exc:
                 _log.warning('多账号并发保活失败 error=%s: %s', type(exc).__name__, _safe_detail(exc))
             time.sleep(KEEPALIVE_SECONDS)
+
+    def _prefill_baize_credentials(self, source, desktop, bindings):
+        """使用当前槽位本机 DPAPI 加密保存的账号密码预填登录表单（仅预填账号与密码，不处理验证码，不自动提交）。"""
+        if source != 'baize':
+            return
+        fields = desktop.get('fields') or []
+        user_field = next((f for f in fields if f.get('role') in ('username', 'phone') and f['id'] in bindings), None)
+        pass_field = next((f for f in fields if f.get('role') == 'password' and f['id'] in bindings), None)
+        if not user_field or not pass_field:
+            return
+        try:
+            credentials = load_credentials(source)
+        except Exception:
+            credentials = None
+        if not credentials:
+            self.prefilled_forms.pop(source, None)
+            return
+        form_id = desktop.get('form_id')
+        masked = _mask_account(credentials['username'])
+        prev = self.prefilled_forms.get(source)
+        if not prev or prev.get('form_id') != form_id:
+            try:
+                bindings[user_field['id']].fill(credentials['username'], timeout=2500)
+                bindings[pass_field['id']].fill(credentials['password'], timeout=2500)
+                self.prefilled_forms[source] = {'form_id': form_id, 'account': masked}
+            except Exception:
+                return
+        desktop['saved_credentials_prefilled'] = True
+        desktop['saved_account'] = masked
 
     @staticmethod
     def _discard_state(source):
@@ -1584,6 +1647,7 @@ class SourceAuth:
         browser = None
         authenticated = False
         cancelled = self.cancelled.get(source, threading.Event())
+        self.prefilled_forms.pop(source, None)
         try:
             # 所有来源先验证现有令牌；有效会话不依赖浏览器，也无需再次进入扫码页。
             # 网络异常由 _reuse_saved 报错，不能把暂时断网误判成会话失效。

@@ -1019,7 +1019,11 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             name = archive_filename(description["city"], description["dataset"], description["start"],
                                     description["end"], suffix=path.suffix,
                                     stamp=config.get("archive_created_at"),
-                                    variant="系统合并" if description.get('delivery_kind') == 'system_merged' else None,
+                                    variant=(
+                                        "系统合并" if description.get('delivery_kind') == 'system_merged'
+                                        else "全城送" if description['dataset'] == 'delivery_waybill' and config.get('waybill_all_city_send')
+                                        else None
+                                    ),
                                     months=platform_months(config, description['dataset']))
         else:
             if (not isinstance(name, str) or Path(name).name != name

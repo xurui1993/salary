@@ -54,6 +54,8 @@ export interface SourceDesktopState {
   transitioning?: boolean;
   submitted?: { account?: string } | null;
   retry?: boolean;
+  saved_credentials_prefilled?: boolean;
+  saved_account?: string;
   sms_retry_after?: number;
   input_completed?: number;
   input_pending?: boolean;
@@ -703,6 +705,13 @@ export function SourceLoginPanel({
                 void send();
               }}
             >
+              {source === 'baize' && desktop.saved_credentials_prefilled && (
+                <p className="rounded-lg border border-[var(--wbx-success-border,rgba(16,185,129,0.25))] bg-[var(--wbx-success-soft)] px-3 py-2 text-[12px] text-[var(--wbx-success)]">
+                  已自动填入本机加密保存的账号密码
+                  {desktop.saved_account ? `（${desktop.saved_account}）` : ''}
+                  ，只需输入验证码即可登录；如需更换账号可直接覆盖输入。
+                </p>
+              )}
               {shownFields.map(field => {
                 if (field.type === 'checkbox') {
                   const checked =
@@ -734,7 +743,18 @@ export function SourceLoginPanel({
 
                 const label = fieldLabel(field);
                 const hint = fieldHint(field, source, captcha);
-                const placeholder = fieldPlaceholder(field, source);
+                const isPrefilledCredField =
+                  source === 'baize' &&
+                  !!desktop.saved_credentials_prefilled &&
+                  (field.role === 'username' ||
+                    field.role === 'phone' ||
+                    field.role === 'password' ||
+                    field.type === 'password');
+                const placeholder = isPrefilledCredField
+                  ? field.role === 'password' || field.type === 'password'
+                    ? '已自动填入本机保存的密码（留空沿用）'
+                    : `已自动填入本机保存的账号${desktop.saved_account ? `（${desktop.saved_account}）` : ''}（留空沿用）`
+                  : fieldPlaceholder(field, source);
                 const isPassword =
                   field.type === 'password' || field.role === 'password';
                 const passwordVisible = !!visiblePasswords[field.id];

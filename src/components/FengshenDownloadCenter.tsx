@@ -3535,6 +3535,11 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
           完成 {successItemsCount} / {totalItemsCount} 项
           {failedItems.length > 0 ? ` · 失败 ${failedItems.length} 项` : ''}
         </span>
+        {selectedRun.waybill_all_city_send && (
+          <span className="rounded px-1.5 py-0.5 text-[11px] font-medium bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)]">
+            仅全城送
+          </span>
+        )}
         {activeRun && selectedRun.phase_since && <span className="text-[var(--wbx-text-muted)]"><LiveElapsedLabel since={selectedRun.phase_since} /></span>}
         {selectedRun.queue_position ? <span className="text-[var(--wbx-warn)]">排队第 {selectedRun.queue_position} 位</span> : null}
       </div>
