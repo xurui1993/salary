@@ -935,9 +935,11 @@ async def _run_payroll_in_slot(config, request, *, context=None):
             raise SourceError('本次资料已核算或正在核算，请先核对原结果；重新上传可发起新核算')
     else:
         folder, state = await asyncio.to_thread(create, config.sourcePath, wid, mode, owner)
+        from station_names import normalize_match_mode
+        state['match_mode'] = normalize_match_mode(getattr(config, 'payrollMatchMode', 'station_id'))
         if mode=='fengshen':
             state.update(exclude_separation=bool(getattr(config,'payrollExcludeSeparation',True)), download_scope='single_selection')
-            save(folder,state)
+        save(folder,state)
     with batch_lock(folder):
         folder, state = load(wid, state['id'], owner)
         control.reconcile(folder, state)
@@ -1193,7 +1195,8 @@ async def _run_payroll(config, request, folder, state, cancelled, *, context=Non
             input_snapshot=public(state) if state['mode'] != 'xiaoxiang' else None,
             prepared_plan={**plan,'template':Path(plan['template']).name} if relaxed else plan, verified_inputs={} if relaxed else {str(path): value[0] for path, value in verified_hashes(folder, state).items()},
             output_root=str((Path(ROOT) / 'backend/.local_downloads/workspaces/payroll' / wid / state['id'] / ('attempt_' + str(state.get('calculation_attempt', 1)))).resolve()),
-            proxy_cards=proxy_cards, cancelled=cancelled):
+            proxy_cards=proxy_cards, cancelled=cancelled,
+            match_mode=state.get('match_mode') or getattr(config, 'payrollMatchMode', 'station_id')):
         if event.startswith('data: '):
             result = json.loads(event[6:])
             if result.get('type') == 'log':

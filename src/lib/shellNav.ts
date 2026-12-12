@@ -51,6 +51,9 @@ export type QuickTargetId =
   | 'platform:lanorange_mdr'
   | 'platform:payout'
   | 'platform:xiaoxiang'
+  | 'report:rider_archive'
+  | 'report:price_archive'
+  | 'report:overdue_review'
   | 'report:payment_binding'
   | 'report:abnormal_followup'
   | 'report:abnormal_riders'
@@ -105,7 +108,7 @@ export interface ShellCommandItem {
 }
 
 export interface SpecialReportSubModuleMeta {
-  id: 'payment_binding' | 'abnormal_followup' | 'abnormal_riders' | 'problem';
+  id: 'rider_archive' | 'price_archive' | 'overdue_review';
   label: string;
   shortLabel: string;
   hint: string;
@@ -115,36 +118,28 @@ export interface SpecialReportSubModuleMeta {
 
 export const SPECIAL_REPORT_SUBMODULES: SpecialReportSubModuleMeta[] = [
   {
-    id: 'payment_binding',
-    label: '支付绑定',
-    shortLabel: '支付绑定',
-    hint: '按城市按月关联收薪绑定与发薪档案',
-    subtitle: '自动关联风神收薪绑定与蓝橙、白泽商翼档案，输出多城汇总',
-    keywords: ['payment', 'binding', 'zfbd', '支付', '绑定', '业务报表', '专项报表'],
+    id: 'rider_archive',
+    label: '骑手档案',
+    shortLabel: '骑手档案',
+    hint: '复用蓝橙骑手档案在线检索与批量名单核查',
+    subtitle: '支持单人关键词查询与批量名单粘贴核查，按需导出无需导出全量档案',
+    keywords: ['rider', 'archive', 'qsda', '骑手档案', '档案', '名单', '查询', '蓝橙', '查询通道'],
   },
   {
-    id: 'abnormal_followup',
-    label: '异常跟进',
-    shortLabel: '异常跟进',
-    hint: '按城市按月排查物资、UB账单与档案异常',
-    subtitle: '以支付绑定为基准，关联物资租用、月度 UB 账单与价格档案定位异常',
-    keywords: ['abnormal', 'followup', 'ycgj', '异常', '跟进', '业务报表', '专项报表'],
+    id: 'price_archive',
+    label: '价格档案',
+    shortLabel: '价格档案',
+    hint: '按月查询蓝橙兼职骑手单价与导出',
+    subtitle: '按月精准检索蓝橙兼职骑手每日单价并支持按当前筛选条件导出',
+    keywords: ['price', 'archive', 'jgda', '价格档案', '单价', '骑手', '新蓝橙', '查询通道'],
   },
   {
-    id: 'abnormal_riders',
-    label: '异常名单',
-    shortLabel: '异常名单',
-    hint: '全城全量汇总蓝橙离职、请假与骑手档案',
-    subtitle: '固定全城全量汇总蓝橙 5 类离职、请假与骑手档案，免选城市与月份',
-    keywords: ['abnormal', 'riders', 'ycmd', 'yczl', '异常', '名单', '整理', '全量', '业务报表', '专项报表'],
-  },
-  {
-    id: 'problem',
-    label: '问题单',
-    shortLabel: '问题单',
-    hint: '按城市与日期范围生成风神问题单汇总及明细',
-    subtitle: '按城市与日期范围采集风神问题单并过滤取分离站点，生成汇总与明细工作簿',
-    keywords: ['problem', 'wtd', '问题单', '风神', '业务报表', '专项报表'],
+    id: 'overdue_review',
+    label: '超期提审',
+    shortLabel: '超期提审',
+    hint: '蓝橙超期提审日价查看与纵表导出',
+    subtitle: '查看新蓝橙超期提审骑手日价，横向转纵向导出匹配公式',
+    keywords: ['overdue', 'cqts', '超期', '提审', '日价', '单价', '新蓝橙', '查询通道'],
   },
 ];
 
@@ -186,7 +181,7 @@ export const QUICK_TARGETS: QuickTargetMeta[] = [
     groupId: 'reports' as NavGroupId,
     label: report.label,
     shortLabel: report.shortLabel,
-    moduleLabel: '业务报表',
+    moduleLabel: '查询通道',
     hint: report.hint,
     accent: 'sapphire' as const,
     action: { type: 'report' as const, reportId: report.id },
@@ -220,26 +215,6 @@ export const QUICK_TARGETS: QuickTargetMeta[] = [
     hint: '闪购与小象标准 Excel',
     accent: 'emerald',
     action: { type: 'payroll', subView: 'templates' },
-  },
-  {
-    id: 'payroll:overdue',
-    groupId: 'payroll',
-    label: '超期提审',
-    shortLabel: '超期',
-    moduleLabel: '薪资核算',
-    hint: '蓝橙日价查看与纵表导出',
-    accent: 'sapphire',
-    action: { type: 'payroll', subView: 'overdue' },
-  },
-  {
-    id: 'payroll:price-archive',
-    groupId: 'payroll',
-    label: '价格档案',
-    shortLabel: '价格',
-    moduleLabel: '薪资核算',
-    hint: '按月查询骑手单价与导出',
-    accent: 'emerald',
-    action: { type: 'payroll', subView: 'price-archive' },
   },
   {
     id: 'workspace:history',
@@ -515,20 +490,6 @@ export function getBreadcrumbModel(
         active: state.payrollSubView === 'templates',
         action: { type: 'payroll', subView: 'templates' },
       },
-      {
-        id: 'overdue',
-        label: resolveSubmoduleLabel('payroll:overdue', '超期提审', cfg),
-        hint: '蓝橙超期提审日价查看与纵表导出',
-        active: state.payrollSubView === 'overdue',
-        action: { type: 'payroll', subView: 'overdue' },
-      },
-      {
-        id: 'price-archive',
-        label: resolveSubmoduleLabel('payroll:price-archive', '价格档案', cfg),
-        hint: '蓝橙兼职价格档案按月查询与导出',
-        active: state.payrollSubView === 'price-archive',
-        action: { type: 'payroll', subView: 'price-archive' },
-      },
     ];
     const current = subViews.find(item => item.active) || subViews[0];
     return {
@@ -716,24 +677,6 @@ export function buildShellCommands(
         keywords: ['template', 'mb', '模板', 'excel', '下载'],
         active: isPayroll && state.payrollSubView === 'templates',
         action: { type: 'payroll', subView: 'templates' },
-      },
-      {
-        id: 'nav-payroll-overdue',
-        group: payrollGroupName,
-        label: resolveSubmoduleLabel('payroll:overdue', '超期提审', cfg),
-        subtitle: '查看新蓝橙超期提审骑手日价，横向转纵向导出匹配公式',
-        keywords: ['overdue', 'cqts', '超期', '提审', '日价', '单价', '新蓝橙'],
-        active: isPayroll && state.payrollSubView === 'overdue',
-        action: { type: 'payroll', subView: 'overdue' },
-      },
-      {
-        id: 'nav-payroll-price-archive',
-        group: payrollGroupName,
-        label: resolveSubmoduleLabel('payroll:price-archive', '价格档案', cfg),
-        subtitle: '按月查询新蓝橙兼职骑手单价并支持全量导出',
-        keywords: ['price', 'archive', 'jgda', '价格档案', '单价', '骑手', '新蓝橙'],
-        active: isPayroll && state.payrollSubView === 'price-archive',
-        action: { type: 'payroll', subView: 'price-archive' },
       },
     );
   }

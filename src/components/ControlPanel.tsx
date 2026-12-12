@@ -6,6 +6,7 @@ interface ControlPanelProps {
   onOpenTemplates?: () => void;
   isRunning?: boolean;
   separationOption?: React.ReactNode;
+  matchModeOption?: React.ReactNode;
   collapseAction?: React.ReactNode;
 }
 
@@ -13,7 +14,7 @@ interface ControlPanelProps {
  * 统一核算上传区：不再切换手动/自动模式。
  * 拖入模板文件=自动核算；拖入资料文件夹=手动核算；小象模板按文件名自动识别。
  */
-export function ControlPanel({ onUploadFiles, onOpenTemplates, isRunning = false, separationOption, collapseAction }: ControlPanelProps) {
+export function ControlPanel({ onUploadFiles, onOpenTemplates, isRunning = false, separationOption, matchModeOption, collapseAction }: ControlPanelProps) {
   const [isDragging, setIsDragging] = useState(false);
   const [error, setError] = useState('');
   const templateInputRef = useRef<HTMLInputElement>(null);
@@ -153,6 +154,7 @@ export function ControlPanel({ onUploadFiles, onOpenTemplates, isRunning = false
         </div>
 
         <div className="pq-upload-actions wbx-payroll__upload-actions">
+          {matchModeOption}
           {separationOption}
           <div className="wbx-payroll__upload-btn-group">
             <button

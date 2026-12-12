@@ -14,6 +14,7 @@ export interface AppConfig {
   cities: string[];
   taskTypes?: string[];
   payrollSourceMode?: 'fengshen' | 'manual' | 'xiaoxiang';
+  payrollMatchMode?: 'station_id' | 'id_only';
   payrollPreparationId?: string;
   [key: string]: any;
 }

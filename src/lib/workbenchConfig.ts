@@ -118,8 +118,8 @@ export const BUSINESS_MODULE_CATALOG: BusinessModuleMeta[] = [
   },
   {
     key: 'reports',
-    defaultLabel: '业务报表',
-    desc: '支付绑定、异常跟进、异常名单与问题单汇总生成',
+    defaultLabel: '查询通道',
+    desc: '骑手档案在线检索、兼职价格档案与超期提审查询通道',
   },
   {
     key: 'payroll',
@@ -130,7 +130,7 @@ export const BUSINESS_MODULE_CATALOG: BusinessModuleMeta[] = [
 
 export const MODULE_GROUP_CATALOG: ModuleGroupCatalogItem[] = [
   { id: 'collection', defaultLabel: '数据采集', desc: '左侧导航一级模块分组名称' },
-  { id: 'reports', defaultLabel: '业务报表', desc: '左侧导航一级模块分组名称' },
+  { id: 'reports', defaultLabel: '查询通道', desc: '左侧导航一级模块分组名称' },
   { id: 'payroll', defaultLabel: '薪资核算', desc: '左侧导航一级模块分组名称' },
   { id: 'admin', defaultLabel: '平台管理', desc: '左侧导航一级模块分组名称' },
 ];
@@ -140,15 +140,12 @@ export const SUBMODULE_CATALOG: SubmoduleCatalogItem[] = [
   { id: 'platform:lanorange_mdr', groupId: 'collection', defaultLabel: '蓝橙数据', hint: '数据采集 · 子模块' },
   { id: 'platform:xiaoxiang', groupId: 'collection', defaultLabel: '小象灯塔', hint: '数据采集 · 子模块' },
   { id: 'workspace:history', groupId: 'collection', defaultLabel: '任务下载', hint: '数据采集 · 子模块' },
-  { id: 'report:payment_binding', groupId: 'reports', defaultLabel: '支付绑定', hint: '业务报表 · 子模块' },
-  { id: 'report:abnormal_followup', groupId: 'reports', defaultLabel: '异常跟进', hint: '业务报表 · 子模块' },
-  { id: 'report:abnormal_riders', groupId: 'reports', defaultLabel: '异常名单', hint: '业务报表 · 子模块' },
-  { id: 'report:problem', groupId: 'reports', defaultLabel: '问题单', hint: '业务报表 · 子模块' },
+  { id: 'report:rider_archive', groupId: 'reports', defaultLabel: '骑手档案', hint: '查询通道 · 子模块' },
+  { id: 'report:price_archive', groupId: 'reports', defaultLabel: '价格档案', hint: '查询通道 · 子模块' },
+  { id: 'report:overdue_review', groupId: 'reports', defaultLabel: '超期提审', hint: '查询通道 · 子模块' },
   { id: 'payroll:batches', groupId: 'payroll', defaultLabel: '兼职核算', hint: '薪资核算 · 子模块' },
   { id: 'payroll:deductions', groupId: 'payroll', defaultLabel: '扣款配置', hint: '薪资核算 · 子模块' },
   { id: 'payroll:templates', groupId: 'payroll', defaultLabel: '模板中心', hint: '薪资核算 · 子模块' },
-  { id: 'payroll:overdue', groupId: 'payroll', defaultLabel: '超期提审', hint: '薪资核算 · 子模块' },
-  { id: 'payroll:price-archive', groupId: 'payroll', defaultLabel: '价格档案', hint: '薪资核算 · 子模块' },
   { id: 'workspace:pickup', groupId: 'admin', defaultLabel: '组内共享', hint: '平台管理 · 子模块' },
   { id: 'workspace:platform-auth', groupId: 'admin', defaultLabel: '授权管理', hint: '平台管理 · 子模块' },
   { id: 'workspace:scheduled-tasks', groupId: 'admin', defaultLabel: '定时任务', hint: '平台管理 · 子模块' },
@@ -164,7 +161,7 @@ export const DATASET_CONFIG_CATALOG: DatasetCatalogItem[] = [
   { id: 'penalty', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '城市·账期', defaultTitle: '违规扣款', defaultDesc: '投诉、超时与差评扣款明细' },
   { id: 'rider_monthly', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '城市·按月', defaultTitle: '月度 UB 账单', defaultDesc: '自然月骑手 UB 综合核算账单' },
   { id: 'fraud', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '城市·账期', defaultTitle: '欺诈单', defaultDesc: '虚假妥投、刷单与风控明细' },
-  { id: 'problem', category: 'fengshen', categoryLabel: '风神数据 / 业务报表', scopeTag: '城市·账期', defaultTitle: '问题单', defaultDesc: '配送异常、餐损与判责明细' },
+  { id: 'problem', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '城市·账期', defaultTitle: '问题单', defaultDesc: '配送异常、餐损与判责明细' },
   { id: 'receive_account', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '城市·按月', defaultTitle: '骑手风神绑定', defaultDesc: '收薪账户与风神身份绑定明细' },
   { id: 'rider_detail', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '城市·账期', defaultTitle: '骑手数据明细', defaultDesc: '日均单量、在线时长与准时率' },
   { id: 'rider_info', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '城市·快照', defaultTitle: '骑手信息导出', defaultDesc: '在网骑手身份、站点与入职表' },
@@ -193,10 +190,10 @@ export const DATASET_CONFIG_CATALOG: DatasetCatalogItem[] = [
   { id: 'rider_order_detail', category: 'xiaoxiang', categoryLabel: '小象灯塔', scopeTag: '全城·日期', defaultTitle: '骑手订单明细', defaultDesc: '灯塔周通知【商配送】骑手订单明细附件按数据日期区间合并' },
   { id: 'xiaoxiang_attendance_detail', category: 'xiaoxiang', categoryLabel: '小象灯塔', scopeTag: '全城·日期', defaultTitle: '骑手出勤明细', defaultDesc: '灯塔「合作商数据下发」通知骑手出勤明细附件按数据日期区间合并' },
 
-  // 业务报表生成项
-  { id: 'payment_binding', category: 'reports', categoryLabel: '业务报表', scopeTag: '生成·按月', defaultTitle: '支付绑定', defaultDesc: '自动关联风神收薪绑定与新蓝橙、发薪档案，输出支付绑定及多城汇总' },
-  { id: 'abnormal_followup', category: 'reports', categoryLabel: '业务报表', scopeTag: '生成·按月', defaultTitle: '异常跟进', defaultDesc: '以支付绑定为基准，关联物资、UB账单与新蓝橙价格档案，输出异常待跟进表' },
-  { id: 'abnormal_riders', category: 'reports', categoryLabel: '业务报表', scopeTag: '生成·全量', defaultTitle: '异常名单', defaultDesc: '固定全城全量汇总新蓝橙离职、请假与骑手档案（免选城市与月份）' },
+  // 风神/蓝橙专项成品生成项
+  { id: 'payment_binding', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '生成·按月', defaultTitle: '支付绑定', defaultDesc: '自动关联风神收薪绑定与新蓝橙、发薪档案，输出支付绑定及多城汇总' },
+  { id: 'abnormal_followup', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '生成·按月', defaultTitle: '异常跟进骑手', defaultDesc: '以支付绑定为基准，关联物资、UB账单与新蓝橙价格档案，输出异常跟进骑手待跟进表' },
+  { id: 'abnormal_riders', category: 'lanorange_mdr', categoryLabel: '蓝橙数据', scopeTag: '生成·全量', defaultTitle: '异常名单', defaultDesc: '固定全城全量汇总新蓝橙离职、请假与骑手档案（免选城市与月份）' },
 ];
 
 export const DEFAULT_GLOBAL_WORKBENCH_CONFIG: GlobalWorkbenchConfig = {

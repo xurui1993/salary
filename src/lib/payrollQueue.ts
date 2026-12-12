@@ -58,6 +58,16 @@ export function payrollModeName(taskOrMode?: PayrollQueueTask | string | null): 
   return payrollSettlementType(taskOrMode);
 }
 
+export type PayrollMatchMode = "station_id" | "id_only";
+
+export function normalizePayrollMatchMode(value?: unknown): PayrollMatchMode {
+  return value === "id_only" ? "id_only" : "station_id";
+}
+
+export function payrollMatchModeLabel(mode?: unknown): string {
+  return normalizePayrollMatchMode(mode) === "id_only" ? "仅ID匹配" : "站点+ID匹配";
+}
+
 export function payrollTypeTone(mode: string): "auto" | "manual" | "xiaoxiang" {
   return mode === "manual" || mode === "半月结"
     ? "manual"
@@ -504,6 +514,7 @@ export function buildPayrollProgressPopoverData(
 }
 
 export interface PayrollQueueTask {
+  match_mode?: PayrollMatchMode;
   preparation?: PayrollPreparationState | null;
   auth_wait?: { source?: string; since?: number; verification?: boolean } | null;
   [key: string]: any;

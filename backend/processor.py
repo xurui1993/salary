@@ -47,7 +47,9 @@ XIAOXIANG_STATION_KEYWORD_MAP = {
     "小象超市-仲恺站-HZ1015": "仲恺站",
 }
 
-from station_names import (station_clean as _station_clean, station_code as _station_code,
+from station_names import (build_applicant_match_mask, clean_station_cell,
+                           find_station_column_index, normalize_match_mode,
+                           station_clean as _station_clean, station_code as _station_code,
                            station_core as _station_core, station_key as _station_key,
                            station_match as _station_match)
 
@@ -188,6 +190,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
         log_callback(f"{prefix} {msg}\n", level)
 
     global_df_delivery = None
+    match_mode = normalize_match_mode(kwargs.get("match_mode", "station_id"))
 
     # 扣款项列名白名单（兼容普通城市「安全基金」与小象城市「保险费」及新增费用列）
     DEDUCTION_COLS = ["安全基金", "保险费", "使用费", "循环物资使用费", "附加险", "招聘来源", "非蜂卡", "月费",
@@ -769,17 +772,24 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                         df_apply.iat[_idx, _ci] = _info[_key]
             log(f"-> 🎯 骑手档案身份补全: {len(archive_identity)} 个骑手档案已载入", "INFO")
 
+        valid_apply_sites_by_rider_date = {}
+        _valid_dates_by_rider = {}
         for row in df_apply.itertuples(index=False):
             try:
-                team_name = str(row[team_idx]).strip()
+                team_name = clean_station_cell(row[team_idx])
                 rider_id = str(row[rider_id_idx]).replace('.0', '').strip()
                 rider_name = str(row[rider_name_idx]).strip()
                 date_range = pd.date_range(row[start_date_idx], row[end_date_idx])
-                for d in date_range: valid_riders_dates.add(f"{rider_id}|{d.strftime('%Y-%m-%d')}")
+                for d in date_range:
+                    d_str = d.strftime('%Y-%m-%d')
+                    valid_riders_dates.add(f"{rider_id}|{d_str}")
+                    _valid_dates_by_rider.setdefault(rider_id, set()).add(d_str)
+                    valid_apply_sites_by_rider_date.setdefault((rider_id, d_str), set()).add(team_name)
             except:
                 continue
 
         apply_riders_count = len(df_apply.iloc[:, rider_id_idx].dropna().unique())
+        log(f"-> 🎯 申请名单匹配模式: {'仅ID匹配（骑手ID+日期）' if match_mode == 'id_only' else '站点+ID匹配（申请名单站点+骑手ID+日期）'}", "INFO")
         log(f"历史快照读取完毕，缓冲池包含 {apply_riders_count} 个活动实体（拦截日志记录 {len(valid_riders_dates)} 次）！")
         progress_callback(0.15, "历史快照读取完毕，缓冲池已建立...")
 
@@ -802,7 +812,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                         _rname = _archive.get('name', '')
                     if _rid and _rid.lower() not in ('nan', 'none', ''):
                         apply_team_map[_rid] = _team
-                        _team_norm = _team.replace(' ', '').replace('\u3000', '').replace('\xa0', '')
+                        _team_norm = '' if _team.lower() in ('', 'nan', 'none') else _team.replace(' ', '').replace('\u3000', '').replace('\xa0', '')
                         apply_team_set.setdefault(_rid, set()).add(_team_norm)
                         apply_rider_name_map[_rid] = _rname
                 except:
@@ -994,17 +1004,19 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                         _xx_matched = _xx_merged[_m].copy()
                         # 站点过滤（与日维度单量口径一致，用户要求 2026-10-15）：
                         # 仅保留「站点名称 ∈ 申请名单中该骑手的站点集合」的行，剔除跨站支援数据（支持多站点）
-                        if apply_team_set:
+                        if match_mode == "station_id" and apply_team_set:
                             _xx_rid = _xx_matched['骑手id'].astype(str).str.replace('.0', '', regex=False).str.strip()
                             _xx_site = _xx_matched['站点名称'].astype(str).str.replace(' ', '', regex=False).str.replace('\u3000', '', regex=False).str.replace('\xa0', '', regex=False).str.strip()
                             _xx_keep = pd.Series([
-                                (_r in apply_team_set) and any(_station_match(_s, _team) for _team in apply_team_set[_r])
+                                (_r in apply_team_set) and ("" in apply_team_set[_r] or not clean_station_cell(_s) or any(_station_match(_s, _team) for _team in apply_team_set[_r] if _team))
                                 for _r, _s in zip(_xx_rid, _xx_site)
                             ], index=_xx_matched.index)
                             _xx_n_drop = int((~_xx_keep).sum())
                             if _xx_n_drop:
                                 _xx_matched = _xx_matched[_xx_keep].copy()
                                 log(f"   🎯 骑手订单明细站点过滤：剔除与申请名单站点不符的跨站行 {_xx_n_drop} 条，剩余 {len(_xx_matched)} 行", "INFO")
+                        elif match_mode == "id_only":
+                            log("   🎯 仅ID匹配模式：骑手订单明细跳过站点过滤，保留跨站记录", "INFO")
                     else:
                         log("   ⚠ 申请名单为空，按严格匹配规则：骑手订单明细不写入任何数据（仅保留表头）", "WARN")
                         _xx_matched = _xx_merged.iloc[0:0]
@@ -1527,12 +1539,19 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                         date_list = [_norm_date(x)[:10] for x in d_vals]
                     
                         col_names_str = [str(c).lower() for c in df_source.columns]
-                        team_col_idx = next((i for i, c in enumerate(col_names_str) if "团队" in c), -1)
+                        team_col_idx = find_station_column_index(df_source.columns)
                         name_col_idx = next((i for i, c in enumerate(col_names_str) if "姓名" in c or ("名称" in c and "骑手" in c)), -1)
 
-                        combined_series = pd.Series(rider_list) + "|" + pd.Series(date_list)
-                        mask_valid = combined_series.isin(valid_riders_dates)
-                        df_source = df_source[mask_valid].copy()
+                        site_vals = df_source.iloc[:, team_col_idx].values if team_col_idx >= 0 else None
+                        mask_valid = build_applicant_match_mask(
+                            rider_list,
+                            date_list,
+                            site_vals,
+                            valid_apply_sites_by_rider_date,
+                            _valid_dates_by_rider,
+                            match_mode=match_mode,
+                        )
+                        df_source = df_source.loc[mask_valid].copy()
                     except Exception as e:
                         log(f"拦截点: 数据流水线捕获错误 {str(e)}", "WARN")
 
@@ -1730,20 +1749,22 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                     # 小象：日维度单量严格按申请名单团队名称过滤——仅保留「所属站点 ∈ 申请名单团队名称集合」的行（用户要求 2026-10-15）
                     # 支持同一骑手申请多个站点：申请的任一站点的数据均保留；跨站（非申请站点）与名单外数据剔除，
                     # 避免脏数据进入日维度单量/蓝橙单价报备/保险费/配送所得表。
-                    if is_xiaoxiang and apply_team_set:
+                    if is_xiaoxiang and match_mode == "station_id" and apply_team_set:
                         _rid_col = next((c for c in df_source.columns if str(c).strip().lower() == "骑手id"), None)
                         _site_col = next((c for c in df_source.columns if str(c).strip() in ["所属站点", "站点名称", "团队名称"]), None)
                         if _rid_col and _site_col:
                             _rid_series = df_source[_rid_col].astype(str).str.replace('.0', '', regex=False).str.strip()
                             _site_series = df_source[_site_col].astype(str).str.replace(' ', '', regex=False).str.replace('\u3000', '', regex=False).str.replace('\xa0', '', regex=False).str.strip()
                             _keep = pd.Series([
-                                (_r in apply_team_set) and any(_station_match(_s, _team) for _team in apply_team_set[_r])
+                                (_r in apply_team_set) and ("" in apply_team_set[_r] or not clean_station_cell(_s) or any(_station_match(_s, _team) for _team in apply_team_set[_r] if _team))
                                 for _r, _s in zip(_rid_series, _site_series)
                             ], index=df_source.index)
                             _n_drop = int((~_keep).sum())
                             if _n_drop:
                                 df_source = df_source[_keep].copy()
                                 log(f"-> 🎯 日维度单量站点过滤：严格按申请名单团队名称匹配（支持多站点），剔除跨站及名单外行 {_n_drop} 条，剩余 {len(df_source)} 行", "INFO")
+                    elif is_xiaoxiang and match_mode == "id_only":
+                        log("-> 🎯 仅ID匹配模式：日维度单量跳过站点过滤，保留跨站记录", "INFO")
 
                     # 小象：日维度单量仅保留「配送完成单量 > 0」的行（用户要求 2026-10-15）
                     # 0 单量行（含无法解析为数值的行，按 0 计）不写入子表，也不参与下游核算
@@ -2214,7 +2235,13 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                         def _fee_source_of(row):
                             _fbt = str(row.get('团队名称', '')).strip()
                             _fbrid = str(row.get('骑手ID', '')).replace('.0', '').strip()
-                            return _fee_src_map.get((_fbt, _fbrid))
+                            hit = _fee_src_map.get((_fbt, _fbrid))
+                            if hit is not None or match_mode != "id_only":
+                                return hit
+                            for (_, _farid), _fav in _fee_src_map.items():
+                                if _farid == _fbrid:
+                                    return _fav
+                            return None
                         df_sht2['招聘来源'] = df_sht2.apply(_fee_source_of, axis=1)
                         _fee_matched = int(df_sht2['招聘来源'].notna().sum())
                         log(f"-> 🎯 保险费表招聘来源已按申请名单(团队名称+骑手ID)匹配填入 {_fee_matched}/{len(df_sht2)} 行", "INFO")
@@ -3776,6 +3803,10 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                         for _fat, _farid, _fav in _fee_src_rows:
                             if _farid == _fbrid and _station_match(_fat, _fbt):
                                 return _fav
+                        if match_mode == "id_only":
+                            for _fat, _farid, _fav in _fee_src_rows:
+                                if _farid == _fbrid:
+                                    return _fav
                         return None
                     df_sht2['招聘来源'] = df_sht2.apply(_fee_source_of, axis=1)
                     _fee_matched = int(df_sht2['招聘来源'].notna().sum())
@@ -4590,6 +4621,11 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                                     if _arid == _brid and _station_match(_at, _bt):
                                         _val, _found = _asal, True
                                         break
+                                if not _found and match_mode == "id_only":
+                                    for _at, _arid, _asal in _apply_sal_rows:
+                                        if _arid == _brid:
+                                            _val, _found = _asal, True
+                                            break
                                 if _found:
                                     try:
                                         if _val is not None and str(_val).strip() not in ('', 'nan', 'None'):
@@ -4708,6 +4744,11 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                                     if _arid == _brid and _station_match(_at, _bt):
                                         _val, _found = _asrc, True
                                         break
+                                if not _found and match_mode == "id_only":
+                                    for _at, _arid, _asrc in _apply_src_rows:
+                                        if _arid == _brid:
+                                            _val, _found = _asrc, True
+                                            break
                                 if _found:
                                     if _val is None or str(_val).strip() in ('', 'nan', 'None'):
                                         _val = ''

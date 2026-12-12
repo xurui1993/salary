@@ -887,6 +887,7 @@ async def run_fengshen_payroll(config, workspace):
             config.enableInterceptor, config.enableCrossStationMerge,
             deductionRules=config.deductionRules, taskQueue=[plan.template], strict_inputs=True,
             force_no_price=not supplemental["价格档案"], skip_binding_check=not supplemental["骑手支付绑定"],
+            match_mode=getattr(config, "payrollMatchMode", "station_id"),
         ):
             yield event
     except BillCollectionError as exc:

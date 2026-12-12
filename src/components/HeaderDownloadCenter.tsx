@@ -93,7 +93,7 @@ const DATASET_NAMES: Record<string, string> = {
   lcmdr_commission_proxy: '佣金代领',
   lcmdr_part_price: '兼职价格档案',
   payment_binding: '支付绑定',
-  abnormal_followup: '异常跟进',
+  abnormal_followup: '异常跟进骑手',
   abnormal_riders: '异常名单',
   baize_employees: '商翼员工总表',
   rider_archive: '骑手档案',

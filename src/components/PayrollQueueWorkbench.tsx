@@ -43,8 +43,10 @@ import {
   detectDuplicateUploadNames,
   formatPayrollDateTime,
   legacyPayrollTask,
+  normalizePayrollMatchMode,
   payrollCycleLabel,
   payrollElapsed,
+  payrollMatchModeLabel,
   payrollModeName,
   payrollPeriodRange,
   payrollQueueRunning,
@@ -338,6 +340,11 @@ export function PayrollQueueTable({
                 </td>
                 <td className="pq-col-type">
                   <span className={`pq-type-text is-${typeTone}`}>{payrollModeName(task)}</span>
+                  {normalizePayrollMatchMode(task.match_mode) === 'id_only' && (
+                    <small className="pq-match-tag is-id-only" title="该批次使用「仅ID匹配」口径（按骑手ID+日期过滤）">
+                      仅ID
+                    </small>
+                  )}
                   {task.legacy && <small className="pq-type-legacy">历史</small>}
                 </td>
                 <td className="pq-col-applicants tabular-nums">
@@ -704,6 +711,7 @@ export function FlashPayrollWorkbench({
   const mounted = useRef(true);
   const focusBatchRef = useRef('');
   const excludeSeparation = config.payrollExcludeSeparation ?? true;
+  const matchMode = normalizePayrollMatchMode(config.payrollMatchMode);
 
   const pushToast = useCallback((text: string, tone: ToastNotice['tone'] = 'success') => {
     setToast({ id: Date.now() + Math.random(), tone, text });
@@ -1359,6 +1367,33 @@ export function FlashPayrollWorkbench({
               onUploadFiles={upload}
               onOpenTemplates={() => setTemplates(true)}
               isRunning={uploading}
+              matchModeOption={
+                <div
+                  className="pq-match-segment"
+                  role="group"
+                  aria-label="申请名单匹配模式"
+                  title="控制申请名单过滤业务明细的匹配口径，提交入队时随批次锁定：默认按站点+骑手ID+日期；切换「仅ID匹配」后忽略站点仅按骑手ID+日期过滤。"
+                >
+                  <button
+                    type="button"
+                    className={`pq-match-segment__btn${matchMode === 'station_id' ? ' is-active' : ''}`}
+                    aria-pressed={matchMode === 'station_id'}
+                    disabled={uploading}
+                    onClick={() => onConfigChange({ payrollMatchMode: 'station_id' })}
+                  >
+                    站点+ID匹配
+                  </button>
+                  <button
+                    type="button"
+                    className={`pq-match-segment__btn${matchMode === 'id_only' ? ' is-active' : ''}`}
+                    aria-pressed={matchMode === 'id_only'}
+                    disabled={uploading}
+                    onClick={() => onConfigChange({ payrollMatchMode: 'id_only' })}
+                  >
+                    仅ID匹配
+                  </button>
+                </div>
+              }
               separationOption={
                 <label
                   className="pq-intake-option"

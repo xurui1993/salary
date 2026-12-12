@@ -414,7 +414,7 @@ export const DEFAULT_REPORT_DEFINITIONS: ReportDefinition[] = [
   },
   {
     id: 'abnormal_followup',
-    label: '异常跟进',
+    label: '异常跟进骑手',
     scope: 'city_month',
     description: '以支付绑定为基准，关联物资租用、月度 UB 账单、蓝橙价格与骑手档案，定位异常待跟进名单。',
     systems: ['风神', '蓝橙', '商翼'],

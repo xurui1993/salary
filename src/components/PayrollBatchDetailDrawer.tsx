@@ -29,6 +29,7 @@ import {
   formatPayrollDateTime,
   payrollCycleLabel,
   payrollElapsed,
+  payrollMatchModeLabel,
   payrollModeName,
   payrollPeriodRange,
   payrollQueueRunning,
@@ -523,6 +524,14 @@ export function PayrollBatchDetailDrawer({
               <span className={`pq-type-text is-${typeTone}`}>
                 {payrollModeName(task)}
                 {task.legacy ? ' · 历史' : ''}
+              </span>
+            </dd>
+          </div>
+          <div>
+            <dt>匹配模式</dt>
+            <dd>
+              <span className={`pq-match-pill${task.match_mode === 'id_only' ? ' is-id-only' : ''}`}>
+                {payrollMatchModeLabel(task.match_mode)}
               </span>
             </dd>
           </div>

@@ -211,7 +211,7 @@ async def list_price_archive(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
 ):
-    require_permission(request, 'payroll')
+    require_permission(request, 'reports', 'payroll', any_of=True)
     try:
         return await asyncio.to_thread(
             _fetch_price_archive_page,
@@ -231,7 +231,7 @@ async def list_price_archive(
 
 @router.get('/options')
 async def get_price_archive_options(request: Request):
-    require_permission(request, 'payroll')
+    require_permission(request, 'reports', 'payroll', any_of=True)
     try:
         return await asyncio.to_thread(_fetch_filter_options)
     except SourceAuthenticationRequired as exc:
@@ -242,7 +242,7 @@ async def get_price_archive_options(request: Request):
 
 @router.post('/export')
 async def export_price_archive(payload: PriceArchiveExportPayload, request: Request):
-    require_permission(request, 'payroll')
+    require_permission(request, 'reports', 'payroll', any_of=True)
     try:
         content, filename = await asyncio.to_thread(
             _export_price_archive_bytes,

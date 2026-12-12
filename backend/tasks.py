@@ -928,6 +928,7 @@ def _payroll_subprocess_worker(params, event_queue, stop_event):
                     prepared_plan=prepared_plan,
                     output_root=params.get("output_root"),
                     proxy_cards=params.get("proxy_cards"),
+                    match_mode=params.get("match_mode", "station_id"),
                     log_cb=log_cb,
                     progress_cb=progress_cb,
                     finish_cb=finish_cb,
@@ -959,6 +960,7 @@ def _execute_payroll_worker_body(
     prepared_plan,
     output_root,
     proxy_cards,
+    match_mode="station_id",
     log_cb,
     progress_cb,
     finish_cb,
@@ -1104,6 +1106,7 @@ def _execute_payroll_worker_body(
                             input_snapshot and input_snapshot.get("input_policy") == "readable_delivery_v1"
                         ),
                         proxy_cards=proxy_cards,
+                        match_mode=match_mode,
                         **({"output_root": output_root} if output_root else {}),
                     )
                 except KeyError as e:
@@ -1148,6 +1151,7 @@ def _execute_payroll_worker_body(
                 force_no_price=force_no_price,
                 skip_binding_check=skip_binding_check,
                 proxy_cards=proxy_cards,
+                match_mode=match_mode,
             )
             elapsed = time.time() - start_time
             log_cb(f"薪资核算完成，总耗时 {elapsed:.1f} 秒", "SUCCESS")
@@ -1157,7 +1161,7 @@ def _execute_payroll_worker_body(
         finish_cb("error", str(e))
 
 
-async def run_main_calculation_gen(city, selected_option, source_folder, base_path, theme, enable_interceptor=False, enable_cross_station_merge=False, deductionRules=None, taskQueue=None, strict_inputs=False, manual_template_only=False, force_no_price=False, skip_binding_check=False, input_snapshot=None, prepared_plan=None, verified_inputs=None, output_root=None, proxy_cards=None, cancelled=None):
+async def run_main_calculation_gen(city, selected_option, source_folder, base_path, theme, enable_interceptor=False, enable_cross_station_merge=False, deductionRules=None, taskQueue=None, strict_inputs=False, manual_template_only=False, force_no_price=False, skip_binding_check=False, input_snapshot=None, prepared_plan=None, verified_inputs=None, output_root=None, proxy_cards=None, cancelled=None, match_mode="station_id"):
     # 处理逻辑：作为核心异步任务入口，负责启动具体的业务流程计算
     import sys
     import os
@@ -1209,6 +1213,7 @@ async def run_main_calculation_gen(city, selected_option, source_folder, base_pa
             'verified_inputs': verified_inputs,
             'output_root': output_root,
             'proxy_cards': proxy_cards,
+            'match_mode': match_mode,
         }
         proc = mp_ctx.Process(
             target=_payroll_subprocess_worker,
@@ -1330,6 +1335,7 @@ async def run_main_calculation_gen(city, selected_option, source_folder, base_pa
             prepared_plan=prepared_plan,
             output_root=output_root,
             proxy_cards=proxy_cards,
+            match_mode=match_mode,
             log_cb=log_cb,
             progress_cb=progress_cb,
             finish_cb=finish_cb,

@@ -159,6 +159,9 @@ export const DualRailSidebar = React.memo(function DualRailSidebar({
   ];
 
   const reportIconFor = (id: string) => {
+    if (id === 'rider_archive') return <UserSearch size={15.5} />;
+    if (id === 'price_archive') return <Tag size={15.5} />;
+    if (id === 'overdue_review') return <CalendarClock size={15.5} />;
     if (id === 'payment_binding') return <CreditCard size={15.5} />;
     if (id === 'abnormal_followup') return <UserSearch size={15.5} />;
     if (id === 'problem') return <FileWarning size={15.5} />;
@@ -194,20 +197,6 @@ export const DualRailSidebar = React.memo(function DualRailSidebar({
       icon: <FileSpreadsheet size={15.5} />,
       active: workspaceView === 'create' && activeGroup === 'payroll' && payrollSubView === 'templates',
       action: { type: 'payroll', subView: 'templates' },
-    },
-    {
-      id: 'payroll:overdue',
-      label: resolveSubmoduleLabel('payroll:overdue', '超期提审', globalConfig),
-      icon: <CalendarClock size={15.5} />,
-      active: workspaceView === 'create' && activeGroup === 'payroll' && payrollSubView === 'overdue',
-      action: { type: 'payroll', subView: 'overdue' },
-    },
-    {
-      id: 'payroll:price-archive',
-      label: resolveSubmoduleLabel('payroll:price-archive', '价格档案', globalConfig),
-      icon: <Tag size={15.5} />,
-      active: workspaceView === 'create' && activeGroup === 'payroll' && payrollSubView === 'price-archive',
-      action: { type: 'payroll', subView: 'price-archive' },
     },
   ];
 
