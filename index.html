@@ -15,12 +15,12 @@
     <script>
       (function () {
         try {
-          var key = 'workbench_theme_v1';
-          var raw = localStorage.getItem(key) || 'ink-ivory';
+          var key = 'workbench_theme_v2';
+          var raw = localStorage.getItem(key) || 'alabaster';
           var valid = ['ink-ivory', 'alabaster', 'obsidian', 'midnight', 'system'];
-          var pref = valid.indexOf(raw) >= 0 ? raw : 'ink-ivory';
+          var pref = valid.indexOf(raw) >= 0 ? raw : 'alabaster';
           var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-          var resolved = pref === 'system' ? (prefersDark ? 'obsidian' : 'ink-ivory') : pref;
+          var resolved = pref === 'system' ? (prefersDark ? 'obsidian' : 'alabaster') : pref;
           var isDark = resolved === 'obsidian' || resolved === 'midnight';
           var root = document.documentElement;
           root.dataset.theme = resolved;
@@ -33,7 +33,8 @@
       })();
     </script>
     <style>
-      html,body{margin:0;background:#EEF1F6;color:#0F172A}
+      html,body{margin:0;background:#F4F2ED;color:#1C1917}
+      html[data-theme="ink-ivory"],html[data-theme="ink-ivory"] body{background:#EEF1F6;color:#0F172A}
       html[data-theme="alabaster"],html[data-theme="alabaster"] body{background:#F4F2ED;color:#1C1917}
       html[data-theme="obsidian"],html[data-theme="obsidian"] body{background:#0B0D12;color:#F1F5F9}
       html[data-theme="midnight"],html[data-theme="midnight"] body{background:#0F172A;color:#E2E8F0}

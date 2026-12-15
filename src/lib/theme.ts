@@ -21,8 +21,8 @@ export interface ThemeOptionMeta {
   };
 }
 
-export const THEME_STORAGE_KEY = 'workbench_theme_v1';
-export const DEFAULT_THEME_PREFERENCE: ThemePreference = 'ink-ivory';
+export const THEME_STORAGE_KEY = 'workbench_theme_v2';
+export const DEFAULT_THEME_PREFERENCE: ThemePreference = 'alabaster';
 
 export const THEME_OPTIONS: readonly ThemeOptionMeta[] = [
   {
@@ -123,7 +123,7 @@ export function resolveTheme(
   systemPrefersDark: boolean = getSystemPrefersDark(),
 ): ResolvedTheme {
   if (preference === 'system') {
-    return systemPrefersDark ? 'obsidian' : 'ink-ivory';
+    return systemPrefersDark ? 'obsidian' : 'alabaster';
   }
   return preference;
 }

@@ -6198,3 +6198,540 @@
   animation: wbx-fs-spin 900ms linear infinite;
 }
 
+/* ==========================================================================
+   WorkbenchDatePicker（Portal 挂载于 document.body，独立作用域不依赖 .workbench-app）
+   ========================================================================== */
+@keyframes wb-dp-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.wb-datepicker {
+  position: relative;
+  display: flex;
+  width: 100%;
+}
+
+.wb-datepicker-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 5px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--wbx-border-strong);
+  background: var(--wbx-surface);
+  color: var(--wbx-text);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.wb-datepicker-trigger:hover:not(:disabled) {
+  border-color: var(--wbx-primary-border);
+  background: var(--wbx-surface-subtle);
+}
+
+.wb-datepicker-trigger.is-open {
+  border-color: var(--wbx-primary);
+  box-shadow: var(--wbx-focus);
+}
+
+.wb-datepicker-trigger.is-empty .wb-dp-trigger-value {
+  color: var(--wbx-text-subtle);
+  font-weight: 500;
+}
+
+.wb-datepicker-popover {
+  width: 288px;
+  max-width: calc(100vw - 24px);
+  background: var(--wbx-surface);
+  color: var(--wbx-text);
+  border: 1px solid var(--wbx-border-strong);
+  border-radius: 12px;
+  box-shadow:
+    0 14px 34px -10px rgba(15, 23, 42, 0.18),
+    0 3px 10px -2px rgba(15, 23, 42, 0.05);
+  overflow: hidden;
+  user-select: none;
+  animation: wb-dp-pop-in 130ms cubic-bezier(0.16, 1, 0.3, 1);
+  font-family: inherit;
+}
+
+.wb-datepicker-popover .wb-dp-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 8px 10px;
+  background: var(--wbx-surface);
+  border-bottom: 1px solid var(--wbx-border);
+}
+
+.wb-datepicker-popover .wb-dp-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.wb-datepicker-popover .wb-dp-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--wbx-text-muted);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.wb-datepicker-popover .wb-dp-nav-btn:hover {
+  color: var(--wbx-primary);
+  background: var(--wbx-primary-soft);
+  border-color: var(--wbx-primary-border);
+}
+
+.wb-datepicker-popover .wb-dp-header-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 2px 8px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--wbx-text);
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.wb-datepicker-popover .wb-dp-header-title.is-interactive {
+  cursor: pointer;
+}
+
+.wb-datepicker-popover .wb-dp-header-title.is-interactive:hover {
+  color: var(--wbx-primary);
+  background: var(--wbx-primary-soft);
+  border-color: var(--wbx-primary-border);
+}
+
+.wb-datepicker-popover .wb-dp-title-chevron {
+  color: var(--wbx-text-muted);
+  transition: transform 160ms ease, color 160ms ease;
+}
+
+.wb-datepicker-popover .wb-dp-title-chevron.is-rotated {
+  color: var(--wbx-primary);
+  transform: rotate(180deg);
+}
+
+/* 范围选择单行紧凑引导条 */
+.wb-datepicker-popover .wb-dp-range-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--wbx-surface-subtle);
+  border-bottom: 1px solid var(--wbx-border);
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-datepicker-popover .wb-dp-range-steps {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.wb-datepicker-popover .wb-dp-step-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--wbx-text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.wb-datepicker-popover .wb-dp-step-chip:disabled {
+  cursor: default;
+}
+
+.wb-datepicker-popover .wb-dp-step-chip:not(:disabled):hover {
+  background: var(--wbx-surface);
+  border-color: var(--wbx-border);
+}
+
+.wb-datepicker-popover .wb-dp-step-chip.is-active {
+  border-color: var(--wbx-primary-border);
+  background: var(--wbx-primary-soft);
+  color: var(--wbx-primary);
+}
+
+.wb-datepicker-popover .wb-dp-step-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  background: var(--wbx-surface-muted);
+  color: var(--wbx-text-muted);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.wb-datepicker-popover .wb-dp-step-chip.is-active .wb-dp-step-dot {
+  background: var(--wbx-primary-solid);
+  color: #ffffff;
+}
+
+.wb-datepicker-popover .wb-dp-step-val {
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.wb-datepicker-popover .wb-dp-range-arrow {
+  color: var(--wbx-text-subtle);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.wb-datepicker-popover .wb-dp-span-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--wbx-primary-border);
+  background: var(--wbx-primary-soft);
+  color: var(--wbx-primary);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  flex-shrink: 0;
+}
+
+/* 星期头与日期网格 */
+.wb-datepicker-popover .wb-dp-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  padding: 6px 10px 2px;
+  text-align: center;
+}
+
+.wb-datepicker-popover .wb-dp-weekday {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--wbx-text-muted);
+  line-height: 1.4;
+}
+
+.wb-datepicker-popover .wb-dp-weekday.is-weekend {
+  color: var(--wbx-primary);
+}
+
+.wb-datepicker-popover .wb-dp-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  row-gap: 2px;
+  column-gap: 0;
+  padding: 2px 10px 8px;
+}
+
+.wb-datepicker-popover .wb-dp-day {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--wbx-text);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.wb-datepicker-popover .wb-dp-day.is-weekend.is-current-month:not(.is-selected) {
+  color: var(--wbx-primary);
+}
+
+.wb-datepicker-popover .wb-dp-day.is-outside-month {
+  color: var(--wbx-text-subtle);
+  opacity: 0.45;
+  font-weight: 400;
+}
+
+.wb-datepicker-popover .wb-dp-day:hover:not(:disabled):not(.is-selected) {
+  color: var(--wbx-primary);
+  background: var(--wbx-primary-soft);
+  border-color: var(--wbx-primary-border);
+  z-index: 1;
+}
+
+/* 连续区间底色带 */
+.wb-datepicker-popover .wb-dp-day.is-in-range:not(.is-selected) {
+  color: var(--wbx-primary);
+  background: var(--wbx-primary-soft);
+  border-color: transparent;
+  border-radius: 0;
+  font-weight: 600;
+}
+
+.wb-datepicker-popover .wb-dp-day.is-in-range.is-hover-preview:not(.is-selected) {
+  background: color-mix(in srgb, var(--wbx-primary-soft) 80%, transparent);
+  border-top: 1px dashed var(--wbx-primary-border);
+  border-bottom: 1px dashed var(--wbx-primary-border);
+}
+
+/* 单选模式下的起止参考边界 */
+.wb-datepicker-popover .wb-dp-day.is-range-edge:not(.is-selected) {
+  color: var(--wbx-primary);
+  background: var(--wbx-primary-soft);
+  border-color: var(--wbx-primary);
+  font-weight: 700;
+}
+
+.wb-datepicker-popover .wb-dp-day.is-today:not(.is-selected) {
+  border-color: var(--wbx-primary-border);
+  font-weight: 700;
+}
+
+/* 选中状态（含区间起点与终点实心高亮） */
+.wb-datepicker-popover .wb-dp-day.is-selected,
+.wb-datepicker-popover .wb-dp-day.is-selected:hover {
+  background: var(--wbx-primary-solid);
+  border-color: var(--wbx-primary-solid);
+  color: #ffffff;
+  font-weight: 700;
+  opacity: 1;
+  box-shadow: 0 2px 7px -2px color-mix(in srgb, var(--wbx-primary-solid) 45%, transparent);
+  z-index: 2;
+}
+
+.wb-datepicker-popover .wb-dp-day.is-selected .wb-dp-day-num,
+.wb-datepicker-popover .wb-dp-day.is-selected .wb-dp-day-tag {
+  color: #ffffff;
+}
+
+.wb-datepicker-popover .wb-dp-day.is-selected.is-range-start:not(.is-range-single) {
+  border-radius: 7px 0 0 7px;
+}
+
+.wb-datepicker-popover .wb-dp-day.is-selected.is-range-end:not(.is-range-single) {
+  border-radius: 0 7px 7px 0;
+}
+
+.wb-datepicker-popover .wb-dp-day.is-selected.is-range-single {
+  border-radius: 7px;
+}
+
+.wb-datepicker-popover .wb-dp-day.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.34;
+  color: var(--wbx-text-subtle);
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.wb-datepicker-popover .wb-dp-day-num {
+  line-height: 1.05;
+}
+
+.wb-datepicker-popover .wb-dp-day-tag {
+  font-size: 8.5px;
+  font-weight: 700;
+  line-height: 1;
+  margin-top: 1px;
+  opacity: 0.92;
+}
+
+.wb-datepicker-popover .wb-dp-today-dot {
+  position: absolute;
+  bottom: 3px;
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 999px;
+  background: var(--wbx-primary-solid);
+}
+
+.wb-datepicker-popover .wb-dp-day.is-selected .wb-dp-today-dot,
+.wb-datepicker-popover .wb-dp-month-cell.is-selected .wb-dp-today-dot {
+  background: #ffffff;
+}
+
+/* 月份视图网格 */
+.wb-datepicker-popover .wb-dp-month-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding: 10px;
+}
+
+.wb-datepicker-popover .wb-dp-month-cell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 1px solid var(--wbx-border);
+  background: var(--wbx-surface-subtle);
+  color: var(--wbx-text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.wb-datepicker-popover .wb-dp-month-cell:hover:not(:disabled):not(.is-selected) {
+  color: var(--wbx-primary);
+  background: var(--wbx-primary-soft);
+  border-color: var(--wbx-primary-border);
+}
+
+.wb-datepicker-popover .wb-dp-month-cell.is-in-range:not(.is-selected) {
+  color: var(--wbx-primary);
+  background: var(--wbx-primary-soft);
+  border-color: var(--wbx-primary-border);
+}
+
+.wb-datepicker-popover .wb-dp-month-cell.is-range-edge:not(.is-selected) {
+  color: var(--wbx-primary);
+  background: var(--wbx-primary-soft);
+  border-color: var(--wbx-primary);
+  font-weight: 700;
+}
+
+.wb-datepicker-popover .wb-dp-month-cell.is-selected {
+  color: #ffffff;
+  background: var(--wbx-primary-solid);
+  border-color: var(--wbx-primary-solid);
+  font-weight: 700;
+  box-shadow: 0 2px 7px -2px color-mix(in srgb, var(--wbx-primary-solid) 45%, transparent);
+}
+
+.wb-datepicker-popover .wb-dp-month-cell.is-disabled {
+  color: var(--wbx-text-subtle);
+  cursor: not-allowed;
+  opacity: 0.42;
+  background: var(--wbx-surface-subtle);
+  border-color: var(--wbx-border);
+}
+
+/* 底部快捷操作栏 */
+.wb-datepicker-popover .wb-dp-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 10px;
+  background: var(--wbx-surface-subtle);
+  border-top: 1px solid var(--wbx-border);
+}
+
+.wb-datepicker-popover .wb-dp-quick-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.wb-datepicker-popover .wb-dp-quick-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--wbx-border);
+  background: var(--wbx-surface);
+  color: var(--wbx-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.wb-datepicker-popover .wb-dp-quick-btn:hover {
+  color: var(--wbx-primary);
+  background: var(--wbx-primary-soft);
+  border-color: var(--wbx-primary-border);
+}
+
+.wb-datepicker-popover .wb-dp-quick-btn.is-accent {
+  color: var(--wbx-primary);
+  background: var(--wbx-primary-soft);
+  border-color: var(--wbx-primary-border);
+}
+
+.wb-datepicker-popover .wb-dp-quick-btn.is-muted {
+  color: var(--wbx-text-muted);
+}
+
+.wb-datepicker-popover .wb-dp-quick-btn.is-muted:hover {
+  color: var(--wbx-danger);
+  background: var(--wbx-danger-soft);
+  border-color: var(--wbx-danger-border);
+}
+
+.wb-datepicker-popover .wb-dp-confirm-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--wbx-primary-solid);
+  background: var(--wbx-primary-solid);
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.wb-datepicker-popover .wb-dp-confirm-btn:hover {
+  background: var(--wbx-primary-solid-hover);
+  border-color: var(--wbx-primary-solid-hover);
+}
+
+

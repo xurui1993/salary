@@ -1,10 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
-  Building2,
   Check,
   Copy,
-  Database,
   Download,
   KeyRound,
   ListFilter,
@@ -12,7 +10,6 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
-  UserCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -289,6 +286,7 @@ export function RiderArchiveQueryPanel({ apiFetch, active = true }: RiderArchive
     setNeedsAuth(false);
     try {
       const cityName = cities.find(c => c.id === cityId)?.name || '';
+      const projectName = projects.find(p => p.code === projectCode)?.name || '';
       const res = await apiFetch('/api/query/rider-archive/export', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -297,6 +295,7 @@ export function RiderArchiveQueryPanel({ apiFetch, active = true }: RiderArchive
           city_id: cityId,
           city_name: cityName,
           project_code: projectCode,
+          project_name: projectName,
           status: statusFilter,
           keyword: keyword.trim(),
           queries: queryMode === 'batch' ? batchTokens : [],
@@ -330,8 +329,6 @@ export function RiderArchiveQueryPanel({ apiFetch, active = true }: RiderArchive
   };
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  const selectedCityName = cities.find(c => c.id === cityId)?.name || '全部城市';
-  const selectedProjectName = projects.find(p => p.code === projectCode)?.name || '全部项目';
   const hasFilters = Boolean(cityId || projectCode || statusFilter || keyword.trim() || batchText.trim());
 
   const renderCopyChip = (value: string | undefined, key: string, title: string, extraClass = '') => {
@@ -364,9 +361,21 @@ export function RiderArchiveQueryPanel({ apiFetch, active = true }: RiderArchive
               <div className="pa-header__title-row">
                 <h2>骑手档案</h2>
                 <span className="pa-badge pa-badge--source">蓝橙实时直连</span>
-                <span className="pa-badge pa-badge--range">
-                  {queryMode === 'batch' ? '批量名单模式' : '条件检索模式'}
+                <span className="pa-meta-pill is-primary tabular-nums">
+                  匹配 <strong>{total.toLocaleString()}</strong> 条
                 </span>
+                {queryMode === 'batch' && batchStats && (
+                  <>
+                    <span className="pa-meta-pill tabular-nums">
+                      命中 <strong>{batchStats.matchedQueries.length}</strong> / {batchStats.queryCount}
+                    </span>
+                    {batchStats.unmatchedQueries.length > 0 && (
+                      <span className="pa-meta-pill is-warn tabular-nums">
+                        未命中 {batchStats.unmatchedQueries.length}
+                      </span>
+                    )}
+                  </>
+                )}
               </div>
               <p>按需检索蓝橙骑手人事档案，支持单人搜索与批量名单一键核查并导出标准 16 列 Excel</p>
             </div>
@@ -420,56 +429,6 @@ export function RiderArchiveQueryPanel({ apiFetch, active = true }: RiderArchive
             </button>
           </div>
         </header>
-
-        {/* 摘要指标条 */}
-        <div className="pa-kpi-strip">
-          <div className="pa-kpi">
-            <span className="pa-kpi__icon is-primary" aria-hidden="true">
-              <Database size={14} />
-            </span>
-            <div>
-              <div className="pa-kpi__label">匹配档案</div>
-              <div className="pa-kpi__value tabular-nums">
-                {total.toLocaleString()}
-                <small>条</small>
-              </div>
-            </div>
-          </div>
-          <div className="pa-kpi">
-            <span className="pa-kpi__icon is-accent" aria-hidden="true">
-              <UserCheck size={14} />
-            </span>
-            <div>
-              <div className="pa-kpi__label">{queryMode === 'batch' ? '名单命中统计' : '在职状态筛选'}</div>
-              <div className="pa-kpi__value tabular-nums">
-                {queryMode === 'batch'
-                  ? batchStats
-                    ? `${batchStats.matchedQueries.length} / ${batchStats.queryCount}`
-                    : `${batchTokens.length} 个待查`
-                  : statusFilter === '1'
-                    ? '在职'
-                    : statusFilter === '2'
-                      ? '离职'
-                      : '全部状态'}
-                {queryMode === 'batch' && batchStats && batchStats.unmatchedQueries.length > 0 && (
-                  <small>未命中 {batchStats.unmatchedQueries.length}</small>
-                )}
-              </div>
-            </div>
-          </div>
-          <div className="pa-kpi">
-            <span className="pa-kpi__icon is-neutral" aria-hidden="true">
-              <Building2 size={14} />
-            </span>
-            <div>
-              <div className="pa-kpi__label">城市与项目范围</div>
-              <div className="pa-kpi__value">
-                {selectedCityName}
-                <small>· {selectedProjectName}</small>
-              </div>
-            </div>
-          </div>
-        </div>
 
         {/* 筛选与搜索工具栏 */}
         <form onSubmit={handleSearch} className="pa-toolbar">
@@ -670,16 +629,16 @@ export function RiderArchiveQueryPanel({ apiFetch, active = true }: RiderArchive
             <table className="pa-table ra-table">
               <thead>
                 <tr>
+                  <th className="ra-sticky-col-1">姓名</th>
+                  <th className="ra-sticky-col-2">在职状态</th>
                   <th>项目</th>
                   <th>城市</th>
                   <th>站点</th>
                   <th>骑手ID</th>
-                  <th>姓名</th>
                   <th>身份证号</th>
                   <th>手机号</th>
                   <th>入职日期</th>
                   <th>招聘来源</th>
-                  <th>在职状态</th>
                   <th>骑手类型</th>
                   <th>是否寒暑假工</th>
                   <th>推荐人身份证号</th>
@@ -712,6 +671,16 @@ export function RiderArchiveQueryPanel({ apiFetch, active = true }: RiderArchive
                     const isVacation = row.vacationWorker === '是';
                     return (
                       <tr key={rowKey}>
+                        <td className="pa-cell-rider ra-sticky-col-1">{row.realName || '—'}</td>
+                        <td className="ra-cell-nowrap ra-sticky-col-2">
+                          {row.status ? (
+                            <span className={`ra-status-tag ${isActiveStatus ? 'is-active' : 'is-left'}`}>
+                              {row.status}
+                            </span>
+                          ) : (
+                            <span className="pa-muted">—</span>
+                          )}
+                        </td>
                         <td className="ra-cell-nowrap">
                           {row.projectName ? (
                             <span className="pa-cycle-tag">{row.projectName}</span>
@@ -728,7 +697,6 @@ export function RiderArchiveQueryPanel({ apiFetch, active = true }: RiderArchive
                         <td className="tabular-nums ra-cell-nowrap">
                           {renderCopyChip(row.riderId, `rid:${rowKey}`, '点击复制骑手ID')}
                         </td>
-                        <td className="pa-cell-rider">{row.realName || '—'}</td>
                         <td className="tabular-nums ra-cell-nowrap">
                           {renderCopyChip(row.idCard, `idc:${rowKey}`, '点击复制完整身份证号', 'pa-copy-chip--idcard')}
                         </td>
@@ -737,15 +705,6 @@ export function RiderArchiveQueryPanel({ apiFetch, active = true }: RiderArchive
                         </td>
                         <td className="tabular-nums pa-cell-date">{row.entryDate || '—'}</td>
                         <td className="ra-cell-nowrap">{row.recruitSource || <span className="pa-muted">—</span>}</td>
-                        <td className="ra-cell-nowrap">
-                          {row.status ? (
-                            <span className={`ra-status-tag ${isActiveStatus ? 'is-active' : 'is-left'}`}>
-                              {row.status}
-                            </span>
-                          ) : (
-                            <span className="pa-muted">—</span>
-                          )}
-                        </td>
                         <td className="ra-cell-nowrap">
                           {row.riderType ? (
                             <span className="pa-source-tag">{row.riderType}</span>

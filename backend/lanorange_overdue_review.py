@@ -20,6 +20,11 @@ from binding_sources_http import authenticated
 from download_accounts import require_account
 from fengshen_bill import BillCollectionError
 from lanorange_mdr_download import _json as mdr_json
+from lanorange_price_archive import (
+    DEFAULT_SETTLEMENT_CYCLES,
+    _fetch_filter_options,
+    merge_settlement_cycles,
+)
 
 router = APIRouter(prefix='/api/parttime/overdue-review')
 
@@ -184,45 +189,170 @@ def build_vertical_workbook(rows: list[list], target: Path) -> Path:
     return target
 
 
-def _fetch_overdue_list(page: int, page_size: int, month: str = '', city: str = '',
-                        status: str = '', keyword: str = '') -> dict:
-    cancelled = threading.Event()
-    params: list[tuple[str, str]] = [('pageNum', str(page)), ('pageSize', str(page_size))]
+def _matches_overdue_filters(
+    item: dict,
+    *,
+    month: str = '',
+    city: str = '',
+    settlement_cycle: str = '',
+    status: str = '',
+    keyword: str = '',
+) -> bool:
     if month:
-        params.append(('month', month))
-    if status:
-        params.append(('flowStatus', status))
-    with authenticated('lanorange_mdr', _noop_log, cancelled) as session:
-        data = mdr_json(session, OVERDUE_PAGE_PATH, params, _noop_log) or {}
-    raw_list = data.get('list') or data.get('records') or []
-    items = [item for item in raw_list if isinstance(item, dict)]
-    if month:
-        items = [item for item in items if not item.get('priceMonth') or str(item.get('priceMonth')).strip().startswith(month)]
+        pm = str(item.get('priceMonth') or '').strip()
+        if pm and not pm.startswith(month):
+            return False
     if city:
         city_clean = city.strip().rstrip('市')
-        items = [
-            item for item in items
-            if city_clean in str(item.get('cityName') or '')
-        ]
+        item_city = str(item.get('cityName') or '').strip().rstrip('市')
+        if city_clean not in item_city and item_city not in city_clean:
+            return False
+    if settlement_cycle:
+        if str(item.get('settlementCycle') or '').strip() != settlement_cycle.strip():
+            return False
+    if status:
+        if str(item.get('flowStatus') if item.get('flowStatus') is not None else '').strip() != status.strip():
+            return False
     if keyword:
         kw = keyword.strip().lower()
-        items = [
-            item for item in items
-            if kw in str(item.get('approvalNo') or '').lower()
-            or kw in str(item.get('cityName') or '').lower()
-            or kw in str(item.get('originatorName') or '').lower()
-            or kw in str(item.get('projectName') or '').lower()
-        ]
+        haystack = (
+            str(item.get('approvalNo') or ''),
+            str(item.get('cityName') or ''),
+            str(item.get('originatorName') or ''),
+            str(item.get('projectName') or ''),
+            str(item.get('settlementCycle') or ''),
+        )
+        if not any(kw in field.lower() for field in haystack):
+            return False
+    return True
+
+
+def _fetch_all_filtered_overdues(
+    session,
+    *,
+    month: str = '',
+    city: str = '',
+    settlement_cycle: str = '',
+    status: str = '',
+    keyword: str = '',
+    max_pages: int = 20,
+) -> tuple[list[dict], list[str]]:
+    base_params: list[tuple[str, str]] = []
+    if month:
+        base_params.append(('month', month))
+    if status:
+        base_params.append(('flowStatus', status))
+
+    matched: list[dict] = []
+    discovered_cycles: list[str] = []
+    seen_ids: set[int] = set()
+    page_num = 1
+    batch_size = 100
+    while page_num <= max_pages:
+        data = mdr_json(
+            session,
+            OVERDUE_PAGE_PATH,
+            base_params + [('pageNum', str(page_num)), ('pageSize', str(batch_size))],
+            _noop_log,
+        ) or {}
+        raw_list = data.get('list') or data.get('records') or []
+        rows = [item for item in raw_list if isinstance(item, dict)]
+        if not rows:
+            break
+        for item in rows:
+            cyc = str(item.get('settlementCycle') or '').strip()
+            if cyc:
+                discovered_cycles.append(cyc)
+            raw_id = item.get('id')
+            try:
+                oid = int(raw_id)
+            except (TypeError, ValueError):
+                oid = 0
+            if oid and oid in seen_ids:
+                continue
+            if _matches_overdue_filters(
+                item,
+                month=month,
+                city=city,
+                settlement_cycle=settlement_cycle,
+                status=status,
+                keyword=keyword,
+            ):
+                if oid:
+                    seen_ids.add(oid)
+                matched.append(item)
+        total_raw = data.get('total')
+        if len(rows) < batch_size or (isinstance(total_raw, int) and page_num * batch_size >= total_raw):
+            break
+        page_num += 1
+    return matched, merge_settlement_cycles(discovered_cycles)
+
+
+def _fetch_overdue_list(
+    page: int,
+    page_size: int,
+    month: str = '',
+    city: str = '',
+    settlement_cycle: str = '',
+    status: str = '',
+    keyword: str = '',
+) -> dict:
+    cancelled = threading.Event()
+    has_local_filter = bool(city or settlement_cycle or keyword)
+    with authenticated('lanorange_mdr', _noop_log, cancelled) as session:
+        if has_local_filter:
+            all_matched, cycles = _fetch_all_filtered_overdues(
+                session,
+                month=month,
+                city=city,
+                settlement_cycle=settlement_cycle,
+                status=status,
+                keyword=keyword,
+            )
+            total = len(all_matched)
+            start_idx = (page - 1) * page_size
+            items = all_matched[start_idx:start_idx + page_size]
+            return {
+                'items': items,
+                'total': total,
+                'page': page,
+                'page_size': page_size,
+                'settlement_cycles': cycles,
+            }
+
+        params: list[tuple[str, str]] = [('pageNum', str(page)), ('pageSize', str(page_size))]
+        if month:
+            params.append(('month', month))
+        if status:
+            params.append(('flowStatus', status))
+        data = mdr_json(session, OVERDUE_PAGE_PATH, params, _noop_log) or {}
+
+    raw_list = data.get('list') or data.get('records') or []
+    items = [item for item in raw_list if isinstance(item, dict)]
+    discovered_cycles = [
+        str(item.get('settlementCycle') or '').strip()
+        for item in items
+        if item.get('settlementCycle')
+    ]
+    if month:
+        items = [item for item in items if not item.get('priceMonth') or str(item.get('priceMonth')).strip().startswith(month)]
     total = data.get('total')
-    if city or keyword:
-        total = len(items)
-    elif not isinstance(total, int):
+    if not isinstance(total, int):
         total = len(items)
     return {
         'items': items,
         'total': total,
         'page': page,
         'page_size': page_size,
+        'settlement_cycles': merge_settlement_cycles(discovered_cycles),
+    }
+
+
+def _fetch_overdue_options() -> dict:
+    opts = _fetch_filter_options()
+    return {
+        'cities': opts.get('cities', []),
+        'settlement_cycles': list(DEFAULT_SETTLEMENT_CYCLES),
     }
 
 
@@ -240,6 +370,17 @@ def _fetch_overdue_detail(overdue_id: int) -> dict:
     }
 
 
+@router.get('/options')
+def get_overdue_review_options(request: Request):
+    require_account(request)
+    try:
+        return _fetch_overdue_options()
+    except SourceAuthenticationRequired as exc:
+        raise HTTPException(401, str(exc) or '新蓝橙登录已失效，请先完成新蓝橙登录认证') from None
+    except BillCollectionError as exc:
+        raise HTTPException(502, str(exc)) from None
+
+
 @router.get('/list')
 def list_overdue_reviews(
     request: Request,
@@ -247,6 +388,7 @@ def list_overdue_reviews(
     page_size: int = 20,
     month: str = '',
     city: str = '',
+    settlement_cycle: str = '',
     status: str = '',
     keyword: str = '',
 ):
@@ -254,8 +396,15 @@ def list_overdue_reviews(
     page = max(1, page)
     page_size = max(1, min(page_size, 100))
     try:
-        return _fetch_overdue_list(page, page_size, month=month.strip(), city=city.strip(),
-                                   status=status.strip(), keyword=keyword.strip())
+        return _fetch_overdue_list(
+            page,
+            page_size,
+            month=month.strip(),
+            city=city.strip(),
+            settlement_cycle=settlement_cycle.strip(),
+            status=status.strip(),
+            keyword=keyword.strip(),
+        )
     except SourceAuthenticationRequired as exc:
         raise HTTPException(401, str(exc) or '新蓝橙登录已失效，请先完成新蓝橙登录认证') from None
     except BillCollectionError as exc:
@@ -279,27 +428,55 @@ def get_overdue_review_detail(overdue_id: int, request: Request):
 async def export_overdue_reviews(request: Request):
     require_account(request)
     body = await request.json()
-    raw_ids = body.get('ids') if isinstance(body, dict) else None
-    if not isinstance(raw_ids, list) or not raw_ids:
-        raise HTTPException(400, '请至少选择 1 条超期提审记录进行导出')
+    if not isinstance(body, dict):
+        body = {}
+    raw_ids = body.get('ids')
     ids: list[int] = []
-    for item in raw_ids:
-        try:
-            val = int(item)
-        except (TypeError, ValueError):
-            continue
-        if val > 0 and val not in ids:
-            ids.append(val)
-    if not ids:
-        raise HTTPException(400, '所选超期提审单号无效')
-    if len(ids) > 50:
-        raise HTTPException(400, '单次最多导出 50 条超期提审记录')
+    if isinstance(raw_ids, list):
+        for item in raw_ids:
+            try:
+                val = int(item)
+            except (TypeError, ValueError):
+                continue
+            if val > 0 and val not in ids:
+                ids.append(val)
+
+    filter_month = str(body.get('month') or '').strip()
+    filter_city = str(body.get('city') or '').strip()
+    filter_cycle = str(body.get('settlement_cycle') or '').strip()
+    filter_status = str(body.get('status') or '').strip()
+    filter_keyword = str(body.get('keyword') or '').strip()
+    export_by_filter = not ids
+
+    if len(ids) > 200:
+        raise HTTPException(400, '单次最多导出 200 条超期提审记录')
 
     cancelled = threading.Event()
     all_rows: list[list] = []
     label_parts: list[str] = []
     try:
         with authenticated('lanorange_mdr', _noop_log, cancelled) as session:
+            if export_by_filter:
+                matched, _cycles = _fetch_all_filtered_overdues(
+                    session,
+                    month=filter_month,
+                    city=filter_city,
+                    settlement_cycle=filter_cycle,
+                    status=filter_status,
+                    keyword=filter_keyword,
+                )
+                for item in matched:
+                    try:
+                        val = int(item.get('id'))
+                    except (TypeError, ValueError):
+                        continue
+                    if val > 0 and val not in ids:
+                        ids.append(val)
+                if not ids:
+                    raise HTTPException(400, '当前筛选条件下没有可导出的超期提审记录')
+                if len(ids) > 200:
+                    raise HTTPException(400, f'当前筛选命中 {len(ids)} 条单据，超过单次导出上限（200 单），请缩小筛选范围后重试')
+
             for oid in ids:
                 data = mdr_json(session, OVERDUE_DETAIL_PATH.format(overdue_id=oid), [], _noop_log) or {}
                 overdue = data.get('overdue') if isinstance(data.get('overdue'), dict) else {}
@@ -323,7 +500,14 @@ async def export_overdue_reviews(request: Request):
     if len(ids) == 1 and label_parts:
         filename = f"超期提审日价_{'_'.join(label_parts)}.xlsx"
     else:
-        filename = f"超期提审日价汇总_{len(ids)}单_{stamp}.xlsx"
+        name_parts = ['超期提审日价汇总']
+        if export_by_filter:
+            for p in (filter_month, filter_city, filter_cycle, filter_keyword[:16]):
+                if p:
+                    name_parts.append(p)
+        name_parts.append(f'{len(ids)}单')
+        name_parts.append(stamp)
+        filename = '_'.join(name_parts) + '.xlsx'
 
     fd, tmp_name = tempfile.mkstemp(prefix='overdue_export_', suffix='.xlsx')
     os.close(fd)

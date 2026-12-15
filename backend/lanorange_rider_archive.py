@@ -342,10 +342,132 @@ def build_batch_export_workbook(items: list[dict], unmatched_queries: list[str] 
     return buf.getvalue()
 
 
+def _status_display_label(status: str) -> str:
+    st = (status or '').strip()
+    if st == '1':
+        return '在职'
+    if st in ('0', '2'):
+        return '离职'
+    return st
+
+
+def _filter_rider_archive_workbook(
+    raw_bytes: bytes,
+    *,
+    city_name: str = '',
+    project_code: str = '',
+    project_name: str = '',
+    status: str = '',
+    keyword: str = '',
+) -> bytes:
+    """流式校验上游导出的骑手档案 Excel（O(N) 线性过滤，避免大表卡顿）。"""
+    city_clean = (city_name or '').strip().rstrip('市')
+    proj_code_clean = (project_code or '').strip().lower()
+    proj_name_clean = (project_name or '').strip().lower()
+    status_label = _status_display_label(status)
+    kw_clean = (keyword or '').strip().lower()
+    if not any((city_clean, proj_code_clean, proj_name_clean, status_label, kw_clean)):
+        return raw_bytes
+
+    try:
+        import openpyxl
+        from openpyxl.cell import WriteOnlyCell
+        from openpyxl.styles import Alignment, Font, PatternFill
+        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+    except Exception:
+        return raw_bytes
+
+    try:
+        ws = wb.active
+        if ws is None:
+            return raw_bytes
+        sheet_title = ws.title or '骑手档案'
+        row_iter = ws.iter_rows(values_only=True)
+        header_row = next(row_iter, None)
+        if not header_row:
+            return raw_bytes
+
+        headers = [str(v or '').strip() for v in header_row]
+        city_cols = [i for i, h in enumerate(headers) if '城市' in h]
+        proj_cols = [i for i, h in enumerate(headers) if '项目' in h]
+        status_cols = [i for i, h in enumerate(headers) if '状态' in h]
+        has_proj_filter = bool(proj_name_clean or proj_code_clean) and bool(proj_cols)
+
+        kept_rows: list[tuple] = []
+        dropped = 0
+        for row in row_iter:
+            if not any(v is not None and str(v).strip() != '' for v in row):
+                continue
+            if city_clean and city_cols:
+                city_ok = False
+                for i in city_cols:
+                    if i < len(row) and row[i] is not None:
+                        cell_city = str(row[i]).strip().rstrip('市')
+                        if cell_city and (city_clean in cell_city or cell_city in city_clean):
+                            city_ok = True
+                            break
+                if not city_ok:
+                    dropped += 1
+                    continue
+            if has_proj_filter:
+                proj_ok = False
+                for i in proj_cols:
+                    if i < len(row) and row[i] is not None:
+                        cell_low = str(row[i]).strip().lower()
+                        if cell_low and (
+                            (proj_name_clean and proj_name_clean in cell_low)
+                            or (proj_code_clean and proj_code_clean in cell_low)
+                        ):
+                            proj_ok = True
+                            break
+                if not proj_ok:
+                    dropped += 1
+                    continue
+            if status_label and status_cols:
+                if not any(
+                    i < len(row) and row[i] is not None and str(row[i]).strip() == status_label
+                    for i in status_cols
+                ):
+                    dropped += 1
+                    continue
+            if kw_clean:
+                if not any(v is not None and kw_clean in str(v).lower() for v in row):
+                    dropped += 1
+                    continue
+            kept_rows.append(row)
+    finally:
+        wb.close()
+
+    if dropped == 0:
+        return raw_bytes
+
+    out_wb = openpyxl.Workbook(write_only=True)
+    out_ws = out_wb.create_sheet(title=sheet_title)
+    header_fill = PatternFill(start_color='E8F4FA', end_color='E8F4FA', fill_type='solid')
+    header_font = Font(name='Microsoft YaHei', size=10, bold=True, color='0F172A')
+    header_align = Alignment(horizontal='center', vertical='center')
+    styled_headers = []
+    for title in headers:
+        cell = WriteOnlyCell(out_ws, value=title)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = header_align
+        styled_headers.append(cell)
+    out_ws.append(styled_headers)
+    for row in kept_rows:
+        out_ws.append(list(row))
+
+    buf = io.BytesIO()
+    out_wb.save(buf)
+    out_wb.close()
+    return buf.getvalue()
+
+
 def _export_filter_archive_bytes(
     city_id: str,
     city_name: str,
     project_code: str,
+    project_name: str,
     status: str,
     keyword: str,
 ) -> tuple[bytes, str]:
@@ -360,9 +482,14 @@ def _export_filter_archive_bytes(
     def _log(*_a, **_k):
         pass
 
+    status_label = _status_display_label(status)
     parts = ['骑手档案', dt.date.today().isoformat()]
     if (city_name or '').strip():
         parts.append(city_name.strip())
+    if (project_name or '').strip():
+        parts.append(project_name.strip())
+    if status_label:
+        parts.append(status_label)
     if (keyword or '').strip():
         parts.append(keyword.strip()[:16])
     filename = '_'.join(parts) + '.xlsx'
@@ -386,7 +513,16 @@ def _export_filter_archive_bytes(
         try:
             target = tmp_dir / '骑手档案.xlsx'
             out_path = _export(session, EXPORT_PATH, params, target, cancelled)
-            return Path(out_path).read_bytes(), filename
+            raw_content = Path(out_path).read_bytes()
+            filtered = _filter_rider_archive_workbook(
+                raw_content,
+                city_name=city_name,
+                project_code=project_code,
+                project_name=project_name,
+                status=status,
+                keyword=keyword,
+            )
+            return filtered, filename
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -403,6 +539,7 @@ class RiderArchiveExportPayload(BaseModel):
     city_id: str = ''
     city_name: str = ''
     project_code: str = ''
+    project_name: str = ''
     status: str = ''
     keyword: str = ''
     queries: list[str] = []
@@ -483,6 +620,7 @@ async def export_rider_archive(payload: RiderArchiveExportPayload, request: Requ
                 payload.city_id,
                 payload.city_name,
                 payload.project_code,
+                payload.project_name,
                 payload.status,
                 payload.keyword,
             )

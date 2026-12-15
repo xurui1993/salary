@@ -15,6 +15,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { WorkbenchDatePicker } from './WorkbenchDatePicker';
 
 export interface ScheduledJob {
   id: string;
@@ -727,15 +728,17 @@ export function ScheduledTasksPage({
                   </strong>
                   ）立即执行；也可指定任意历史月份手动补跑备份：
                 </p>
-                <label className="block space-y-1.5">
-                  <span className="font-medium text-[var(--wbx-text-secondary)]">指定补跑月份（可选，如 2026-11）</span>
-                  <input
-                    type="month"
+                <div className="block space-y-1.5">
+                  <span className="block font-medium text-[var(--wbx-text-secondary)]">指定补跑月份（可选，如 2026-11）</span>
+                  <WorkbenchDatePicker
+                    mode="month"
+                    allowClear
+                    placeholder="留空按默认口径，或点击选择月份"
+                    ariaLabel="指定补跑月份"
                     value={overrideMonth}
-                    onChange={e => setOverrideMonth(e.target.value)}
-                    className="w-full h-9 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] px-3 text-[12.5px] text-[var(--wbx-text)] focus:border-[var(--wbx-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--wbx-primary-soft)]"
+                    onChange={next => setOverrideMonth(next)}
                   />
-                </label>
+                </div>
               </div>
               <div className="px-5 py-3 border-t border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] flex justify-end gap-2">
                 <button

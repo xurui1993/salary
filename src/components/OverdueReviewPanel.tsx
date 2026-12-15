@@ -4,7 +4,6 @@ import {
   CalendarClock,
   CalendarRange,
   Check,
-  Database,
   Download,
   Eye,
   KeyRound,
@@ -61,6 +60,29 @@ interface OverdueDetailData {
   riders: OverdueRider[];
 }
 
+const DEFAULT_SETTLEMENT_CYCLES = ['月结', '半月结', '周结', '日结'] as const;
+
+function mergeSettlementCycles(...groups: Array<readonly string[] | undefined>): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const group of [DEFAULT_SETTLEMENT_CYCLES, ...groups]) {
+    if (!group) continue;
+    for (const raw of group) {
+      const val = String(raw || '').trim();
+      if (val && !seen.has(val)) {
+        seen.add(val);
+        result.push(val);
+      }
+    }
+  }
+  return result;
+}
+
+interface FilterOptionCity {
+  id: string;
+  name: string;
+}
+
 interface OverdueReviewPanelProps {
   apiFetch: (url: string, init?: RequestInit) => Promise<Response>;
   active?: boolean;
@@ -103,11 +125,16 @@ export function OverdueReviewPanel({ apiFetch, active = true }: OverdueReviewPan
   const [page, setPage] = useState(1);
   const [pageSize] = useState(20);
   const [month, setMonth] = useState('');
+  const [cityFilter, setCityFilter] = useState('');
+  const [settlementCycle, setSettlementCycle] = useState('');
   const [keyword, setKeyword] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  const [cities, setCities] = useState<FilterOptionCity[]>([]);
+  const [settlementCycles, setSettlementCycles] = useState<string[]>([...DEFAULT_SETTLEMENT_CYCLES]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [needsAuth, setNeedsAuth] = useState(false);
+  const optionsLoadedRef = useRef(false);
 
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [exporting, setExporting] = useState(false);
@@ -127,23 +154,56 @@ export function OverdueReviewPanel({ apiFetch, active = true }: OverdueReviewPan
     }, 4000);
   }, []);
 
+  const loadOptions = useCallback(async () => {
+    if (optionsLoadedRef.current) return;
+    try {
+      const res = await apiRef.current('/api/parttime/overdue-review/options', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.cities)) setCities(data.cities);
+      if (Array.isArray(data.settlement_cycles)) {
+        setSettlementCycles(prev => mergeSettlementCycles(prev, data.settlement_cycles));
+      }
+      optionsLoadedRef.current = true;
+    } catch {
+      /* ignore optional dropdown load error */
+    }
+  }, []);
+
   const loadList = useCallback(
-    async (targetPage = page) => {
+    async (
+      targetPage = page,
+      overrides?: {
+        month?: string;
+        city?: string;
+        settlementCycle?: string;
+        status?: string;
+        keyword?: string;
+      },
+    ) => {
       setLoading(true);
       setError('');
       setNeedsAuth(false);
       try {
+        const m = (overrides?.month ?? month).trim();
+        const c = (overrides?.city ?? cityFilter).trim();
+        const cyc = (overrides?.settlementCycle ?? settlementCycle).trim();
+        const st = (overrides?.status ?? statusFilter).trim();
+        const kw = (overrides?.keyword ?? keyword).trim();
+
         const params = new URLSearchParams({
           page: String(targetPage),
           page_size: String(pageSize),
         });
-        if (month.trim()) params.set('month', month.trim());
-        if (keyword.trim()) params.set('keyword', keyword.trim());
-        if (statusFilter) params.set('status', statusFilter);
+        if (m) params.set('month', m);
+        if (c) params.set('city', c);
+        if (cyc) params.set('settlement_cycle', cyc);
+        if (kw) params.set('keyword', kw);
+        if (st) params.set('status', st);
 
         const res = await apiRef.current(`/api/parttime/overdue-review/list?${params}`, {
           cache: 'no-store',
-          signal: AbortSignal.timeout(20000),
+          signal: AbortSignal.timeout(25000),
         });
         const data = await res.json().catch(() => ({}));
         if (res.status === 401) {
@@ -156,25 +216,34 @@ export function OverdueReviewPanel({ apiFetch, active = true }: OverdueReviewPan
         if (!res.ok) {
           throw new Error(typeof data.detail === 'string' ? data.detail : '加载超期提审列表失败');
         }
-        setItems(Array.isArray(data.items) ? data.items : []);
+        const nextItems: OverdueItem[] = Array.isArray(data.items) ? data.items : [];
+        setItems(nextItems);
         setTotal(Number(data.total) || 0);
+        const itemCycles = nextItems
+          .map(it => String(it.settlementCycle || '').trim())
+          .filter(Boolean);
+        const serverCycles = Array.isArray(data.settlement_cycles) ? data.settlement_cycles : [];
+        if (itemCycles.length || serverCycles.length) {
+          setSettlementCycles(prev => mergeSettlementCycles(prev, serverCycles, itemCycles));
+        }
       } catch (err) {
         setError(err instanceof Error ? err.message : '加载超期提审列表失败');
       } finally {
         setLoading(false);
       }
     },
-    [page, pageSize, month, keyword, statusFilter],
+    [page, pageSize, month, cityFilter, settlementCycle, keyword, statusFilter],
   );
 
   const lastQueryKeyRef = useRef<string>('');
   useEffect(() => {
     if (!active) return;
-    const queryKey = `${page}|${month}|${statusFilter}`;
+    void loadOptions();
+    const queryKey = `${page}|${month}|${cityFilter}|${settlementCycle}|${statusFilter}`;
     if (lastQueryKeyRef.current === queryKey) return;
     lastQueryKeyRef.current = queryKey;
     void loadList(page);
-  }, [active, page, month, statusFilter, loadList]);
+  }, [active, page, month, cityFilter, settlementCycle, statusFilter, loadList, loadOptions]);
 
   const openDetail = useCallback(async (item: OverdueItem) => {
     setDetailOpen(true);
@@ -209,15 +278,25 @@ export function OverdueReviewPanel({ apiFetch, active = true }: OverdueReviewPan
 
   const exportVertical = useCallback(
     async (ids: number[], singleId?: number) => {
-      if (!ids.length) return;
+      const isByFilter = ids.length === 0 && singleId == null;
+      if (isByFilter && total === 0) return;
       if (singleId != null) setExportingId(singleId);
       else setExporting(true);
       try {
+        const payload = isByFilter
+          ? {
+              month: month.trim(),
+              city: cityFilter.trim(),
+              settlement_cycle: settlementCycle.trim(),
+              status: statusFilter.trim(),
+              keyword: keyword.trim(),
+            }
+          : { ids };
         const res = await apiRef.current('/api/parttime/overdue-review/export', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ids }),
-          signal: AbortSignal.timeout(60000),
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(180000),
         });
         if (res.status === 401) {
           setNeedsAuth(true);
@@ -231,7 +310,9 @@ export function OverdueReviewPanel({ apiFetch, active = true }: OverdueReviewPan
         const blob = await res.blob();
         const filename = parseFilenameFromDisposition(
           res.headers.get('content-disposition'),
-          `超期提审日价_${ids.length === 1 ? ids[0] : `${ids.length}单`}.xlsx`,
+          isByFilter
+            ? `超期提审日价_按筛选导出.xlsx`
+            : `超期提审日价_${ids.length === 1 ? ids[0] : `${ids.length}单`}.xlsx`,
         );
         saveDownloadBlob(blob, filename);
         pushNotice('success', `已导出纵向日价表：${filename}`);
@@ -242,7 +323,7 @@ export function OverdueReviewPanel({ apiFetch, active = true }: OverdueReviewPan
         else setExporting(false);
       }
     },
-    [pushNotice],
+    [pushNotice, total, month, cityFilter, settlementCycle, statusFilter, keyword],
   );
 
   const allSelected = items.length > 0 && items.every(item => selectedIds.includes(item.id));
@@ -271,11 +352,7 @@ export function OverdueReviewPanel({ apiFetch, active = true }: OverdueReviewPan
   }, [detailData?.riders, riderSearch]);
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  const totalRidersOnPage = useMemo(
-    () => items.reduce((acc, item) => acc + Number(item.riderCount || 0), 0),
-    [items],
-  );
-  const hasFilters = Boolean(month || keyword.trim() || statusFilter);
+  const hasFilters = Boolean(month || cityFilter || settlementCycle || keyword.trim() || statusFilter);
 
   return (
     <section className="pa-page" aria-label="超期提审">
@@ -289,6 +366,14 @@ export function OverdueReviewPanel({ apiFetch, active = true }: OverdueReviewPan
               <div className="pa-header__title-row">
                 <h2>超期提审</h2>
                 <span className="pa-badge pa-badge--source">蓝橙实时直连</span>
+                <span className="pa-meta-pill is-primary tabular-nums">
+                  共 <strong>{total.toLocaleString()}</strong> 单
+                </span>
+                {selectedIds.length > 0 && (
+                  <span className="pa-meta-pill tabular-nums">
+                    已勾选 <strong>{selectedIds.length}</strong> 单
+                  </span>
+                )}
                 {month && (
                   <span className="pa-badge pa-badge--range tabular-nums">
                     <CalendarRange size={11.5} aria-hidden="true" />
@@ -313,55 +398,20 @@ export function OverdueReviewPanel({ apiFetch, active = true }: OverdueReviewPan
             <button
               type="button"
               className="wbx-btn wbx-btn--sm wbx-btn--primary"
-              disabled={!selectedIds.length || exporting}
+              disabled={(selectedIds.length === 0 && total === 0) || exporting || loading}
               onClick={() => void exportVertical(selectedIds)}
             >
               {exporting ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
-              <span>导出纵表{selectedIds.length ? `（${selectedIds.length}）` : ''}</span>
+              <span>
+                {exporting
+                  ? '正在导出…'
+                  : selectedIds.length
+                    ? `导出已选（${selectedIds.length}）`
+                    : '按筛选导出纵表'}
+              </span>
             </button>
           </div>
         </header>
-
-        <div className="pa-kpi-strip">
-          <div className="pa-kpi">
-            <span className="pa-kpi__icon is-primary" aria-hidden="true">
-              <Database size={14} />
-            </span>
-            <div>
-              <div className="pa-kpi__label">提审单据</div>
-              <div className="pa-kpi__value tabular-nums">
-                {total.toLocaleString()}
-                <small>条</small>
-              </div>
-            </div>
-          </div>
-          <div className="pa-kpi">
-            <span className="pa-kpi__icon is-accent" aria-hidden="true">
-              <UsersRound size={14} />
-            </span>
-            <div>
-              <div className="pa-kpi__label">当前页覆盖骑手</div>
-              <div className="pa-kpi__value tabular-nums">
-                {totalRidersOnPage.toLocaleString()}
-                <small>人 · 已勾选 {selectedIds.length} 单</small>
-              </div>
-            </div>
-          </div>
-          <div className="pa-kpi">
-            <span className="pa-kpi__icon is-neutral" aria-hidden="true">
-              <CalendarRange size={14} />
-            </span>
-            <div>
-              <div className="pa-kpi__label">筛选月份与状态</div>
-              <div className="pa-kpi__value tabular-nums">
-                {month || '全部月份'}
-                <small>
-                  · {statusFilter === '2' ? '审批通过' : statusFilter === '1' ? '审批中' : statusFilter === '3' ? '已驳回' : '全部状态'}
-                </small>
-              </div>
-            </div>
-          </div>
-        </div>
 
         <form
           className="pa-toolbar"
@@ -387,10 +437,47 @@ export function OverdueReviewPanel({ apiFetch, active = true }: OverdueReviewPan
             />
 
             <select
+              value={cityFilter}
+              aria-label="按城市筛选"
+              onChange={e => {
+                setCityFilter(e.target.value);
+                setSelectedIds([]);
+                setPage(1);
+              }}
+              className="pa-select"
+            >
+              <option value="">全部城市</option>
+              {cities.map(c => (
+                <option key={c.id} value={c.name}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={settlementCycle}
+              aria-label="按结算周期筛选"
+              onChange={e => {
+                setSettlementCycle(e.target.value);
+                setSelectedIds([]);
+                setPage(1);
+              }}
+              className="pa-select pa-select--sm"
+            >
+              <option value="">全部周期</option>
+              {settlementCycles.map(cycle => (
+                <option key={cycle} value={cycle}>
+                  {cycle}
+                </option>
+              ))}
+            </select>
+
+            <select
               value={statusFilter}
               aria-label="按审批状态筛选"
               onChange={e => {
                 setStatusFilter(e.target.value);
+                setSelectedIds([]);
                 setPage(1);
               }}
               className="pa-select"
@@ -420,7 +507,7 @@ export function OverdueReviewPanel({ apiFetch, active = true }: OverdueReviewPan
                   onClick={() => {
                     setKeyword('');
                     setPage(1);
-                    void loadList(1);
+                    void loadList(1, { keyword: '' });
                   }}
                 >
                   <X size={12} />
@@ -438,9 +525,20 @@ export function OverdueReviewPanel({ apiFetch, active = true }: OverdueReviewPan
                 disabled={loading}
                 onClick={() => {
                   setMonth('');
+                  setCityFilter('');
+                  setSettlementCycle('');
                   setKeyword('');
                   setStatusFilter('');
+                  setSelectedIds([]);
                   setPage(1);
+                  lastQueryKeyRef.current = '1||||';
+                  void loadList(1, {
+                    month: '',
+                    city: '',
+                    settlementCycle: '',
+                    status: '',
+                    keyword: '',
+                  });
                 }}
               >
                 <RotateCcw size={12.5} />
