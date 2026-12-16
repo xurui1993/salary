@@ -75,6 +75,7 @@ const StationDeductionManager = lazy(() => import('./components/StationDeduction
 const SystemTemplatesPanel = lazy(() => import('./components/SystemTemplatesPanel').then(m => ({ default: m.SystemTemplatesPanel })));
 const OverdueReviewPanel = lazy(() => import('./components/OverdueReviewPanel').then(m => ({ default: m.OverdueReviewPanel })));
 const PriceArchivePanel = lazy(() => import('./components/PriceArchivePanel').then(m => ({ default: m.PriceArchivePanel })));
+const RiderArchiveQueryPanel = lazy(() => import('./components/RiderArchiveQueryPanel').then(m => ({ default: m.RiderArchiveQueryPanel })));
 const AccountManagementPage = lazy(() => import('./components/AccountManagementPage').then(m => ({ default: m.AccountManagementPage })));
 const NoModuleAccessNotice = lazy(() => import('./components/AccountManagementPage').then(m => ({ default: m.NoModuleAccessNotice })));
 const GlobalConfigPage = lazy(() => import('./components/GlobalConfigPage').then(m => ({ default: m.GlobalConfigPage })));
@@ -636,6 +637,7 @@ function AuthenticatedWorkbench({
     batches: false,
     deductions: false,
     templates: false,
+    riderArchive: false,
     overdue: false,
     priceArchive: false,
     pickup: false,
@@ -647,8 +649,10 @@ function AuthenticatedWorkbench({
     if (payrollSubView === 'batches') mountedPanelsRef.current.batches = true;
     else if (payrollSubView === 'deductions') mountedPanelsRef.current.deductions = true;
     else if (payrollSubView === 'templates') mountedPanelsRef.current.templates = true;
-    else if (payrollSubView === 'overdue') mountedPanelsRef.current.overdue = true;
-    else if (payrollSubView === 'price-archive') mountedPanelsRef.current.priceArchive = true;
+  } else if (workspaceView === 'create' && taskKind === 'generate' && canReports) {
+    if (activeReportId === 'price_archive') mountedPanelsRef.current.priceArchive = true;
+    else if (activeReportId === 'overdue_review') mountedPanelsRef.current.overdue = true;
+    else mountedPanelsRef.current.riderArchive = true;
   } else if (workspaceView === 'pickup') {
     mountedPanelsRef.current.pickup = true;
   } else if (workspaceView === 'scheduled-tasks') {
@@ -869,19 +873,19 @@ function AuthenticatedWorkbench({
   } | null>(null);
 
   const handleNavigateGenerate = (cities: string[], start?: string, end?: string) => {
-    openReportModule('payment_binding');
+    openDownloadModule('fengshen');
     setDownloadPrefill({
       cities,
       start,
       end,
       datasets: ['payment_binding'],
-      taskKind: 'generate',
+      taskKind: 'download',
       token: Date.now(),
     });
     showToast(
       cities.length
-        ? `已带入 ${cities.length} 个城市至「业务报表 / 支付绑定」，请确认月份后生成`
-        : '已跳转至「业务报表 / 支付绑定」',
+        ? `已带入 ${cities.length} 个城市至「风神数据 / 支付绑定」，请确认月份后提交`
+        : '已跳转至「风神数据 / 支付绑定」',
       'info',
     );
   };
@@ -942,6 +946,7 @@ function AuthenticatedWorkbench({
       city: "",
       payrollSourceMode: "fengshen",
       payrollExcludeSeparation: true,
+      payrollMatchMode: "station_id",
       sourcePath: "./uploads",
       basePath: "",
       cities: [],
@@ -956,6 +961,7 @@ function AuthenticatedWorkbench({
         delete parsed.cycle;
         delete parsed.cycles;
         parsed.payrollSourceMode = restorePayrollSourceMode(parsed);
+        parsed.payrollMatchMode = parsed.payrollMatchMode === "id_only" ? "id_only" : "station_id";
         delete parsed.payrollSourceModeSelected;
         return { ...defaultState, ...parsed };
       } catch (e) {
@@ -2312,7 +2318,7 @@ function AuthenticatedWorkbench({
                 workspaceView === 'global-config' ||
                 (workspaceView === 'create' &&
                   ((taskKind === 'download' && !canCollection) ||
-                    (taskKind === 'generate' && !canReports))) ||
+                    taskKind === 'generate')) ||
                 (workspaceView !== 'history' && taskKind === 'payroll');
               const downloadCenterActive = !downloadCenterHidden;
               return (
@@ -2378,6 +2384,62 @@ function AuthenticatedWorkbench({
                 </section>
               );
             })()}
+            {/* 查询通道独立视图（骑手档案 / 价格档案 / 超期提审） */}
+            <section
+              className="wbx-route-stage"
+              aria-label="查询通道"
+              hidden={!(workspaceView === 'create' && taskKind === 'generate' && canReports)}
+              aria-hidden={!(workspaceView === 'create' && taskKind === 'generate' && canReports) || undefined}
+            >
+              {mountedPanels.riderArchive && (
+                <div
+                  className="wbx-route-stage"
+                  hidden={activeReportId !== 'rider_archive'}
+                  aria-hidden={activeReportId !== 'rider_archive' || undefined}
+                >
+                  <KeepAliveStage
+                    active={workspaceView === 'create' && taskKind === 'generate' && activeReportId === 'rider_archive'}
+                  >
+                    <RiderArchiveQueryPanel
+                      apiFetch={fetchWithAuth}
+                      active={workspaceView === 'create' && taskKind === 'generate' && activeReportId === 'rider_archive'}
+                    />
+                  </KeepAliveStage>
+                </div>
+              )}
+              {mountedPanels.priceArchive && (
+                <div
+                  className="wbx-route-stage"
+                  hidden={activeReportId !== 'price_archive'}
+                  aria-hidden={activeReportId !== 'price_archive' || undefined}
+                >
+                  <KeepAliveStage
+                    active={workspaceView === 'create' && taskKind === 'generate' && activeReportId === 'price_archive'}
+                  >
+                    <PriceArchivePanel
+                      apiFetch={fetchWithAuth}
+                      active={workspaceView === 'create' && taskKind === 'generate' && activeReportId === 'price_archive'}
+                    />
+                  </KeepAliveStage>
+                </div>
+              )}
+              {mountedPanels.overdue && (
+                <div
+                  className="wbx-route-stage"
+                  hidden={activeReportId !== 'overdue_review'}
+                  aria-hidden={activeReportId !== 'overdue_review' || undefined}
+                >
+                  <KeepAliveStage
+                    active={workspaceView === 'create' && taskKind === 'generate' && activeReportId === 'overdue_review'}
+                  >
+                    <OverdueReviewPanel
+                      apiFetch={fetchWithAuth}
+                      active={workspaceView === 'create' && taskKind === 'generate' && activeReportId === 'overdue_review'}
+                    />
+                  </KeepAliveStage>
+                </div>
+              )}
+            </section>
             {mountedPanels.pickup && (
               <section
                 className="wbx-route-stage"
@@ -2569,40 +2631,6 @@ function AuthenticatedWorkbench({
                           files.map(file => ({ file, relativePath: file.name })),
                         );
                       }}
-                    />
-                  </KeepAliveStage>
-                </div>
-              )}
-
-              {mountedPanels.overdue && (
-                <div
-                  className="wbx-route-stage"
-                  hidden={payrollSubView !== 'overdue'}
-                  aria-hidden={payrollSubView !== 'overdue' || undefined}
-                >
-                  <KeepAliveStage
-                    active={workspaceView === 'create' && taskKind === 'payroll' && payrollSubView === 'overdue'}
-                  >
-                    <OverdueReviewPanel
-                      apiFetch={fetchWithAuth}
-                      active={workspaceView === 'create' && taskKind === 'payroll' && payrollSubView === 'overdue'}
-                    />
-                  </KeepAliveStage>
-                </div>
-              )}
-
-              {mountedPanels.priceArchive && (
-                <div
-                  className="wbx-route-stage"
-                  hidden={payrollSubView !== 'price-archive'}
-                  aria-hidden={payrollSubView !== 'price-archive' || undefined}
-                >
-                  <KeepAliveStage
-                    active={workspaceView === 'create' && taskKind === 'payroll' && payrollSubView === 'price-archive'}
-                  >
-                    <PriceArchivePanel
-                      apiFetch={fetchWithAuth}
-                      active={workspaceView === 'create' && taskKind === 'payroll' && payrollSubView === 'price-archive'}
                     />
                   </KeepAliveStage>
                 </div>

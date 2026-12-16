@@ -12,10 +12,10 @@ import {
 } from '../src/lib/theme';
 import { HeaderThemeSwitcher } from '../src/components/HeaderThemeSwitcher';
 
-test('default theme preference is ink-ivory (云岩钴蓝)', () => {
-  assert.equal(DEFAULT_THEME_PREFERENCE, 'ink-ivory');
-  assert.equal(resolveTheme(DEFAULT_THEME_PREFERENCE, false), 'ink-ivory');
-  assert.equal(resolveTheme(DEFAULT_THEME_PREFERENCE, true), 'ink-ivory');
+test('default theme preference is alabaster (暖瓷雅灰)', () => {
+  assert.equal(DEFAULT_THEME_PREFERENCE, 'alabaster');
+  assert.equal(resolveTheme(DEFAULT_THEME_PREFERENCE, false), 'alabaster');
+  assert.equal(resolveTheme(DEFAULT_THEME_PREFERENCE, true), 'alabaster');
 });
 
 test('resolveTheme maps explicit themes directly and system by prefersDark', () => {
@@ -24,7 +24,7 @@ test('resolveTheme maps explicit themes directly and system by prefersDark', () 
     assert.equal(resolveTheme(theme, false), theme);
     assert.equal(resolveTheme(theme, true), theme);
   }
-  assert.equal(resolveTheme('system', false), 'ink-ivory');
+  assert.equal(resolveTheme('system', false), 'alabaster');
   assert.equal(resolveTheme('system', true), 'obsidian');
 });
 

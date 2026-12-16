@@ -42,6 +42,10 @@ def frozen_config(value,mode):
     value=value if isinstance(value,dict) else {}
     for key in ('enableInterceptor','enableCrossStationMerge','payrollExcludeSeparation'):
         if key in value and type(value[key]) is not bool:raise SourceError('核算选项必须为布尔值：'+key)
+    raw_match=value.get('payrollMatchMode','station_id')
+    if raw_match is None:raw_match='station_id'
+    if not isinstance(raw_match,str) or raw_match not in ('station_id','id_only'):
+        raise SourceError('匹配模式无效：仅支持 station_id 或 id_only')
     theme=dict(value['theme']) if isinstance(value.get('theme'),dict) else {}
     defaults={'msg_start':'开始核算','msg_awake':'正在准备核算环境','msg_empty':'本次没有其他资料',
               'msg_process':'正在处理 {wb_name}','msg_success':'{wb_name}处理完成','msg_final':'正在生成结果','msg_end':'核算完成'}
@@ -51,6 +55,7 @@ def frozen_config(value,mode):
             'enableInterceptor':bool(value.get('enableInterceptor',False)),
             'enableCrossStationMerge':bool(value.get('enableCrossStationMerge',False)),
             'payrollExcludeSeparation':value.get('payrollExcludeSeparation',True) is not False,
+            'payrollMatchMode':raw_match,
             'payrollSourceMode':mode,'action':'core'}
 
 
@@ -102,6 +107,7 @@ class PayrollQueue:
 
     def _public(self,task):
         value={k:v for k,v in task.items() if not k.startswith('_') and k not in ('wid','owner','config','source_path','template_path','stop_requested')}
+        value['match_mode']=(task.get('config') or {}).get('payrollMatchMode') or 'station_id'
         start=task.get('_started_clock');finish=task.get('_finished_clock')
         value['elapsed_seconds']=max(0,int((finish or time.time())-start)) if start else 0
         execution=(task.get('preparation') or {}).get('execution') or {}

@@ -151,7 +151,7 @@ export const PLATFORM_AUTH_REGISTRY: PlatformRegistryEntry[] = [
     scopeLabel: '个人独立',
     authMethodLabel: '账号密码 / 验证码直连',
     accent: 'sky',
-    usedByModules: ['风神数据', '支付绑定', '异常跟进', '问题单', '兼职核算'],
+    usedByModules: ['风神数据', '支付绑定', '异常跟进骑手', '问题单', '兼职核算'],
     description: '配送费、违规扣款、月度 UB 账单、骑手收薪绑定与考勤源表核心通道。',
     probeDefs: [
       { id: 'session', label: '主站会话', description: '风神系统基础登录凭证与会话状态' },
@@ -168,7 +168,7 @@ export const PLATFORM_AUTH_REGISTRY: PlatformRegistryEntry[] = [
     scopeLabel: '个人独立',
     authMethodLabel: '账号密码 / 钉钉扫码',
     accent: 'cyan',
-    usedByModules: ['蓝橙数据', '业务报表', '兼职核算', '佣金代领'],
+    usedByModules: ['蓝橙数据', '查询通道', '兼职核算', '佣金代领'],
     description: '蓝橙系统骑手档案、离职请假、兼全职变更、佣金代领与兼职价格档案采集通道。',
     probeDefs: [
       { id: 'session', label: '系统会话', description: '蓝橙后台登录凭证与会话有效性' },

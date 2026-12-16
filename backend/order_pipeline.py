@@ -25,7 +25,7 @@ from order_dates import natural_dates
 from order_sources import (prepare_order_slice, validate_slice, WAYBILL_COLUMNS,
                            VIOLATION_COLUMNS, file_hash, merge_slices, polars_frame_to_pandas)
 
-SCHEMA_VERSION = "orders-source-v2"
+SCHEMA_VERSION = "orders-source-v3"
 CACHE_SECONDS = 24 * 60 * 60
 CACHE_BATCH_BYTES = 200 * 1024 * 1024
 

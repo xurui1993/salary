@@ -200,7 +200,7 @@ const DATASET_LABELS: Record<string, string> = {
   invitation_records:'邀请记录（全量）',attendance_detail:'骑手出勤明细',baize_employees: '天津商翼', rider_daily: '日维度骑手分析（灯塔）', rider_archive: '骑手档案（灯塔）', detail_orders: '配送订单明细（灯塔）', detail_kesu: '配送客诉明细（灯塔）', detail_reviews: '配送评价明细（灯塔）', rider_order_detail: '骑手订单明细（灯塔）', xiaoxiang_attendance_detail: '骑手出勤明细合并（灯塔）', xiaoxiang_activity_site: '平台活动站维度（灯塔）', xiaoxiang_activity_person: '平台活动人维度（灯塔）', delivery_fee: '配送费', penalty: '违规扣款', rider_monthly: '风神骑手月度 UB 账单',
   receive_account: '骑手风神绑定', rider_detail: '骑手数据明细', rider_info: '骑手信息导出', fraud: '欺诈单', problem: '问题单',
   payment_binding: '支付绑定（生成表）', goods_rent: '物资租用登记',
-  abnormal_followup: '异常跟进（生成表）',
+  abnormal_followup: '异常跟进骑手（生成表）',
   abnormal_riders: '异常名单（生成表）',
 };
 const MONTHLY_DATASETS = new Set(['rider_monthly', 'receive_account']);
@@ -1050,7 +1050,10 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       if (kept.length > 0) {
         return kept.length === prev.length ? prev : kept;
       }
-      return allowedNames;
+      if (allowedSet.has('淘宝闪购')) {
+        return ['淘宝闪购'];
+      }
+      return [allowedNames[0]];
     });
   }, [availableMdrProjectNamesKey]);
 
@@ -1140,7 +1143,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     ? datasets.length > 0 &&
       !fengshenMissingCities &&
       (activePlatform !== 'lanorange_mdr' || groupedByPlatform.lanorange_mdr.length === 0 || (
-        cities.length > 0
+        (groupedByPlatform.lanorange_mdr.every(id => id === 'abnormal_riders') || cities.length > 0)
         && (!mdrNeedsMonths || activeSelectedMonths.length > 0 || lanorangeMonths.length > 0)
         && (!mdrCommissionOnly || (activeSelectedMonths.length > 0 ? activeSelectedMonths.length : lanorangeMonths.length) === 1)
       )) &&
@@ -1247,17 +1250,34 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       const pScope = getPlatformScope(plat);
 
       if (plat === 'lanorange_mdr') {
-        if (!cities.length) continue;
-        allPayloads.push({
-          task_kind: 'download',
-          cities,
-          datasets: platDatasets,
-          start: today,
-          end: today,
-          ...(mdrSelectedProjects.length > 0 ? { mdr_projects: mdrSelectedProjects } : {}),
-          ...(platDatasets.some(id => id === 'lcmdr_part_price' || id === 'lcmdr_commission_proxy')
-            ? { lanorange_months: resolvedLanorangeMonths } : {}),
-        });
+        const mdrRaw = platDatasets.filter(id => !isGenerator(id));
+        const mdrGen = platDatasets.filter(isGenerator);
+        if (mdrRaw.length > 0 && cities.length > 0) {
+          allPayloads.push({
+            task_kind: 'download',
+            cities,
+            datasets: mdrRaw,
+            start: today,
+            end: today,
+            ...(mdrSelectedProjects.length > 0 ? { mdr_projects: mdrSelectedProjects } : {}),
+            ...(mdrRaw.some(id => id === 'lcmdr_part_price' || id === 'lcmdr_commission_proxy')
+              ? { lanorange_months: resolvedLanorangeMonths } : {}),
+          });
+        }
+        if (mdrGen.length > 0) {
+          const mdrGenPayloads = buildUnifiedSubmissionPayloads({
+            selectedDatasets: mdrGen,
+            availableGenerators: options?.generators || [],
+            rawSelection: { task_kind: 'download', cities: ['全部城市'], datasets: [], start: today, end: today },
+            cities: ['全部城市'],
+            start: today,
+            end: today,
+            today,
+            excludeSeparation: false,
+            isGeneratorFn: isGenerator,
+          });
+          allPayloads.push(...(mdrGenPayloads as CreateSelection[]));
+        }
         continue;
       }
 
@@ -2435,13 +2455,19 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                       const filteredDatasets = visibleDatasets.filter(value =>
                         group === 'fengshen'
                           ? moduleAcceptsDataset(value.id, 'fengshen')
-                          : !isGenerator(value.id) && datasetGroup(value.id) === group,
+                          : group === 'lanorange_mdr'
+                            ? moduleAcceptsDataset(value.id, 'lanorange_mdr')
+                            : !isGenerator(value.id) && datasetGroup(value.id) === group,
                       );
                       const displayedDatasets = filteredDatasets;
                       const ids = displayedDatasets.map(value => value.id);
                       const allSelected = ids.length > 0 && ids.every(id => datasets.includes(id));
                       const selectedCount = datasets.filter(id =>
-                        group === 'fengshen' ? moduleAcceptsDataset(id, 'fengshen') : datasetGroup(id) === group,
+                        group === 'fengshen'
+                          ? moduleAcceptsDataset(id, 'fengshen')
+                          : group === 'lanorange_mdr'
+                            ? moduleAcceptsDataset(id, 'lanorange_mdr')
+                            : datasetGroup(id) === group,
                       ).length;
                       return (
                         <div key={group} className="wb-source-group">
@@ -2544,6 +2570,37 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                                 </HoverDetailCard>
                               );
                             };
+
+                            if (group === 'fengshen' || group === 'lanorange_mdr') {
+                              const rawItems = displayedDatasets.filter(item => !isGenerator(item.id));
+                              const genItems = displayedDatasets.filter(item => isGenerator(item.id));
+                              if (rawItems.length > 0 && genItems.length > 0) {
+                                return (
+                                  <div className="wbx-dc-subgroups">
+                                    <div className="wbx-dc-subgroup">
+                                      <div className="wbx-dc-subgroup__head">
+                                        <span>原始资料下载</span>
+                                        <small className="tabular-nums">{rawItems.length} 项 · 平台原始导出文件</small>
+                                      </div>
+                                      <div className="wbx-dc-grid">
+                                        {rawItems.map(renderDatasetCard)}
+                                      </div>
+                                    </div>
+                                    <div className="wbx-dc-subgroup">
+                                      <div className="wbx-dc-subgroup__head">
+                                        <span>专项成品生成</span>
+                                        <small className="tabular-nums">
+                                          {genItems.length} 项 · {group === 'lanorange_mdr' ? '固定全城全量汇总生成，可与原始资料同批提交' : '自动关联底层资料生成成品表，可与原始资料同批提交'}
+                                        </small>
+                                      </div>
+                                      <div className="wbx-dc-grid">
+                                        {genItems.map(renderDatasetCard)}
+                                      </div>
+                                    </div>
+                                  </div>
+                                );
+                              }
+                            }
 
                             if (group === 'xiaoxiang') {
                               const datedItems = displayedDatasets.filter(item => !isRiderArchive(item.id));

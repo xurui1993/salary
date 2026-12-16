@@ -8,6 +8,7 @@ export function isDownloadProxyPath(pathname: string): boolean {
     const decoded = decodeURIComponent(pathname.split("?", 1)[0]);
     return decoded === PREFIX || decoded.startsWith(PREFIX + "/")
       || decoded === '/api/run' || decoded.startsWith('/api/parttime/')
+      || decoded === '/api/query' || decoded.startsWith('/api/query/')
       || decoded === '/api/workbench' || decoded.startsWith('/api/workbench/')
       || decoded === '/api/auth' || decoded.startsWith('/api/auth/')
       || decoded === '/api/admin' || decoded.startsWith('/api/admin/');

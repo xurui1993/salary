@@ -135,9 +135,9 @@ export function WorkbenchDatePicker({
     const vh = window.innerHeight;
     const margin = 12;
     const gap = 7;
-    const measuredW = popoverRef.current?.offsetWidth || 318;
+    const measuredW = popoverRef.current?.offsetWidth || 288;
     const popW = Math.min(measuredW, vw - margin * 2);
-    const popH = popoverRef.current?.offsetHeight || 390;
+    const popH = popoverRef.current?.offsetHeight || 330;
 
     let left = align === 'right' ? rect.right - popW : rect.left;
     if (left + popW > vw - margin) {
@@ -560,33 +560,54 @@ export function WorkbenchDatePicker({
 
           {((mode === 'date' && (rangeStart || rangeEnd)) || mode === 'range') && (
             <div className="wb-dp-range-banner">
-              <div className="wb-dp-range-info">
-                <span
-                  className={`wb-dp-role-pill ${
-                    mode === 'range'
-                      ? pickingStep === 'end'
-                        ? 'is-end'
-                        : 'is-start'
-                      : rangeRole === 'end'
-                        ? 'is-end'
-                        : 'is-start'
+              <div className="wb-dp-range-steps">
+                <button
+                  type="button"
+                  disabled={mode !== 'range'}
+                  title={mode === 'range' ? '点击重选开始日' : undefined}
+                  onClick={() => {
+                    if (mode === 'range') {
+                      setPickingStep('start');
+                      setHoverDate('');
+                    }
+                  }}
+                  className={`wb-dp-step-chip ${
+                    (mode === 'range' ? pickingStep === 'start' : rangeRole !== 'end')
+                      ? 'is-active'
+                      : ''
                   }`}
                 >
-                  {mode === 'range'
-                    ? pickingStep === 'end'
-                      ? '请点选结束日'
-                      : '请点选开始日'
-                    : rangeRole === 'end'
-                      ? '结束'
-                      : '开始'}
-                </span>
-                <span className="wb-dp-range-text">
-                  {effectiveRangeStart || '—'}{' '}
-                  <span className="wb-dp-range-arrow">→</span>{' '}
-                  {effectiveRangeEnd || '—'}
-                </span>
+                  <span className="wb-dp-step-dot" aria-hidden="true">起</span>
+                  <span className="wb-dp-step-val tabular-nums">
+                    {effectiveRangeStart || '选开始日'}
+                  </span>
+                </button>
+                <span className="wb-dp-range-arrow" aria-hidden="true">→</span>
+                <button
+                  type="button"
+                  disabled={mode !== 'range' || !rangeStart}
+                  title={mode === 'range' ? '点击选择结束日' : undefined}
+                  onClick={() => {
+                    if (mode === 'range' && rangeStart) {
+                      setPickingStep('end');
+                      setHoverDate('');
+                    }
+                  }}
+                  className={`wb-dp-step-chip ${
+                    (mode === 'range' ? pickingStep === 'end' : rangeRole === 'end')
+                      ? 'is-active'
+                      : ''
+                  }`}
+                >
+                  <span className="wb-dp-step-dot" aria-hidden="true">止</span>
+                  <span className="wb-dp-step-val tabular-nums">
+                    {mode === 'range' && pickingStep === 'end' && !hoverDate
+                      ? '点选结束日'
+                      : effectiveRangeEnd || '选结束日'}
+                  </span>
+                </button>
               </div>
-              {spanDays !== null && <span className="wb-dp-span-badge">共 {spanDays} 天</span>}
+              {spanDays !== null && <span className="wb-dp-span-badge tabular-nums">{spanDays}天</span>}
             </div>
           )}
 
@@ -636,10 +657,27 @@ export function WorkbenchDatePicker({
                 }}
               >
                 {dayCells.map(cell => {
+                  const isRangeSingle = Boolean(cell.isRangeStart && cell.isRangeEnd);
                   const isSelectedCell =
                     mode === 'range'
                       ? cell.isRangeStart || cell.isRangeEnd
                       : cell.isSelected;
+                  const isHoverPreview = Boolean(
+                    mode === 'range' &&
+                      pickingStep === 'end' &&
+                      hoverDate &&
+                      (cell.isInRange || cell.isRangeStart || cell.isRangeEnd),
+                  );
+                  const edgeTag =
+                    mode === 'range' || rangeStart || rangeEnd
+                      ? isRangeSingle
+                        ? '起止'
+                        : cell.isRangeStart
+                          ? '起'
+                          : cell.isRangeEnd
+                            ? '止'
+                            : ''
+                      : '';
                   return (
                     <button
                       key={cell.dateStr}
@@ -659,17 +697,27 @@ export function WorkbenchDatePicker({
                         cell.isWeekend && cell.inCurrentMonth ? 'is-weekend' : '',
                         cell.isToday ? 'is-today' : '',
                         isSelectedCell ? 'is-selected' : '',
+                        cell.isRangeStart ? 'is-range-start' : '',
+                        cell.isRangeEnd ? 'is-range-end' : '',
+                        isRangeSingle ? 'is-range-single' : '',
                         !isSelectedCell && (cell.isRangeStart || cell.isRangeEnd)
                           ? 'is-range-edge'
                           : '',
                         cell.isInRange && !isSelectedCell ? 'is-in-range' : '',
+                        isHoverPreview ? 'is-hover-preview' : '',
                         cell.isDisabled ? 'is-disabled' : '',
                       ]
                         .filter(Boolean)
                         .join(' ')}
                     >
                       <span className="wb-dp-day-num">{cell.day}</span>
-                      {cell.isToday && <i className="wb-dp-today-dot" aria-hidden="true" />}
+                      {edgeTag ? (
+                        <span className="wb-dp-day-tag" aria-hidden="true">
+                          {edgeTag}
+                        </span>
+                      ) : (
+                        cell.isToday && <i className="wb-dp-today-dot" aria-hidden="true" />
+                      )}
                     </button>
                   );
                 })}

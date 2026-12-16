@@ -138,6 +138,8 @@ from scheduled_downloads import router as scheduled_downloads_router
 app.include_router(scheduled_downloads_router)
 from lanorange_overdue_review import router as overdue_review_router
 app.include_router(overdue_review_router)
+from lanorange_rider_archive import router as rider_archive_router
+app.include_router(rider_archive_router)
 from payroll_post_actions import router as payroll_post_actions_router
 app.include_router(payroll_post_actions_router)
 
@@ -157,6 +159,7 @@ class ConfigRequest(BaseModel):
     payrollSourceMode: str = "fengshen"
     payrollOnlySeparation: bool = False
     payrollExcludeSeparation: bool = True
+    payrollMatchMode: str = "station_id"
     payrollPreparationId: str = ""
     preparationOnly: bool = False
     deductionConfigVersion: str = ""

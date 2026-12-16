@@ -28,15 +28,15 @@ export const DOWNLOAD_PLATFORMS: Array<{
   {
     id: 'fengshen',
     ...moduleLabels('fengshen'),
-    badgeLabel: '闪购账单、考勤与天津商翼',
-    desc: '配送费、违规扣款、UB账单、风控运单、考勤源表及天津商翼员工档案采集',
+    badgeLabel: '闪购账单、考勤、专项成品与天津商翼',
+    desc: '配送费、违规扣款、UB账单、风控运单、考勤源表、支付绑定、异常跟进骑手、问题单及天津商翼采集',
     iconKey: 'compass',
   },
   {
     id: 'lanorange_mdr',
     ...moduleLabels('lanorange_mdr'),
     badgeLabel: '蓝橙系统',
-    desc: '骑手档案、离职请假、兼全职变更、佣金代领与兼职价格档案原始导出',
+    desc: '骑手档案、离职请假、兼全职变更、佣金代领、兼职价格档案及异常名单导出',
     iconKey: 'building-2',
   },
   {
@@ -49,16 +49,17 @@ export const DOWNLOAD_PLATFORMS: Array<{
 ];
 
 export function moduleAcceptsDataset(id: string, platform: DownloadPlatform): boolean {
-  if (inferTaskKind([id]) !== 'download') return false;
   if (platform === 'fengshen') return datasetGroup(id) === 'fengshen' || isBaize(id);
+  if (platform === 'lanorange_mdr') return datasetGroup(id) === 'lanorange_mdr';
   if (platform === 'payout') return isBaize(id);
+  if (inferTaskKind([id]) !== 'download') return false;
   return datasetGroup(id) === platform;
 }
 
 export function inferDatasetPlatform(id: string): DownloadPlatform {
   if (isBaize(id)) return 'fengshen';
   if (datasetGroup(id) === 'xiaoxiang') return 'xiaoxiang';
-  if (!isGenerator(id) && datasetGroup(id) === 'lanorange_mdr') return 'lanorange_mdr';
+  if (datasetGroup(id) === 'lanorange_mdr') return 'lanorange_mdr';
   return 'fengshen';
 }
 
@@ -129,6 +130,18 @@ export function computeDynamicScopeRequirements(
   }
 
   if (platform === 'lanorange_mdr') {
+    const abnormalOnly = platformDatasets.every(id => id === 'abnormal_riders');
+    if (abnormalOnly) {
+      return {
+        hasSelection: true,
+        needsCity: false,
+        cityOptional: false,
+        needsDate: false,
+        needsSeparationRule: false,
+        autoScopeBadge: '全城全量 · 自动汇总',
+        autoScopeDesc: '「异常名单」固定按全部授权城市全量汇总蓝橙离职、请假与骑手档案，无需选择城市与月份。',
+      };
+    }
     const needsDate = platformDatasets.some(id => id === 'lcmdr_part_price' || id === 'lcmdr_commission_proxy');
     return {
       hasSelection: true,

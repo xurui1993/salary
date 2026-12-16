@@ -1,11 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
-  Building2,
   CalendarRange,
   Check,
   Copy,
-  Database,
   Download,
   KeyRound,
   Loader2,
@@ -52,6 +50,24 @@ interface PriceArchivePanelProps {
   active?: boolean;
 }
 
+const DEFAULT_SETTLEMENT_CYCLES = ['月结', '半月结', '周结', '日结'] as const;
+
+function mergeSettlementCycles(...groups: Array<readonly string[] | undefined>): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const group of [DEFAULT_SETTLEMENT_CYCLES, ...groups]) {
+    if (!group) continue;
+    for (const raw of group) {
+      const val = String(raw || '').trim();
+      if (val && !seen.has(val)) {
+        seen.add(val);
+        result.push(val);
+      }
+    }
+  }
+  return result;
+}
+
 function defaultPrevMonth(): string {
   const now = new Date();
   const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
@@ -76,6 +92,7 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
 
   const [cities, setCities] = useState<FilterOptionCity[]>([]);
   const [projects, setProjects] = useState<FilterOptionProject[]>([]);
+  const [settlementCycles, setSettlementCycles] = useState<string[]>([...DEFAULT_SETTLEMENT_CYCLES]);
 
   const [items, setItems] = useState<PriceArchiveItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -101,6 +118,9 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
       const data = await res.json();
       if (Array.isArray(data.cities)) setCities(data.cities);
       if (Array.isArray(data.projects)) setProjects(data.projects);
+      if (Array.isArray(data.settlement_cycles)) {
+        setSettlementCycles(prev => mergeSettlementCycles(prev, data.settlement_cycles));
+      }
       optionsLoadedRef.current = true;
     } catch {
       /* ignore optional dropdown load error */
@@ -153,8 +173,16 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
         if (!res.ok) {
           throw new Error(typeof data.detail === 'string' ? data.detail : '查询兼职价格档案失败');
         }
-        setItems(Array.isArray(data.items) ? data.items : []);
+        const nextItems: PriceArchiveItem[] = Array.isArray(data.items) ? data.items : [];
+        setItems(nextItems);
         setTotal(Number(data.total || 0));
+        const itemCycles = nextItems
+          .map(it => String(it.settlementCycle || '').trim())
+          .filter(Boolean);
+        const serverCycles = Array.isArray(data.settlement_cycles) ? data.settlement_cycles : [];
+        if (itemCycles.length || serverCycles.length) {
+          setSettlementCycles(prev => mergeSettlementCycles(prev, serverCycles, itemCycles));
+        }
         if (data.start_date && data.end_date) {
           setDateRangeText(`${data.start_date} 至 ${data.end_date}`);
         }
@@ -218,6 +246,7 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
     setNotice('');
     try {
       const cityName = cities.find(c => c.id === cityId)?.name || '';
+      const projectName = projects.find(p => p.code === projectCode)?.name || '';
       const res = await apiFetch('/api/parttime/price-archive/export', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -226,6 +255,7 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
           city_id: cityId,
           city_name: cityName,
           project_code: projectCode,
+          project_name: projectName,
           settlement_cycle: settlementCycle,
           keyword: keyword.trim(),
         }),
@@ -256,8 +286,6 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
   };
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  const selectedCityName = cities.find(c => c.id === cityId)?.name || '全部城市';
-  const selectedProjectName = projects.find(p => p.code === projectCode)?.name || '全部项目';
   const hasFilters = Boolean(cityId || projectCode || settlementCycle || keyword.trim());
 
   return (
@@ -273,6 +301,9 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
               <div className="pa-header__title-row">
                 <h2>兼职价格档案</h2>
                 <span className="pa-badge pa-badge--source">蓝橙实时直连</span>
+                <span className="pa-meta-pill is-primary tabular-nums">
+                  匹配 <strong>{total.toLocaleString()}</strong> 条
+                </span>
                 {dateRangeText && (
                   <span className="pa-badge pa-badge--range tabular-nums">
                     <CalendarRange size={11.5} aria-hidden="true" />
@@ -305,46 +336,6 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
             </button>
           </div>
         </header>
-
-        {/* 轻量摘要指标条 */}
-        <div className="pa-kpi-strip">
-          <div className="pa-kpi">
-            <span className="pa-kpi__icon is-primary" aria-hidden="true">
-              <Database size={14} />
-            </span>
-            <div>
-              <div className="pa-kpi__label">匹配记录</div>
-              <div className="pa-kpi__value tabular-nums">
-                {total.toLocaleString()}
-                <small>条</small>
-              </div>
-            </div>
-          </div>
-          <div className="pa-kpi">
-            <span className="pa-kpi__icon is-accent" aria-hidden="true">
-              <CalendarRange size={14} />
-            </span>
-            <div>
-              <div className="pa-kpi__label">查询月份</div>
-              <div className="pa-kpi__value tabular-nums">
-                {month || '未指定'}
-                <small>{settlementCycle || '全部周期'}</small>
-              </div>
-            </div>
-          </div>
-          <div className="pa-kpi">
-            <span className="pa-kpi__icon is-neutral" aria-hidden="true">
-              <Building2 size={14} />
-            </span>
-            <div>
-              <div className="pa-kpi__label">城市与项目范围</div>
-              <div className="pa-kpi__value">
-                {selectedCityName}
-                <small>· {selectedProjectName}</small>
-              </div>
-            </div>
-          </div>
-        </div>
 
         {/* 精致筛选工具栏 */}
         <form onSubmit={handleSearch} className="pa-toolbar">
@@ -414,8 +405,11 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
               className="pa-select pa-select--sm"
             >
               <option value="">全部周期</option>
-              <option value="月结">月结</option>
-              <option value="半月结">半月结</option>
+              {settlementCycles.map(cycle => (
+                <option key={cycle} value={cycle}>
+                  {cycle}
+                </option>
+              ))}
             </select>
           </div>
 

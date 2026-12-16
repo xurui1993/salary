@@ -28,6 +28,8 @@ from datetime import datetime
 import problem_deductions
 import rider_identity
 from price_matching import UniqueNamePrices, match_daily_price, price_rider_column, record_daily_name
+from station_names import (build_applicant_match_mask, clean_station_cell,
+                           find_station_column_index, normalize_match_mode)
 
 # 小象超市「站点关键字匹配」映射表
 # 日维度单量所属站点(完整名) -> 价格档案站点名称(短名)
@@ -266,6 +268,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
         log_callback(f"{prefix} {msg}\n", level)
 
     global_df_delivery = None
+    match_mode = normalize_match_mode(kwargs.get("match_mode", "station_id"))
     _deferred_delivery = None
     _delivery_team_id_map = {}
     # 模板自动采集流程的可选补充资料规则；默认保留其他入口原有行为。
@@ -867,17 +870,22 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                         df_apply.iat[_idx, _ci] = _info[_key]
             log(f"-> 🎯 骑手档案身份补全: {len(archive_identity)} 个骑手档案已载入", "INFO")
 
+        valid_apply_sites_by_rider_date = {}
         for row in df_apply.itertuples(index=False):
             try:
-                team_name = str(row[team_idx]).strip()
+                team_name = clean_station_cell(row[team_idx])
                 rider_id = str(row[rider_id_idx]).replace('.0', '').strip()
                 rider_name = str(row[rider_name_idx]).strip()
                 date_range = pd.date_range(row[start_date_idx], row[end_date_idx])
-                for d in date_range: valid_riders_dates.add(f"{rider_id}|{d.strftime('%Y-%m-%d')}")
+                for d in date_range:
+                    d_str = d.strftime('%Y-%m-%d')
+                    valid_riders_dates.add(f"{rider_id}|{d_str}")
+                    valid_apply_sites_by_rider_date.setdefault((rider_id, d_str), set()).add(team_name)
             except:
                 continue
 
         apply_riders_count = len(df_apply.iloc[:, rider_id_idx].dropna().unique())
+        log(f"-> 🎯 申请名单匹配模式: {'仅ID匹配（骑手ID+日期）' if match_mode == 'id_only' else '站点+ID匹配（申请名单站点+骑手ID+日期）'}", "INFO")
         log(f"历史快照读取完毕，缓冲池包含 {apply_riders_count} 个活动实体（拦截日志记录 {len(valid_riders_dates)} 次）！")
         progress_callback(0.15, "历史快照读取完毕，缓冲池已建立...")
 
@@ -1702,7 +1710,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                         date_list = [_norm_date(x)[:10] for x in d_vals]
                     
                         col_names_str = [str(c).lower() for c in df_source.columns]
-                        team_col_idx = next((i for i, c in enumerate(col_names_str) if "团队" in c), -1)
+                        team_col_idx = find_station_column_index(df_source.columns)
                         name_col_idx = next((i for i, c in enumerate(col_names_str) if "姓名" in c or ("名称" in c and "骑手" in c)), -1)
 
                         # Check name uniqueness before filtering out non-applicants.
@@ -1714,8 +1722,15 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                                 if _dn_key not in _seen_dn:
                                     _seen_dn.add(_dn_key)
                                     record_daily_name(source_name_riders, date, team, name, rid)
-                        _get_vset = _valid_dates_by_rider.get
-                        mask_valid = [d in _get_vset(r, _empty_date_set) for r, d in zip(rider_list, date_list)]
+                        site_vals = df_source.iloc[:, team_col_idx].values if team_col_idx >= 0 else None
+                        mask_valid = build_applicant_match_mask(
+                            rider_list,
+                            date_list,
+                            site_vals,
+                            valid_apply_sites_by_rider_date,
+                            _valid_dates_by_rider,
+                            match_mode=match_mode,
+                        )
                         df_source = df_source.loc[mask_valid].copy()
                     except Exception as e:
                         log(f"拦截点: 数据流水线捕获错误 {str(e)}", "WARN")

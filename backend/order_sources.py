@@ -95,11 +95,13 @@ def _large_xlsx_is_simple(path):
     return True
 
 
-def _read_xlsx_polars(path, required, checkpoint=None, optional=()):
-    """Read only the agreed columns through Rust calamine in a single pass.
+def _read_xlsx_polars(path, required, checkpoint=None, optional=(), columns_only=False):
+    """Read columns through Rust calamine in a single pass.
 
     Every value stays text: IDs and timestamps must not be coerced by Excel
-    type inference. Complex files fall back to the guarded readers below.
+    type inference. When columns_only is False, all original columns are
+    retained in their exact original order. Complex files fall back to the
+    guarded readers below.
     """
     import fastexcel
     import polars as pl
@@ -115,11 +117,17 @@ def _read_xlsx_polars(path, required, checkpoint=None, optional=()):
             if checkpoint is not None:
                 checkpoint()
             try:
-                sheet = excel.load_sheet(
-                    sheet_name,
-                    use_columns=lambda col: col.name in selected_columns,
-                    dtypes="string",
-                )
+                if columns_only:
+                    sheet = excel.load_sheet(
+                        sheet_name,
+                        use_columns=lambda col: col.name in selected_columns,
+                        dtypes="string",
+                    )
+                else:
+                    sheet = excel.load_sheet(
+                        sheet_name,
+                        dtypes="string",
+                    )
             except Exception:
                 continue
             frame = sheet.to_polars()
@@ -127,7 +135,10 @@ def _read_xlsx_polars(path, required, checkpoint=None, optional=()):
                 continue
             if len(set(frame.columns)) != len(frame.columns):
                 return None
-            frame = frame.select(sorted(frame.columns))
+            if any(not str(col or "").strip() for col in frame.columns):
+                return None
+            if columns_only:
+                frame = frame.select(sorted(frame.columns))
             frame = frame.with_columns([
                 pl.col(column).cast(pl.Utf8, strict=False).str.strip_chars()
                 for column in frame.columns
@@ -160,7 +171,7 @@ def read_table(path, required, *, checkpoint=None, columns_only=False, optional=
                 except UnicodeDecodeError:
                     continue
         elif path.suffix.lower() == ".xlsx":
-            polars_frame = (_read_xlsx_polars(path, required, checkpoint, optional)
+            polars_frame = (_read_xlsx_polars(path, required, checkpoint, optional, columns_only=columns_only)
                             if path.stat().st_size > POLARS_MIN_FILE_BYTES else None)
             if polars_frame is not None:
                 candidates = [polars_frame]
@@ -313,7 +324,8 @@ def prepare_order_slice(download, raw, plan, start, end, include_violations, *, 
         if (not isinstance(proof, dict) or proof.get("path") != paths[key] or not path.is_file()
                 or proof.get("bytes") != path.stat().st_size or proof.get("sha256") != file_hash(path)):
             raise BillCollectionError("本批原始文件完整性校验失败")
-        frame, frame_dates = validate_slice(read_table(path, required, checkpoint=checkpoint, columns_only=True,
+        frame, frame_dates = validate_slice(read_table(path, required, checkpoint=checkpoint,
+                                                       columns_only=(key == "violations"),
                                                        optional=OPTIONAL_WAYBILL_COLUMNS if key == "waybills" else ()),
                                             request, date_column, id_columns, with_dates=True)
         frames.append(frame)
