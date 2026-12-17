@@ -29,6 +29,8 @@ def collect(folder,state,manager):
         destination=folder/'input'/'usable';destination.mkdir(parents=True,exist_ok=True)
         if old.get('status') == 'ready' and old.get('reused_backup'):
             continue
+        if kind == 'payment_binding' and state.get('skip_baize') and old.get('status') == 'omitted':
+            continue
         for obsolete in destination.glob(LABELS[kind]+'*'):
             if obsolete.is_file() and not obsolete.is_symlink():obsolete.unlink()
         parts=[];reasons=[]
@@ -67,7 +69,7 @@ def collect(folder,state,manager):
         if kind != 'payment_binding' and _try_reuse_historical_backup(folder, state, kind, usable_dir=destination, reason='风神实时抓取未返回可用资料'):
             continue
         note=input_note(reasons)
-        mandatory_kind = kind == 'delivery_fee' or (state.get('mode') == 'fengshen' and kind == 'payment_binding')
+        mandatory_kind = kind == 'delivery_fee' or (state.get('mode') == 'fengshen' and kind == 'payment_binding' and not state.get('skip_baize'))
         state['items'][kind]={'label':old['label'],'status':'unavailable' if mandatory_kind else 'omitted',
                               'note':note}
         message=f"【{old['label']}】{note}"
@@ -97,7 +99,7 @@ def inputs(folder,state):
         if not path.is_relative_to(base):raise ValueError()
         validate_upload(path,'delivery_fee',readability_only=True)
     except Exception:raise SourceError('模板或配送费无法读取，本次任务结束') from None
-    if state.get('mode') == 'fengshen':
+    if state.get('mode') == 'fengshen' and not state.get('skip_baize'):
         binding_item = state['items'].get('payment_binding') or {}
         if binding_item.get('status') != 'ready' or not binding_item.get('file'):
             reason = binding_item.get('note') or binding_item.get('error') or '实时抓取失败'

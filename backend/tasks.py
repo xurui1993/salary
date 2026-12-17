@@ -119,22 +119,70 @@ async def run_remove_problem_orders_gen(salary_file, problem_file):
 
         ws_wtd = wb["问题单"]
 
+        # 扫描前 5 行定位表头行，兼容空表与非第 1 行表头
+        header_row_idx = -1
+        first_non_empty_headers = []
         type_col_idx, order_col_idx, is_rm_col_idx, reason_col_idx, deduct_col_idx = -1, -1, -1, -1, -1
-        for c in range(1, ws_wtd.max_column + 1):
-            val = str(ws_wtd.cell(row=1, column=c).value or "").strip()
-            if val in ["类型", "问题单类型"]: type_col_idx = c
-            elif any(kw in val for kw in ["运单", "订单", "单号"]): order_col_idx = c
-            elif "是否剔除" in val: is_rm_col_idx = c
-            elif "剔除原因" in val: reason_col_idx = c
-            elif "扣款金额" in val: deduct_col_idx = c
+        scan_limit = min(5, ws_wtd.max_row or 0)
+        for r_idx in range(1, scan_limit + 1):
+            row_vals = [str(ws_wtd.cell(row=r_idx, column=c).value or "").strip() for c in range(1, (ws_wtd.max_column or 0) + 1)]
+            non_empty = [v for v in row_vals if v]
+            if not non_empty:
+                continue
+            if not first_non_empty_headers:
+                first_non_empty_headers = non_empty
+            t_i = o_i = r_i = rs_i = d_i = -1
+            for c_offset, val in enumerate(row_vals, start=1):
+                if val in ["类型", "问题单类型"]:
+                    t_i = c_offset
+                elif any(kw in val for kw in ["运单", "订单", "单号"]):
+                    o_i = c_offset
+                elif "是否剔除" in val:
+                    r_i = c_offset
+                elif "剔除原因" in val:
+                    rs_i = c_offset
+                elif "扣款金额" in val:
+                    d_i = c_offset
+            matched_cnt = sum(1 for x in (t_i, o_i, r_i, rs_i) if x != -1)
+            if matched_cnt >= 2:
+                header_row_idx = r_idx
+                type_col_idx, order_col_idx, is_rm_col_idx, reason_col_idx, deduct_col_idx = t_i, o_i, r_i, rs_i, d_i
+                if matched_cnt == 4:
+                    break
 
-        if -1 in [type_col_idx, order_col_idx, is_rm_col_idx, reason_col_idx]:
-            yield create_log_event(">>> [错误] 工资表【问题单】子表缺少必要的匹配列！", "ERROR")
-            yield create_finish_event("error", "缺少匹配列")
+        if not first_non_empty_headers:
+            note_reason = ""
+            if "核算资料说明" in wb.sheetnames:
+                ws_note = wb["核算资料说明"]
+                for nr in ws_note.iter_rows(min_row=1, max_row=min(30, ws_note.max_row or 0), values_only=True):
+                    cells = [str(v).strip() for v in nr if v is not None and str(v).strip()]
+                    if cells and cells[0] == "问题单":
+                        note_reason = " — ".join(cells[1:3])
+                        break
+            detail = f"（核算资料说明：{note_reason}）" if note_reason else ""
+            msg = f"工资表【问题单】子表为空，本批次核算时未包含问题单数据{detail}，无需/无法执行问题单剔除。请核对是否选错批次，或补齐问题单资料后重新核算。"
+            yield create_log_event(f">>> [错误] {msg}", "ERROR")
+            yield create_finish_event("error", msg)
+            return
+
+        missing_cols = []
+        if type_col_idx == -1:
+            missing_cols.append("类型/问题单类型")
+        if order_col_idx == -1:
+            missing_cols.append("运单号")
+        if is_rm_col_idx == -1:
+            missing_cols.append("是否剔除")
+        if reason_col_idx == -1:
+            missing_cols.append("剔除原因")
+        if missing_cols:
+            found_preview = "、".join(first_non_empty_headers[:12])
+            msg = f"工资表【问题单】子表缺少必要匹配列（缺少：{'、'.join(missing_cols)}；当前表头：{found_preview}）"
+            yield create_log_event(f">>> [错误] {msg}", "ERROR")
+            yield create_finish_event("error", msg)
             return
 
         update_count = 0
-        for r in range(2, ws_wtd.max_row + 1):
+        for r in range(header_row_idx + 1, ws_wtd.max_row + 1):
             c_type = str(ws_wtd.cell(row=r, column=type_col_idx).value or "").strip()
             c_order = str(ws_wtd.cell(row=r, column=order_col_idx).value or "").replace('.0', '').strip().lstrip("'")
 
@@ -245,9 +293,13 @@ async def run_raise_price_gen(salary_file, price_file):
             except: pass
             return s
 
+        from fengshen_processor import XIAOXIANG_STATION_KEYWORD_MAP
+        from price_matching import record_price_station, resolve_price_station
+
         price_mapping_idcard = {}
         price_mapping_id = {}
         price_mapping_name = {}
+        price_site_by_date_core = {}
 
         for _, r in df_price.iterrows():
             try:
@@ -257,7 +309,8 @@ async def run_raise_price_gen(salary_file, price_file):
                 idcard_val = str(r.iloc[idcard_idx]).strip().upper() if idcard_idx is not None else ""
                 r_id = str(r.iloc[rider_id_idx]).replace('.0', '').strip() if rider_id_idx < len(r) else ""
                 r_name = str(r.iloc[rider_name_idx]).strip() if rider_name_idx < len(r) else ""
-                
+
+                record_price_station(price_site_by_date_core, date_val, station_val)
                 if idcard_val: price_mapping_idcard[f"{date_val}_{station_val}_{idcard_val}"] = price_val
                 if r_id: price_mapping_id[f"{date_val}_{station_val}_{r_id}"] = price_val
                 if r_name: price_mapping_name[f"{date_val}_{station_val}_{r_name}"] = price_val
@@ -281,6 +334,7 @@ async def run_raise_price_gen(salary_file, price_file):
                 price_mapping_idcard,
                 price_mapping_id,
                 price_mapping_name,
+                price_site_by_date_core=price_site_by_date_core,
             )
             if not ok_fast:
                 yield create_log_event(f">>> [错误] {fast_msg}", "ERROR")
@@ -294,12 +348,13 @@ async def run_raise_price_gen(salary_file, price_file):
             return
 
         wb = openpyxl.load_workbook(salary_file)
-        if "日单量" not in wb.sheetnames or "配送所得表" not in wb.sheetnames:
-            yield create_log_event(">>> [错误] 目标工资表缺少必要的【日单量】或【配送所得表】子表！", "ERROR")
+        daily_sheet_name = "日单量" if "日单量" in wb.sheetnames else ("蓝橙单价报备" if "蓝橙单价报备" in wb.sheetnames else "")
+        if not daily_sheet_name or "配送所得表" not in wb.sheetnames:
+            yield create_log_event(">>> [错误] 目标工资表缺少必要的【日单量/蓝橙单价报备】或【配送所得表】子表！", "ERROR")
             yield create_finish_event("error", "工资表缺少必选子表")
             return
 
-        ws_daily = wb["日单量"]
+        ws_daily = wb[daily_sheet_name]
         from copy import copy as _copy_style
         from openpyxl.styles import Font as _Font, PatternFill
 
@@ -356,12 +411,19 @@ async def run_raise_price_gen(salary_file, price_file):
         
         # 寻找列索引
         header_vals = [str(ws_daily.cell(row=1, column=c).value or "").strip() for c in range(1, ws_daily.max_column + 1)]
-        date_col = next((i+1 for i, c in enumerate(header_vals) if '账单' in c or '时间' in c or '列' in c and i==0), 1)
-        team_col = next((i+1 for i, c in enumerate(header_vals) if '团队名称' in c), next((i+1 for i, c in enumerate(header_vals) if ('团队' in c and 'id' not in c.lower()) or ('列' in c and i==1)), 2))
+        date_col = next((i+1 for i, c in enumerate(header_vals) if '日期' in c or '账单' in c or '时间' in c or ('列' in c and i==0)), 1)
+        team_col = next(
+            (i+1 for i, c in enumerate(header_vals) if c in ('团队名称', '站点名称', '所属站点', '配送站点ID')),
+            next((i+1 for i, c in enumerate(header_vals) if '团队名称' in c or '站点' in c or ('团队' in c and 'id' not in c.lower()) or ('列' in c and i==1)), 2),
+        )
         idcard_col = next((i+1 for i, c in enumerate(header_vals) if '身份证' in c or '证件' in c), None)
-        id_col = next((i+1 for i, c in enumerate(header_vals) if 'id' in c.lower() or '编号' in c or '列' in c and i==2), 3)
-        name_col = next((i+1 for i, c in enumerate(header_vals) if '名' in c and ('骑手' in c or '员工' in c) or '列' in c and i==3), 4)
+        id_col = next(
+            (i+1 for i, c in enumerate(header_vals) if c.lower() in ('骑手id', '员工id', '风神骑手id')),
+            next((i+1 for i, c in enumerate(header_vals) if ('id' in c.lower() or '编号' in c) and '站点' not in c and '团队' not in c), 3),
+        )
+        name_col = next((i+1 for i, c in enumerate(header_vals) if ('名' in c and ('骑手' in c or '员工' in c)) or c == '姓名' or ('列' in c and i==3)), 4)
         price_col = next((i+1 for i, c in enumerate(header_vals) if '价格' in c or '单价' in c or '蓝橙' in c), 9)
+        strategy_col = next((i+1 for i, c in enumerate(header_vals) if '匹配策略' in c), None)
 
         rider_prices_dict = defaultdict(set)
         rider_price_dates_dict = defaultdict(lambda: defaultdict(list))
@@ -377,24 +439,45 @@ async def run_raise_price_gen(salary_file, price_file):
             r_name = str(ws_daily.cell(row=r_idx, column=name_col).value or "").strip()
             idcard = str(ws_daily.cell(row=r_idx, column=idcard_col).value or "").strip().upper() if idcard_col else ""
 
-            key_idcard = f"{b_date}_{team_name}_{idcard}"
-            key_id = f"{b_date}_{team_name}_{r_id}"
-            key_name = f"{b_date}_{team_name}_{r_name}"
-            
+            alt_team = resolve_price_station(
+                b_date, team_name, price_site_by_date_core, XIAOXIANG_STATION_KEYWORD_MAP,
+            )
+            station_candidates = [team_name] if alt_team == team_name else [team_name, alt_team]
             price = None
-            if idcard: price = price_mapping_idcard.get(key_idcard)
-            if not price: price = price_mapping_id.get(key_id)
-            if not price: price = price_mapping_name.get(key_name)
+            match_strategy = ""
+            for cand_site in station_candidates:
+                suffix = "(关键字)" if cand_site != team_name else ""
+                if idcard:
+                    price = price_mapping_idcard.get(f"{b_date}_{cand_site}_{idcard}")
+                    if price:
+                        match_strategy = f"【日期 + 站点名称 + 身份证{suffix}】"
+                if not price:
+                    price = price_mapping_id.get(f"{b_date}_{cand_site}_{r_id}")
+                    if price:
+                        match_strategy = f"【日期 + 站点名称 + 风神骑手ID{suffix}】"
+                if not price:
+                    price = price_mapping_name.get(f"{b_date}_{cand_site}_{r_name}")
+                    if price:
+                        match_strategy = f"【日期 + 站点名称 + 骑手姓名{suffix}】"
+                if price:
+                    break
 
             if price is not None and str(price).strip() != "" and str(price).lower() != "nan":
                 try:
                     price_float = float(price)
-                    if price_float == 0.0: price = "无单价"
-                    else: price = price_float
+                    if price_float == 0.0:
+                        price = "无单价"
+                        match_strategy = ""
+                    else:
+                        price = price_float
                 except ValueError: pass
-            else: price = "无单价"
+            else:
+                price = "无单价"
+                match_strategy = ""
 
-            if not price or str(price).strip() == "" or str(price).lower() == "nan": price = "无单价"
+            if not price or str(price).strip() == "" or str(price).lower() == "nan":
+                price = "无单价"
+                match_strategy = ""
 
             price_cell = ws_daily.cell(row=r_idx, column=price_col)
             old_daily_price = price_cell.value
@@ -402,6 +485,10 @@ async def run_raise_price_gen(salary_file, price_file):
             if _values_changed(old_daily_price, price):
                 _mark_red_font(price_cell)
                 daily_changed += 1
+            if strategy_col is not None:
+                s_cell = ws_daily.cell(row=r_idx, column=strategy_col)
+                if str(s_cell.value or "").strip() != match_strategy:
+                    s_cell.value = match_strategy
             rider_key = f"{team_name}_{r_id}"
             rider_prices_dict[rider_key].add(str(price))
             rider_price_dates_dict[rider_key][str(price)].append(b_date)
@@ -473,6 +560,10 @@ async def run_raise_price_gen(salary_file, price_file):
             id_val = str(ws_income.cell(row=r_idx, column=3).value or "").replace('.0', '').strip()
 
             if _is_summary_row(col1_val, team_val, id_val) or not id_val:
+                if leishen_price_col_idx != -1:
+                    sum_cell = ws_income.cell(row=r_idx, column=leishen_price_col_idx)
+                    if str(sum_cell.value or "").strip() == "无单价":
+                        sum_cell.value = ""
                 continue
 
             if plan_col_idx != -1:
@@ -506,12 +597,20 @@ async def run_raise_price_gen(salary_file, price_file):
                     income_price_changed += 1
                     price_changed = True
 
-            if price_changed and _has_existing_price(old_inc_price) and remark_col_idx != -1:
-                old_label = _fmt_price_label(old_inc_price)
-                new_label = _fmt_price_label(final_leishen_price)
+            if remark_col_idx != -1:
                 remark_cell = ws_income.cell(row=r_idx, column=remark_col_idx)
-                remark_cell.value = build_openpyxl_price_change_remark(old_label, new_label, remark_cell.font)
-                income_remark_changed += 1
+                if price_changed and _has_existing_price(old_inc_price):
+                    old_label = _fmt_price_label(old_inc_price)
+                    new_label = _fmt_price_label(final_leishen_price)
+                    remark_cell.value = build_openpyxl_price_change_remark(old_label, new_label, remark_cell.font)
+                    income_remark_changed += 1
+                else:
+                    old_remark = str(remark_cell.value or "").strip()
+                    new_noprice = noprice_lookup.get(lookup_key, "")
+                    if ("无单价" in old_remark) or (not old_remark and new_noprice):
+                        if old_remark != new_noprice:
+                            remark_cell.value = new_noprice
+                            income_remark_changed += 1
 
         yield create_progress_event(0.7)
         yield create_log_event(

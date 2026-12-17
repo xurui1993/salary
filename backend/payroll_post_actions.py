@@ -15,6 +15,8 @@ import threading
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+MAX_EXCLUDE_UPLOAD_BYTES = 100 * 1024 * 1024
+
 from binding_source_auth import SourceAuthenticationRequired
 from delivery_store import digest as file_digest
 from download_accounts import require_permission
@@ -80,6 +82,28 @@ def _backup_workbook(folder: Path, salary_path: Path, tag: str) -> Path:
     return backup_path
 
 
+def _is_file_locked_error(exc: BaseException) -> bool:
+    if isinstance(exc, PermissionError):
+        return True
+    winerr = getattr(exc, 'winerror', None)
+    return winerr in (5, 32, 33)
+
+
+def _format_post_action_error(exc: BaseException, salary_path: Path) -> tuple[int, str]:
+    if _is_file_locked_error(exc):
+        return (
+            409,
+            f'目标工资表「{salary_path.name}」正被 Excel / WPS 或其他程序打开占用，请先关闭该文件后重试',
+        )
+    return 500, f'执行异常：{exc}'
+
+
+def _assert_workbook_writable(salary_path: Path) -> None:
+    """在耗时处理前快速探测目标工资表是否被其他进程独占锁定。"""
+    with salary_path.open('r+b'):
+        pass
+
+
 def _sync_delivery_artifact(store, task_key: str, target_path: Path) -> None:
     new_hash = file_digest(target_path)
     new_bytes = target_path.stat().st_size
@@ -96,7 +120,7 @@ def _sync_delivery_artifact(store, task_key: str, target_path: Path) -> None:
             )
 
 
-async def _collect_sse_generator(gen, on_log=None) -> tuple[bool, str, list[dict]]:
+async def _collect_sse_generator(gen, on_log=None, on_progress=None) -> tuple[bool, str, list[dict]]:
     logs: list[dict] = []
     ok = False
     message = ''
@@ -116,10 +140,25 @@ async def _collect_sse_generator(gen, on_log=None) -> tuple[bool, str, list[dict
                 logs.append(entry)
                 if on_log is not None:
                     on_log(text, level)
+        elif etype == 'progress':
+            if on_progress is not None:
+                try:
+                    val = float(evt.get('value', 0))
+                except (ValueError, TypeError):
+                    val = 0.0
+                on_progress(max(0.0, min(1.0, val)), str(evt.get('text') or '').strip())
         elif etype == 'finish':
             ok = evt.get('status') == 'success'
             message = str(evt.get('result_msg') or ('操作完成' if ok else '操作未完成'))
     return ok, message, logs
+
+
+async def _collect_sse_generator_in_thread(factory, on_log=None, on_progress=None) -> tuple[bool, str, list[dict]]:
+    """在独立工作线程运行同步阻塞的 pandas/openpyxl 异步生成器，避免阻塞 FastAPI 主事件循环导致轮询无法实时读取进度与日志。"""
+    def _runner():
+        return asyncio.run(_collect_sse_generator(factory(), on_log=on_log, on_progress=on_progress))
+
+    return await asyncio.to_thread(_runner)
 
 
 def _months_from_plan(plan: dict) -> list[str]:
@@ -154,8 +193,11 @@ def _fetch_latest_mdr_price_file(plan: dict, work_dir: Path) -> Path:
     from lanorange_mdr_download import collect as mdr_collect
 
     city = str(plan.get('city') or '').strip()
+    platform = str(plan.get('platform') or '').strip().lower()
     if not city:
         raise SourceError('批次缺少城市信息，无法自动拉取新蓝橙兼职价格档案')
+    # 小象在蓝橙中为跨城市项目（非单一城市），按「全部城市」拉取覆盖全部小象门店的价格档案
+    mdr_city = '全部城市' if (city == '小象' or platform == 'xiaoxiang') else city
     months = _months_from_plan(plan)
 
     cancelled = threading.Event()
@@ -169,11 +211,11 @@ def _fetch_latest_mdr_price_file(plan: dict, work_dir: Path) -> Path:
         work_dir,
         _log,
         cancelled,
-        city=city,
+        city=mdr_city,
         months=months,
     )
     if downloaded is None or not Path(downloaded).is_file():
-        raise SourceError(f'新蓝橙【{city}】{" / ".join(months)} 兼职价格档案暂无数据')
+        raise SourceError(f'新蓝橙【{mdr_city}】{" / ".join(months)} 兼职价格档案暂无数据')
     return Path(downloaded)
 
 
@@ -201,55 +243,101 @@ async def refresh_payroll_price(
     city = str(plan.get('city') or '当前城市').strip()
     months_label = ' / '.join(_months_from_plan(plan))
 
-    def _append_log(text: str, level: str = 'INFO', action: str | None = None) -> None:
-        clean = text.lstrip('>-> ').strip()
-        if not clean:
-            return
-        if not clean.startswith('[兼职价格重刷]'):
-            clean = f'[兼职价格重刷] {clean}'
-        patch = {'current_action': action} if action else {}
-        queue._update(task['id'], patch, {'text': clean, 'level': level})
+    run_id = queue.start_post_action(
+        task['id'],
+        'refresh_price',
+        '正在拉取新蓝橙最新价格档案…',
+        initial_log=f'开始自动拉取新蓝橙最新兼职价格档案（{city} · {months_label}）',
+    )
 
-    _append_log(f'开始自动拉取新蓝橙最新兼职价格档案（{city} · {months_label}）', 'INFO', '正在重刷兼职单价…')
+    def _clean_log_text(text: str) -> str:
+        return text.lstrip('>-> ').strip()
 
     tmp_dir = Path(tempfile.mkdtemp(prefix='payroll_price_refresh_'))
     try:
         try:
+            _assert_workbook_writable(salary_path)
+        except Exception as exc:
+            code, err_msg = _format_post_action_error(exc, salary_path)
+            queue.finish_post_action(
+                task['id'], 'refresh_price', run_id, 'error', err_msg,
+                action='目标工资表被占用' if code == 409 else '工资表不可写',
+                log_text=f'预检失败：{err_msg}', log_level='ERROR',
+            )
+            raise HTTPException(code, err_msg) from None
+
+        try:
+            queue.update_post_action(task['id'], 'refresh_price', run_id, progress=15, action='正在拉取新蓝橙价格档案…')
             price_path = await asyncio.to_thread(_fetch_latest_mdr_price_file, plan, tmp_dir)
         except SourceAuthenticationRequired as exc:
             err_msg = str(exc) or '新蓝橙登录已失效，请先登录新蓝橙后再试'
-            _append_log(f'拉取失败：{err_msg}', 'ERROR', '已完成（价格重刷需重新登录新蓝橙）')
+            queue.finish_post_action(
+                task['id'], 'refresh_price', run_id, 'error', err_msg,
+                action='需重新登录新蓝橙', log_text=f'拉取失败：{err_msg}', log_level='ERROR',
+            )
             raise HTTPException(401, err_msg) from None
         except (BillCollectionError, SourceError) as exc:
             err_msg = str(exc)
-            _append_log(f'拉取失败：{err_msg}', 'ERROR', '已完成（价格重刷失败）')
+            queue.finish_post_action(
+                task['id'], 'refresh_price', run_id, 'error', err_msg,
+                action='拉取价格档案失败', log_text=f'拉取失败：{err_msg}', log_level='ERROR',
+            )
             raise HTTPException(409, err_msg) from None
+        except Exception as exc:
+            err_msg = str(exc) or '拉取新蓝橙价格档案时发生异常'
+            queue.finish_post_action(
+                task['id'], 'refresh_price', run_id, 'error', err_msg,
+                action='价格重刷异常', log_text=f'拉取失败：{err_msg}', log_level='ERROR',
+            )
+            raise HTTPException(500, err_msg) from None
 
-        _append_log(f'已拉取新蓝橙最新兼职价格档案（{price_path.name}），开始比对并更新工资表', 'INFO')
+        queue.update_post_action(
+            task['id'], 'refresh_price', run_id,
+            progress=35,
+            action='正在比对并更新工资表单价…',
+            log={'text': f'已拉取新蓝橙最新兼职价格档案（{price_path.name}），开始比对并更新工资表', 'level': 'INFO'},
+        )
 
         working_copy = tmp_dir / salary_path.name
         shutil.copy2(salary_path, working_copy)
 
         def _on_gen_log(text: str, level: str) -> None:
-            # 过滤掉纯进度冗余行，保留有业务价值的节点日志
-            if any(k in text for k in ('解析成功', '单价更新完成', '[错误]')):
-                _append_log(text, level)
+            clean = _clean_log_text(text)
+            if clean:
+                queue.update_post_action(task['id'], 'refresh_price', run_id, log={'text': clean, 'level': level})
 
-        ok, message, logs = await _collect_sse_generator(
-            run_raise_price_gen(str(working_copy), str(price_path)),
+        def _on_gen_progress(val: float, text: str) -> None:
+            pct = 35 + int(round(val * 55))
+            queue.update_post_action(
+                task['id'], 'refresh_price', run_id,
+                progress=pct,
+                action=text or '正在比对并更新工资表单价…',
+            )
+
+        ok, message, logs = await _collect_sse_generator_in_thread(
+            lambda: run_raise_price_gen(str(working_copy), str(price_path)),
             on_log=_on_gen_log,
+            on_progress=_on_gen_progress,
         )
         if not ok:
             err_msg = message or '兼职价格重刷未完成，请检查价格档案与工资表结构'
-            _append_log(f'重刷未完成：{err_msg}', 'ERROR', '已完成（价格重刷失败）')
+            queue.finish_post_action(
+                task['id'], 'refresh_price', run_id, 'error', err_msg,
+                action='价格重刷未完成', log_text=f'重刷未完成：{err_msg}', log_level='ERROR',
+            )
             raise HTTPException(400, err_msg)
 
+        queue.update_post_action(task['id'], 'refresh_price', run_id, progress=95, action='正在备份原成品并回写工资表…')
         backup_path = _backup_workbook(folder, salary_path, 'price')
         shutil.copy2(working_copy, salary_path)
         _sync_delivery_artifact(store, task_key, salary_path)
 
-        summary_text = f'[兼职价格重刷] 已自动拉取新蓝橙最新兼职价格档案并更新成品（上一版已备份为 {backup_path.name}）'
-        queue._update(task['id'], {'current_action': '已完成（已重刷兼职单价）'}, {'text': summary_text, 'level': 'SUCCESS'})
+        summary_text = f'已自动拉取新蓝橙最新兼职价格档案并更新成品（上一版已备份为 {backup_path.name}）'
+        queue.finish_post_action(
+            task['id'], 'refresh_price', run_id, 'completed', summary_text,
+            action='价格重刷已完成', backup_name=backup_path.name,
+            log_text=summary_text, log_level='SUCCESS',
+        )
         return {
             'ok': True,
             'message': summary_text,
@@ -257,6 +345,16 @@ async def refresh_payroll_price(
             'updated_file': salary_path.name,
             'logs': logs,
         }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        code, err_msg = _format_post_action_error(exc, salary_path)
+        queue.finish_post_action(
+            task['id'], 'refresh_price', run_id, 'error', err_msg,
+            action='目标工资表被占用' if code == 409 else '价格重刷失败',
+            log_text=f'回写失败：{err_msg}', log_level='ERROR',
+        )
+        raise HTTPException(code, err_msg) from None
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -264,61 +362,140 @@ async def refresh_payroll_price(
 @router.post('/{key}/exclude-problems')
 async def exclude_payroll_problems(
     key: str,
-    payload: ExcludeProblemsPayload,
     request: Request,
 ):
-    require_permission(request, 'payroll')
-    from payroll_queue import identity
+    user = require_permission(request, 'payroll', allow_multipart=True)
+    from payroll_inputs import workspace
     from tasks import run_remove_problem_orders_gen
 
-    wid, owner = identity(request)
+    wid, owner = workspace(request), user['owner']
     try:
         queue, task, folder, _state, store, task_key, salary_path = _resolve_completed_workbook(wid, owner, key)
     except SourceError as exc:
         raise HTTPException(409, str(exc)) from None
 
-    filename = Path(str(payload.filename or '')).name
-    if not filename:
-        raise HTTPException(400, '请上传业务提交的问题单剔除附件（.xlsx / .xls）')
-    suffix = Path(filename).suffix.lower()
-    if suffix not in ('.xlsx', '.xls'):
-        raise HTTPException(400, '问题单剔除附件仅支持 Excel（.xlsx / .xls）格式')
-
-    try:
-        content = base64.b64decode(payload.content_base64 or '', validate=True)
-    except (binascii.Error, ValueError):
-        raise HTTPException(400, '问题单剔除附件编码无效，请重新选择文件上传') from None
+    content_type = (request.headers.get('content-type') or '').lower()
+    if content_type.startswith('multipart/form-data'):
+        form = await request.form()
+        upload = form.get('file')
+        if upload is None or not hasattr(upload, 'read'):
+            raise HTTPException(400, '请上传业务提交的问题单剔除附件（.xlsx / .xls）')
+        filename = Path(str(getattr(upload, 'filename', '') or '')).name
+        if not filename:
+            raise HTTPException(400, '请上传业务提交的问题单剔除附件（.xlsx / .xls）')
+        suffix = Path(filename).suffix.lower()
+        if suffix not in ('.xlsx', '.xls'):
+            raise HTTPException(400, '问题单剔除附件仅支持 Excel（.xlsx / .xls）格式')
+        chunks: list[bytes] = []
+        total_size = 0
+        while True:
+            chunk = await upload.read(1024 * 1024)
+            if not chunk:
+                break
+            total_size += len(chunk)
+            if total_size > MAX_EXCLUDE_UPLOAD_BYTES:
+                raise HTTPException(413, '问题单剔除附件超过 100MB 限制')
+            chunks.append(chunk)
+        content = b''.join(chunks)
+    else:
+        try:
+            raw_json = await request.json()
+            payload = ExcludeProblemsPayload(**raw_json)
+        except Exception:
+            raise HTTPException(400, '问题单剔除请求格式无效，请重新选择文件上传') from None
+        filename = Path(str(payload.filename or '')).name
+        if not filename:
+            raise HTTPException(400, '请上传业务提交的问题单剔除附件（.xlsx / .xls）')
+        suffix = Path(filename).suffix.lower()
+        if suffix not in ('.xlsx', '.xls'):
+            raise HTTPException(400, '问题单剔除附件仅支持 Excel（.xlsx / .xls）格式')
+        try:
+            content = base64.b64decode(payload.content_base64 or '', validate=True)
+        except (binascii.Error, ValueError):
+            raise HTTPException(400, '问题单剔除附件编码无效，请重新选择文件上传') from None
     if not content:
         raise HTTPException(400, '上传的问题单剔除附件为空')
 
+    run_id = queue.start_post_action(
+        task['id'],
+        'exclude_problems',
+        '正在解析问题单剔除附件…',
+        attachment_name=filename,
+        initial_log=f'开始执行问题单剔除（附件：{filename}）',
+    )
+
     tmp_dir = Path(tempfile.mkdtemp(prefix='payroll_problem_exclude_'))
     try:
+        try:
+            _assert_workbook_writable(salary_path)
+        except Exception as exc:
+            code, err_msg = _format_post_action_error(exc, salary_path)
+            queue.finish_post_action(
+                task['id'], 'exclude_problems', run_id, 'error', err_msg,
+                action='目标工资表被占用' if code == 409 else '工资表不可写',
+                log_text=f'预检失败：{err_msg}', log_level='ERROR',
+            )
+            raise HTTPException(code, err_msg) from None
+
         problem_path = tmp_dir / f'problem_exclude{suffix}'
         problem_path.write_bytes(content)
 
         working_copy = tmp_dir / salary_path.name
         shutil.copy2(salary_path, working_copy)
 
-        ok, message, logs = await _collect_sse_generator(
-            run_remove_problem_orders_gen(str(working_copy), str(problem_path))
-        )
+        def _on_exclude_log(text: str, level: str) -> None:
+            clean = text.lstrip('>-> ').strip()
+            if clean:
+                queue.update_post_action(task['id'], 'exclude_problems', run_id, log={'text': clean, 'level': level})
+
+        def _on_exclude_progress(val: float, text: str) -> None:
+            pct = 10 + int(round(val * 82))
+            queue.update_post_action(
+                task['id'], 'exclude_problems', run_id,
+                progress=pct,
+                action=text or '正在执行跨表匹配剔除…',
+            )
+
+        try:
+            ok, message, logs = await _collect_sse_generator_in_thread(
+                lambda: run_remove_problem_orders_gen(str(working_copy), str(problem_path)),
+                on_log=_on_exclude_log,
+                on_progress=_on_exclude_progress,
+            )
+        except Exception as exc:
+            err_msg = str(exc) or '问题单剔除执行异常'
+            queue.finish_post_action(
+                task['id'], 'exclude_problems', run_id, 'error', err_msg,
+                action='问题单剔除异常', log_text=f'剔除异常：{err_msg}', log_level='ERROR',
+            )
+            raise HTTPException(500, err_msg) from None
+
         if not ok:
             detail_msg = next(
                 (entry['text'] for entry in reversed(logs) if entry.get('level') in ('ERROR', 'WARN')),
                 message or '问题单剔除未完成',
             )
+            queue.finish_post_action(
+                task['id'], 'exclude_problems', run_id, 'error', detail_msg,
+                action='问题单剔除未完成', log_text=f'剔除未完成：{detail_msg}', log_level='ERROR',
+            )
             raise HTTPException(400, detail_msg)
 
+        queue.update_post_action(task['id'], 'exclude_problems', run_id, progress=95, action='正在备份原成品并回写工资表…')
         backup_path = _backup_workbook(folder, salary_path, 'exclude')
         shutil.copy2(working_copy, salary_path)
         _sync_delivery_artifact(store, task_key, salary_path)
 
         matched_line = next(
-            (entry['text'] for entry in reversed(logs) if '剔除完成' in entry.get('text', '')),
+            (entry['text'].lstrip('>-> ').strip() for entry in reversed(logs) if '剔除完成' in entry.get('text', '')),
             '问题单剔除已完成',
         )
-        summary_text = f'[问题单剔除] {matched_line}（附件：{filename}，上一版已备份为 {backup_path.name}）'
-        queue._update(task['id'], {'current_action': '已完成（已执行问题单剔除）'}, {'text': summary_text, 'level': 'INFO'})
+        summary_text = f'{matched_line}（附件：{filename}，上一版已备份为 {backup_path.name}）'
+        queue.finish_post_action(
+            task['id'], 'exclude_problems', run_id, 'completed', summary_text,
+            action='问题单剔除已完成', backup_name=backup_path.name,
+            log_text=summary_text, log_level='SUCCESS',
+        )
         return {
             'ok': True,
             'message': summary_text,
@@ -326,5 +503,15 @@ async def exclude_payroll_problems(
             'updated_file': salary_path.name,
             'logs': logs,
         }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        code, err_msg = _format_post_action_error(exc, salary_path)
+        queue.finish_post_action(
+            task['id'], 'exclude_problems', run_id, 'error', err_msg,
+            action='目标工资表被占用' if code == 409 else '问题单剔除失败',
+            log_text=f'回写失败：{err_msg}', log_level='ERROR',
+        )
+        raise HTTPException(code, err_msg) from None
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)

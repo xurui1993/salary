@@ -61,11 +61,11 @@ export function getPlatformAuthModalMeta(
       return {
         title: '商翼登录验证',
         tag: '企业账号认证',
-        subtitle: '输入白泽商翼企业账号、登录密码与算式答案，认证完成后自动同步会话。',
+        subtitle: '输入白泽商翼企业账号、登录密码与验证码，认证完成后自动同步会话。',
         channelPill: '独立会话隔离',
         footnote:
           '支持小象与闪购等多账号同时在线、独立会话隔离，任务执行时自动匹配对应业务线账号。',
-        defaultStatusText: '商翼安全认证通道已就绪，请输入企业账号、密码与算式答案',
+        defaultStatusText: '商翼安全认证通道已就绪，请输入企业账号、密码与验证码',
         iconKey: 'users',
       };
     case 'xiaoxiang':
@@ -109,7 +109,7 @@ export function normalizePlatformAuthStatusText(
     if (sourceKey === 'lanorange' || sourceKey === 'lanorange_mdr') {
       return meta.defaultStatusText;
     }
-    return '商翼安全认证通道已就绪，请输入企业账号、密码与算式答案';
+    return '商翼安全认证通道已就绪，请输入企业账号、密码与验证码';
   }
   return trimmed;
 }
@@ -242,17 +242,17 @@ export function UnifiedPlatformAuthModal({
   const renderBadgeIcon = () => {
     switch (meta.iconKey) {
       case 'qr':
-        return <QrCode size={20} />;
+        return <QrCode size={17} />;
       case 'layers':
-        return <Layers size={20} />;
+        return <Layers size={17} />;
       case 'users':
-        return <Users size={20} />;
+        return <Users size={17} />;
       case 'building':
-        return <Building2 size={20} />;
+        return <Building2 size={17} />;
       case 'radar':
-        return <Radar size={20} />;
+        return <Radar size={17} />;
       default:
-        return <ShieldCheck size={21} />;
+        return <ShieldCheck size={18} />;
     }
   };
 
@@ -317,7 +317,6 @@ export function UnifiedPlatformAuthModal({
                 <h2 className="wbx-fs-modal__title">{meta.title}</h2>
                 <span className="wbx-fs-modal__tag">{meta.tag}</span>
               </div>
-              <p className="wbx-fs-modal__subtitle">{meta.subtitle}</p>
             </div>
           </div>
           <button
@@ -327,7 +326,7 @@ export function UnifiedPlatformAuthModal({
             onClick={onClose}
             className="wbx-fs-modal__close"
           >
-            <X size={17} />
+            <X size={15} />
           </button>
         </header>
 
@@ -339,15 +338,14 @@ export function UnifiedPlatformAuthModal({
             <div className="wbx-fs-status__main">
               {isBusy ? (
                 <Loader2
-                  size={16}
+                  size={14}
                   className="wbx-fs-status__icon wbx-fs-spin"
                 />
               ) : (
-                <Sparkles size={16} className="wbx-fs-status__icon" />
+                <Sparkles size={14} className="wbx-fs-status__icon" />
               )}
               <span className="wbx-fs-status__text">{statusText}</span>
             </div>
-            <span className="wbx-fs-status__pill">{meta.channelPill}</span>
           </div>
 
           {status.credential_prompt && (
@@ -558,8 +556,6 @@ export function UnifiedPlatformAuthModal({
               {mdrLocalError || errorMessage}
             </p>
           )}
-
-          <div className="wbx-fs-foot-note">{meta.footnote}</div>
         </div>
       </div>
     </div>

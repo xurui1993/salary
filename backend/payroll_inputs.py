@@ -24,6 +24,8 @@ LABELS = {'delivery_fee': '配送费', 'penalty': '违规扣款', 'rider_monthly
 LOCK = threading.RLock()
 _BATCH_LOCKS = weakref.WeakValueDictionary()
 _BATCH_LOCK_GUARD = threading.Lock()
+AUTH_WAIT_TIMEOUT_SECONDS = 600.0
+AUTH_WAIT_POLL_SECONDS = 2.0
 
 
 def batch_lock(folder):
@@ -267,9 +269,11 @@ def validate_upload(path, kind, readability_only=False):
 
 
 def readiness(state):
+    skip_baize = bool(state.get('skip_baize'))
     if state.get('input_policy')=='readable_delivery_v1':
         delivery_ready = state['items']['delivery_fee']['status'] == 'ready'
-        binding_ok = state.get('mode') != 'fengshen' or state['items'].get('payment_binding', {}).get('status') == 'ready'
+        binding_status = state['items'].get('payment_binding', {}).get('status')
+        binding_ok = state.get('mode') != 'fengshen' or binding_status == 'ready' or (skip_baize and binding_status == 'omitted')
         state['status'] = 'ready' if (delivery_ready and binding_ok) else 'waiting_materials'
         if delivery_ready and not binding_ok:
             binding_item = state['items'].get('payment_binding') or {}
@@ -280,7 +284,7 @@ def readiness(state):
                                      for value in state['items'].values()) else 'waiting_materials'
     if state['items']['delivery_fee']['status'] != 'ready':
         state['status'] = 'waiting_materials'
-    if state['mode'] == 'fengshen' and state['items']['payment_binding']['status'] != 'ready':
+    if state['mode'] == 'fengshen' and state['items']['payment_binding']['status'] != 'ready' and not (skip_baize and state['items']['payment_binding']['status'] == 'omitted'):
         state['status'] = 'waiting_materials'
     if state['mode'] == 'fengshen' and not state.get('jobs') and any(value['status'] == 'pending' for value in state['items'].values()):
         state['status'] = 'pending_download'
@@ -449,7 +453,7 @@ def start_xiaoxiang_download(folder, state, manager):
     account = baize_snapshot(force=True)
     state['baize_account'] = account
     state.pop('auth_required', None)
-    if account.get('account_type') != 'xiaoxiang':
+    if account.get('state') not in (None, 'ready') or account.get('account_type') != 'xiaoxiang':
         def account_log(text):
             entries = state.setdefault('execution_logs', [])
             if not entries or entries[-1].get('text') != text:
@@ -552,7 +556,7 @@ def start_download(folder, state, manager):
         account = baize_snapshot(force=True)
         state['baize_account'] = account
         state.pop('auth_required', None)
-        if account.get('account_type') != 'shanggou':
+        if account.get('state') not in (None, 'ready') or account.get('account_type') != 'shanggou':
             def account_log(text):
                 entries = state.setdefault('execution_logs', [])
                 if not entries or entries[-1].get('text') != text:
@@ -991,6 +995,29 @@ async def _run_payroll_in_slot(config, request, *, context=None):
         control.release(folder, event)
 
 
+def _auth_wait_source_label(auth_required):
+    account_type = str((auth_required or {}).get('account_type') or '').strip()
+    if account_type == 'shanggou':
+        return '商翼（闪购）'
+    if account_type == 'xiaoxiang':
+        return '商翼（小象）'
+    return '商翼'
+
+
+def _relaxed_failure_message(state):
+    reason = str(state.get('pause_reason') or (state.get('auth_required') or {}).get('message') or '').strip()
+    if reason:
+        return reason
+    items = state.get('items') or {}
+    if state.get('mode') == 'fengshen':
+        delivery_ready = (items.get('delivery_fee') or {}).get('status') == 'ready'
+        binding_item = items.get('payment_binding') or {}
+        if delivery_ready and binding_item.get('status') != 'ready':
+            detail = str(binding_item.get('note') or binding_item.get('error') or '').strip()
+            return f'骑手支付绑定未就绪，本次任务结束：{detail}' if detail else '骑手支付绑定未就绪，本次任务结束'
+    return '模板或配送费无法读取，本次任务结束'
+
+
 def paused_messages(mode, state):
     """暂停提示：优先展示具体原因（如商翼账号类型不符），缺省才用通用核对提示。"""
     reason = str(state.get('pause_reason') or '').strip()
@@ -1047,70 +1074,117 @@ async def _run_payroll(config, request, folder, state, cancelled, *, context=Non
             checkpoint(cancelled)
         if not state['jobs'] or (not relaxed and state.get('include_separation') and not {'normal', *state.get('separation_agencies', [])}.issubset(set(state.get('job_scopes', {}).values()))):
             await asyncio.to_thread(start_download_resumable, folder, state, manager)
-        last = None
-        last_material_log = {}
-        while True:
-            runs = [await asyncio.to_thread(manager.get_run, owner, key) for key in state['jobs']]
-            if cancelled.is_set():
-                for run in runs:
-                    if run['status'] in ACTIVE_STATUSES and run['status'] != 'cancelling':
-                        await asyncio.to_thread(manager.cancel, owner, run['id'])
-            from payroll_material_progress import material_progress
-            materials = material_progress(state, runs)
-            progress = [(run['id'], run['status'], run.get('phase'), run.get('progress')) for run in runs], materials
-            if progress != last:
-                waiting_runs = [run for run in runs if run['status'] == 'waiting_login']
-                previous_execution = state.get('execution') or {}
-                waiting_source = ''
-                if waiting_runs:
-                    for line in reversed(waiting_runs[0].get('logs') or []):
-                        text = str((line or {}).get('message') or (line or {}).get('text') or '')
-                        matched = re.search(r'完成(.{1,12}?)登录', text)
-                        if matched:
-                            waiting_source = matched.group(1).strip()
-                            break
-                waiting_since = previous_execution.get('waiting_since') if previous_execution.get('waiting_login') else None
-                if waiting_runs and not waiting_since:
-                    waiting_since = time.time()
-                state['execution'] = {'waiting_login': bool(waiting_runs),
-                                      'waiting_verification': any(run.get('phase') == 'waiting_manual' for run in waiting_runs),
-                                      'waiting_source': waiting_source if waiting_runs else '',
-                                      'waiting_since': waiting_since if waiting_runs else None,
-                                      'phase': '；'.join(str(run.get('phase') or run['status']) for run in runs)}
-                state['downloads'] = materials
-                save(folder, state)
-                yield 'data: ' + json.dumps({'type': 'payroll_preparation', 'preparation': public(state)}, ensure_ascii=False) + '\n\n'
-                from payroll_material_progress import material_log_changes
-                messages, last_material_log = material_log_changes(materials, last_material_log)
-                for message in messages:
-                    yield log_event(message)
-                last = progress
-            if all(run['status'] not in ACTIVE_STATUSES for run in runs):
-                break
-            yield ': heartbeat\n\n'
-            await asyncio.sleep(1)
-        checkpoint(cancelled)
-        state['execution'] = {'waiting_login': False, 'phase': 'validating'}
-        for row in state.get('downloads', []):
-            if row['status'] == 'validating': row['detail'] = '正在整理资料' if relaxed else '正在核对文件完整性并归档'
-        save(folder, state)
-        yield 'data: ' + json.dumps({'type':'payroll_preparation','preparation':public(state)},ensure_ascii=False) + '\n\n'
-        await asyncio.to_thread(collect_finished, folder, state, manager)
-        if any(run.get('payroll_verification_required') for run in runs) and state['items']['payment_binding']['status'] != 'ready':
-            raise SourceError('骑手支付绑定的平台验证或导出未完成，本次未生成工资表；已有资料保留')
-        state['downloads'] = material_progress(state, runs)
-        save(folder, state)
-        state.pop('execution', None)
+        if not state['jobs'] and state.get('auth_required'):
+            auth_req = dict(state.get('auth_required') or {})
+            source_label = _auth_wait_source_label(auth_req)
+            initial_reason = str(auth_req.get('message') or state.get('pause_reason') or f'请先在系统连接中登录{source_label}账号').strip()
+            waiting_since = time.time()
+            deadline = time.monotonic() + AUTH_WAIT_TIMEOUT_SECONDS
+            wait_minutes = max(1, round(AUTH_WAIT_TIMEOUT_SECONDS / 60))
+            state['execution'] = {
+                'waiting_login': True,
+                'waiting_verification': False,
+                'waiting_source': source_label,
+                'waiting_since': waiting_since,
+                'phase': 'waiting_login',
+            }
+            save(folder, state)
+            yield 'data: ' + json.dumps({'type': 'payroll_preparation', 'preparation': public(state)}, ensure_ascii=False) + '\n\n'
+            yield log_event(f'{initial_reason}；任务已暂停等待登录，登录后将自动继续（最长等待 {wait_minutes} 分钟）', 'WARN')
+            while True:
+                if cancelled.is_set():
+                    state.pop('execution', None)
+                    save(folder, state)
+                    checkpoint(cancelled)
+                if time.monotonic() >= deadline:
+                    timeout_message = f'等待{source_label}账号登录超时（{initial_reason}），请先在系统连接中完成登录后重试'
+                    state.pop('execution', None)
+                    state['status'] = 'waiting_materials'
+                    state['pause_reason'] = timeout_message
+                    state['auth_required'] = {**auth_req, 'message': timeout_message}
+                    save(folder, state)
+                    break
+                yield ': heartbeat\n\n'
+                await asyncio.sleep(AUTH_WAIT_POLL_SECONDS)
+                if cancelled.is_set():
+                    state.pop('execution', None)
+                    save(folder, state)
+                    checkpoint(cancelled)
+                await asyncio.to_thread(start_download_resumable, folder, state, manager)
+                if state['jobs'] or not state.get('auth_required'):
+                    state['status'] = 'preparing'
+                    state.pop('pause_reason', None)
+                    state.pop('execution', None)
+                    save(folder, state)
+                    yield log_event(f'{source_label}账号已就绪，开始自动采集资料', 'INFO')
+                    yield 'data: ' + json.dumps({'type': 'payroll_preparation', 'preparation': public(state)}, ensure_ascii=False) + '\n\n'
+                    break
+        if state['jobs'] or not state.get('auth_required'):
+            last = None
+            last_material_log = {}
+            while True:
+                runs = [await asyncio.to_thread(manager.get_run, owner, key) for key in state['jobs']]
+                if cancelled.is_set():
+                    for run in runs:
+                        if run['status'] in ACTIVE_STATUSES and run['status'] != 'cancelling':
+                            await asyncio.to_thread(manager.cancel, owner, run['id'])
+                from payroll_material_progress import material_progress
+                materials = material_progress(state, runs)
+                progress = [(run['id'], run['status'], run.get('phase'), run.get('progress')) for run in runs], materials
+                if progress != last:
+                    waiting_runs = [run for run in runs if run['status'] == 'waiting_login']
+                    previous_execution = state.get('execution') or {}
+                    waiting_source = ''
+                    if waiting_runs:
+                        for line in reversed(waiting_runs[0].get('logs') or []):
+                            text = str((line or {}).get('message') or (line or {}).get('text') or '')
+                            matched = re.search(r'完成(.{1,12}?)登录', text)
+                            if matched:
+                                waiting_source = matched.group(1).strip()
+                                break
+                    waiting_since = previous_execution.get('waiting_since') if previous_execution.get('waiting_login') else None
+                    if waiting_runs and not waiting_since:
+                        waiting_since = time.time()
+                    state['execution'] = {'waiting_login': bool(waiting_runs),
+                                          'waiting_verification': any(run.get('phase') == 'waiting_manual' for run in waiting_runs),
+                                          'waiting_source': waiting_source if waiting_runs else '',
+                                          'waiting_since': waiting_since if waiting_runs else None,
+                                          'phase': '；'.join(str(run.get('phase') or run['status']) for run in runs)}
+                    state['downloads'] = materials
+                    save(folder, state)
+                    yield 'data: ' + json.dumps({'type': 'payroll_preparation', 'preparation': public(state)}, ensure_ascii=False) + '\n\n'
+                    from payroll_material_progress import material_log_changes
+                    messages, last_material_log = material_log_changes(materials, last_material_log)
+                    for message in messages:
+                        yield log_event(message)
+                    last = progress
+                if all(run['status'] not in ACTIVE_STATUSES for run in runs):
+                    break
+                yield ': heartbeat\n\n'
+                await asyncio.sleep(1)
+            checkpoint(cancelled)
+            state['execution'] = {'waiting_login': False, 'phase': 'validating'}
+            for row in state.get('downloads', []):
+                if row['status'] == 'validating': row['detail'] = '正在整理资料' if relaxed else '正在核对文件完整性并归档'
+            save(folder, state)
+            yield 'data: ' + json.dumps({'type':'payroll_preparation','preparation':public(state)},ensure_ascii=False) + '\n\n'
+            await asyncio.to_thread(collect_finished, folder, state, manager)
+            if any(run.get('payroll_verification_required') for run in runs) and state['items']['payment_binding']['status'] != 'ready':
+                raise SourceError('骑手支付绑定的平台验证或导出未完成，本次未生成工资表；已有资料保留')
+            state['downloads'] = material_progress(state, runs)
+            save(folder, state)
+            state.pop('execution', None)
     yield 'data: ' + json.dumps({'type': 'payroll_preparation', 'preparation': public(state)}, ensure_ascii=False) + '\n\n'
     if state['status'] != 'ready':
         if relaxed:
-            message='模板或配送费无法读取，本次任务结束'
-            state['status']='error';state.pop('pause_reason',None)
-            state.setdefault('execution_logs',[]).append({'text':message,'level':'ERROR'})
-            save(folder,state)
-            yield 'data: '+json.dumps({'type':'payroll_preparation','preparation':public(state)},ensure_ascii=False)+'\n\n'
-            yield log_event(message,'ERROR')
-            yield tasks.create_finish_event('error','任务已结束，详情见执行日志')
+            message = _relaxed_failure_message(state)
+            state['status'] = 'error'
+            state['pause_reason'] = message
+            state.setdefault('execution_logs', []).append({'text': message, 'level': 'ERROR'})
+            save(folder, state)
+            yield 'data: ' + json.dumps({'type': 'payroll_preparation', 'preparation': public(state)}, ensure_ascii=False) + '\n\n'
+            yield log_event(message, 'ERROR')
+            yield tasks.create_finish_event('error', message)
         else:
             message, finish_message = paused_messages(mode, state)
             yield log_event(message, 'WARN')

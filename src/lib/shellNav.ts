@@ -54,6 +54,12 @@ export type QuickTargetId =
   | 'report:rider_archive'
   | 'report:price_archive'
   | 'report:overdue_review'
+  | 'report:fengshen_waybill'
+  | 'report:fengshen_detail'
+  | 'report:fengshen_violations'
+  | 'report:fengshen_salary_config'
+  | 'report:fengshen_rider_bill'
+  | 'report:fengshen_invitation'
   | 'report:payment_binding'
   | 'report:abnormal_followup'
   | 'report:abnormal_riders'
@@ -107,8 +113,21 @@ export interface ShellCommandItem {
   action: ShellCommandAction;
 }
 
+export type SpecialReportSubModuleId =
+  | 'rider_archive'
+  | 'price_archive'
+  | 'overdue_review'
+  | 'fengshen_waybill'
+  | 'fengshen_detail'
+  | 'fengshen_violations'
+  | 'fengshen_salary_config'
+  | 'fengshen_rider_bill'
+  | 'fengshen_invitation';
+
 export interface SpecialReportSubModuleMeta {
-  id: 'rider_archive' | 'price_archive' | 'overdue_review';
+  id: SpecialReportSubModuleId;
+  platformGroup: 'lanorange' | 'fengshen';
+  categoryLabel?: string;
   label: string;
   shortLabel: string;
   hint: string;
@@ -119,6 +138,7 @@ export interface SpecialReportSubModuleMeta {
 export const SPECIAL_REPORT_SUBMODULES: SpecialReportSubModuleMeta[] = [
   {
     id: 'rider_archive',
+    platformGroup: 'lanorange',
     label: '骑手档案',
     shortLabel: '骑手档案',
     hint: '复用蓝橙骑手档案在线检索与批量名单核查',
@@ -127,6 +147,7 @@ export const SPECIAL_REPORT_SUBMODULES: SpecialReportSubModuleMeta[] = [
   },
   {
     id: 'price_archive',
+    platformGroup: 'lanorange',
     label: '价格档案',
     shortLabel: '价格档案',
     hint: '按月查询蓝橙兼职骑手单价与导出',
@@ -135,11 +156,72 @@ export const SPECIAL_REPORT_SUBMODULES: SpecialReportSubModuleMeta[] = [
   },
   {
     id: 'overdue_review',
+    platformGroup: 'lanorange',
     label: '超期提审',
     shortLabel: '超期提审',
     hint: '蓝橙超期提审日价查看与纵表导出',
     subtitle: '查看新蓝橙超期提审骑手日价，横向转纵向导出匹配公式',
     keywords: ['overdue', 'cqts', '超期', '提审', '日价', '单价', '新蓝橙', '查询通道'],
+  },
+  {
+    id: 'fengshen_waybill',
+    platformGroup: 'fengshen',
+    categoryLabel: '数据分析',
+    label: '运单数据（新）',
+    shortLabel: '运单数据',
+    hint: '风神数据分析 · 在线查询运单明细并按筛选导出',
+    subtitle: '直连风神运单查询接口，支持按代理商、起止日期、骑手与运单号检索及导出',
+    keywords: ['waybill', 'order', 'yd', '运单', '运单数据', '数据分析', '风神', '查询通道'],
+  },
+  {
+    id: 'fengshen_detail',
+    platformGroup: 'fengshen',
+    categoryLabel: '数据分析',
+    label: '数据详情',
+    shortLabel: '数据详情',
+    hint: '风神数据分析 · 骑手与站点日维度数据详情查询',
+    subtitle: '直连风神骑手数据明细接口，支持按代理商、团队与日期范围在线检索及导出',
+    keywords: ['detail', 'sjxq', '数据详情', '数据分析', '骑手明细', '风神', '查询通道'],
+  },
+  {
+    id: 'fengshen_violations',
+    platformGroup: 'fengshen',
+    categoryLabel: '申述管理',
+    label: '服务奖惩',
+    shortLabel: '服务奖惩',
+    hint: '风神申述管理 · 违规扣款与申诉状态在线核查',
+    subtitle: '拉取风神服务奖惩明细并缓存 5 分钟，支持申诉状态筛选、处罚金额统计与导出',
+    keywords: ['violation', 'appeal', 'fwjc', '服务奖惩', '申述管理', '申诉', '扣款', '风神', '查询通道'],
+  },
+  {
+    id: 'fengshen_salary_config',
+    platformGroup: 'fengshen',
+    categoryLabel: '财务管理',
+    label: '薪资配置台',
+    shortLabel: '薪资配置台',
+    hint: '风神财务管理 · 薪资配置台（待接入抓包协议）',
+    subtitle: '预留风神薪资配置台查询入口，补充抓包接口协议后即可直接接通',
+    keywords: ['salary', 'config', 'xzpz', '薪资配置台', '财务管理', '风神', '查询通道'],
+  },
+  {
+    id: 'fengshen_rider_bill',
+    platformGroup: 'fengshen',
+    categoryLabel: '财务管理',
+    label: '骑手账单管家',
+    shortLabel: '账单管家',
+    hint: '风神财务管理 · 骑手月度 UB 账单在线核查与导出',
+    subtitle: '直连风神骑手账单查询接口，支持按代理商与账期月份在线检索、汇总及导出',
+    keywords: ['bill', 'ub', 'zdgj', '骑手账单管家', '账单', '财务管理', '风神', '查询通道'],
+  },
+  {
+    id: 'fengshen_invitation',
+    platformGroup: 'fengshen',
+    categoryLabel: '骑手管理 · 招募工具',
+    label: '邀请活动（新）',
+    shortLabel: '邀请活动',
+    hint: '风神骑手管理 · 招募工具邀请活动记录在线核查',
+    subtitle: '直连风神邀请活动实例接口，支持按代理商与站点筛选查看新人入职与新人礼达成状态',
+    keywords: ['invite', 'recruit', 'yqhd', '邀请活动', '招募工具', '骑手管理', '风神', '查询通道'],
   },
 ];
 

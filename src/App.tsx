@@ -76,6 +76,7 @@ const SystemTemplatesPanel = lazy(() => import('./components/SystemTemplatesPane
 const OverdueReviewPanel = lazy(() => import('./components/OverdueReviewPanel').then(m => ({ default: m.OverdueReviewPanel })));
 const PriceArchivePanel = lazy(() => import('./components/PriceArchivePanel').then(m => ({ default: m.PriceArchivePanel })));
 const RiderArchiveQueryPanel = lazy(() => import('./components/RiderArchiveQueryPanel').then(m => ({ default: m.RiderArchiveQueryPanel })));
+const FengshenQueryPanel = lazy(() => import('./components/FengshenQueryPanel').then(m => ({ default: m.FengshenQueryPanel })));
 const AccountManagementPage = lazy(() => import('./components/AccountManagementPage').then(m => ({ default: m.AccountManagementPage })));
 const NoModuleAccessNotice = lazy(() => import('./components/AccountManagementPage').then(m => ({ default: m.NoModuleAccessNotice })));
 const GlobalConfigPage = lazy(() => import('./components/GlobalConfigPage').then(m => ({ default: m.GlobalConfigPage })));
@@ -1495,7 +1496,11 @@ function AuthenticatedWorkbench({
     const onTaskAlert = (event: Event) => {
       const detail = (event as CustomEvent<TaskStatusAlert>).detail;
       if (!detail || !detail.key) return;
-      setTaskAlerts(prev => [detail, ...prev.filter(item => item.key !== detail.key)].slice(0, 4));
+      const normalized: TaskStatusAlert = {
+        ...detail,
+        kind: detail.kind || (detail.status === 'completed' ? 'completed' : 'blocked'),
+      };
+      setTaskAlerts(prev => [normalized, ...prev.filter(item => item.key !== normalized.key)].slice(0, 4));
     };
     window.addEventListener('workbench:task-alert', onTaskAlert);
     return () => {
@@ -2438,6 +2443,31 @@ function AuthenticatedWorkbench({
                     />
                   </KeepAliveStage>
                 </div>
+              )}
+              {(
+                [
+                  'fengshen_waybill',
+                  'fengshen_detail',
+                  'fengshen_violations',
+                  'fengshen_salary_config',
+                  'fengshen_rider_bill',
+                  'fengshen_invitation',
+                ] as const
+              ).map(fsKey =>
+                activeReportId === fsKey ? (
+                  <div key={fsKey} className="wbx-route-stage">
+                    <KeepAliveStage
+                      active={workspaceView === 'create' && taskKind === 'generate' && activeReportId === fsKey}
+                    >
+                      <FengshenQueryPanel
+                        moduleKey={fsKey}
+                        apiFetch={fetchWithAuth}
+                        active={workspaceView === 'create' && taskKind === 'generate' && activeReportId === fsKey}
+                        onRequestFengshenLogin={() => setFengshenLoginRequest(value => value + 1)}
+                      />
+                    </KeepAliveStage>
+                  </div>
+                ) : null,
               )}
             </section>
             {mountedPanels.pickup && (

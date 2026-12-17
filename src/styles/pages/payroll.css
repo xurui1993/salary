@@ -2833,6 +2833,216 @@
   color: var(--wbx-danger);
 }
 
+.pq-op-mini-btn--has-progress {
+  position: relative;
+  overflow: hidden;
+}
+
+.pq-op-mini-btn__fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: color-mix(in srgb, var(--wbx-primary) 22%, transparent);
+  pointer-events: none;
+  transition: width 0.25s ease;
+}
+
+.pq-op-mini-btn__content {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+/* 批次详情：紧凑单行日志流（时间与文字同行，无独立卡片边框） */
+.pq-compact-log-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--wbx-border);
+  background: var(--wbx-surface-subtle, var(--wbx-surface));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pq-compact-log-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--wbx-text-secondary);
+  border-radius: 4px;
+}
+
+.pq-compact-log-item:hover {
+  background: color-mix(in srgb, var(--wbx-text) 4%, transparent);
+}
+
+.pq-compact-log-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--wbx-primary);
+  flex: 0 0 auto;
+  transform: translateY(-1px);
+}
+
+.pq-compact-log-item.is-warn .pq-compact-log-dot {
+  background: var(--wbx-warn);
+}
+
+.pq-compact-log-item.is-warn .pq-compact-log-text {
+  color: var(--wbx-warn);
+}
+
+.pq-compact-log-item.is-error .pq-compact-log-dot {
+  background: var(--wbx-danger);
+}
+
+.pq-compact-log-item.is-error .pq-compact-log-text {
+  color: var(--wbx-danger);
+}
+
+.pq-compact-log-item.is-success .pq-compact-log-dot {
+  background: var(--wbx-success);
+}
+
+.pq-compact-log-item.is-success .pq-compact-log-text {
+  color: var(--wbx-success);
+}
+
+.pq-compact-log-time {
+  flex: 0 0 auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  color: var(--wbx-text-muted);
+}
+
+.pq-compact-log-text {
+  min-width: 0;
+  flex: 1 1 auto;
+  word-break: break-word;
+}
+
+/* 复核摘要：无单价 & 未绑定明细只读文本框 */
+.pq-review-details-box {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--wbx-border);
+  background: var(--wbx-surface-subtle, var(--wbx-surface));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pq-review-details-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pq-review-details-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--wbx-text);
+}
+
+.pq-review-details-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 110px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--wbx-border-strong, var(--wbx-border));
+  background: var(--wbx-surface);
+  color: var(--wbx-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre;
+  overflow: auto;
+}
+
+.pq-review-details-textarea:focus {
+  outline: none;
+  border-color: var(--wbx-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--wbx-primary) 14%, transparent);
+}
+
+/* 批次详情：价格重刷 / 问题单剔除按次分组历史记录 */
+.pq-post-runs {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pq-post-run-card {
+  border: 1px solid var(--wbx-border);
+  border-radius: 10px;
+  background: var(--wbx-surface);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pq-post-run-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pq-post-run-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--wbx-text);
+}
+
+.pq-post-run-file {
+  font-size: 11.5px;
+  color: var(--wbx-text-muted);
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pq-post-run-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--wbx-text-muted);
+}
+
+.pq-post-run-summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--wbx-text-secondary);
+}
+
+.pq-post-run-summary.is-success {
+  color: var(--wbx-success);
+}
+
+.pq-post-run-summary.is-error {
+  color: var(--wbx-danger);
+}
+
 @keyframes pq-spin-kf {
   from {
     transform: rotate(0deg);

@@ -69,6 +69,7 @@ class MathTests(unittest.TestCase):
 
     def test_field_roles_separate_math_from_sms_and_password(self):
         self.assertEqual(field_role('baize','text','验证码 code'),'math')
+        self.assertEqual(field_role('baize','text','请输入短信验证码'),'sms_code')
         self.assertEqual(field_role('lanorange','text','短信验证码'),'sms_code')
         self.assertEqual(field_role('xiaoxiang','tel','手机号码'),'phone')
         self.assertEqual(field_role('baize','password','password'),'password')

@@ -152,6 +152,57 @@ test('baize renders unified modal with inline math captcha, password toggle, and
   assert.match(html, /立即验证并登录/);
 });
 
+test('baize collapses saved credentials and duplicate mobile phone input into compact relogin view', () => {
+  const html = renderToStaticMarkup(
+    React.createElement(
+      UnifiedPlatformAuthModal,
+      {
+        sourceKey: 'baize',
+        displayName: '商翼',
+        status: {
+          state: 'waiting_login',
+          session_id: 'sid-baize-saved',
+          message: '商翼安全认证通道已就绪，请输入企业账号、密码与验证码',
+        },
+        onClose: () => {},
+        onStartLogin: () => {},
+        onCredentialAction: () => {},
+      },
+      React.createElement(SourceLoginPanel, {
+        source: 'baize',
+        sessionId: 'sid-baize-saved',
+        apiFetch: noopFetch,
+        desktop: {
+          saved_credentials_prefilled: true,
+          saved_account: '193****8036',
+          saved_account_is_mobile: true,
+          fields: [
+            { id: 'u1', type: 'text', role: 'username', label: '企业账号', filled: true },
+            { id: 'p1', type: 'password', role: 'password', label: '密码', filled: true },
+            { id: 'ph1', type: 'tel', role: 'phone', label: '手机号码', filled: true },
+            { id: 'sms1', type: 'text', role: 'sms_code', label: '短信验证码' },
+          ],
+          controls: [
+            { id: 'btn-sms', kind: 'sms', label: '获取验证码', enabled: true },
+            { id: 'btn-sub', kind: 'submit', label: '登录', enabled: true },
+          ],
+        },
+      }),
+    ),
+  );
+  assert.match(html, /wbx-auth-saved-chip/);
+  assert.match(html, /193\*\*\*\*8036/);
+  assert.match(html, /已填密码/);
+  assert.match(html, /切换账号/);
+  assert.match(html, /更换接收手机号/);
+  assert.match(html, /获取验证码/);
+  assert.doesNotMatch(html, /id="source-field-u1"/);
+  assert.doesNotMatch(html, /id="source-field-p1"/);
+  assert.doesNotMatch(html, /id="source-field-ph1"/);
+  assert.match(html, /id="source-field-sms1"/);
+  assert.doesNotMatch(html, /wbx-fs-foot-note/);
+});
+
 test('benlai renders unified modal with merchant account, password visibility toggle, and credential prompt', () => {
   const html = renderToStaticMarkup(
     React.createElement(

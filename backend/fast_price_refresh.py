@@ -450,6 +450,8 @@ def apply_fast_price_refresh(
     price_mapping_idcard: dict[str, str],
     price_mapping_id: dict[str, str],
     price_mapping_name: dict[str, str],
+    *,
+    price_site_by_date_core: dict | None = None,
 ) -> tuple[bool, str, dict[str, int]]:
     """
     高速刷新工资表中「日单量」和「配送所得表」蓝橙单价与备注：
@@ -459,9 +461,10 @@ def apply_fast_price_refresh(
     """
     with zipfile.ZipFile(salary_file, 'r') as z:
         sheet_paths = _resolve_sheet_paths(z)
-        if '日单量' not in sheet_paths or '配送所得表' not in sheet_paths:
-            return False, '工资表缺少必选子表（日单量 / 配送所得表）', {}
-        daily_path = sheet_paths['日单量']
+        daily_sheet_name = '日单量' if '日单量' in sheet_paths else ('蓝橙单价报备' if '蓝橙单价报备' in sheet_paths else '')
+        if not daily_sheet_name or '配送所得表' not in sheet_paths:
+            return False, '工资表缺少必选子表（日单量/蓝橙单价报备 或 配送所得表）', {}
+        daily_path = sheet_paths[daily_sheet_name]
         income_path = sheet_paths['配送所得表']
         daily_bytes = z.read(daily_path)
         income_bytes = z.read(income_path)
@@ -483,15 +486,19 @@ def apply_fast_price_refresh(
 
     max_col = max(header_map.keys()) if header_map else 9
     header_vals = [header_map.get(c, '') for c in range(1, max_col + 1)]
-    date_col = next((i + 1 for i, c in enumerate(header_vals) if '账单' in c or '时间' in c or ('列' in c and i == 0)), 1)
+    date_col = next((i + 1 for i, c in enumerate(header_vals) if '日期' in c or '账单' in c or '时间' in c or ('列' in c and i == 0)), 1)
     team_col = next(
-        (i + 1 for i, c in enumerate(header_vals) if '团队名称' in c),
-        next((i + 1 for i, c in enumerate(header_vals) if ('团队' in c and 'id' not in c.lower()) or ('列' in c and i == 1)), 2),
+        (i + 1 for i, c in enumerate(header_vals) if c in ('团队名称', '站点名称', '所属站点', '配送站点ID')),
+        next((i + 1 for i, c in enumerate(header_vals) if '团队名称' in c or '站点' in c or ('团队' in c and 'id' not in c.lower()) or ('列' in c and i == 1)), 2),
     )
     idcard_col = next((i + 1 for i, c in enumerate(header_vals) if '身份证' in c or '证件' in c), None)
-    id_col = next((i + 1 for i, c in enumerate(header_vals) if 'id' in c.lower() or '编号' in c or ('列' in c and i == 2)), 3)
-    name_col = next((i + 1 for i, c in enumerate(header_vals) if ('名' in c and ('骑手' in c or '员工' in c)) or ('列' in c and i == 3)), 4)
+    id_col = next(
+        (i + 1 for i, c in enumerate(header_vals) if c.lower() in ('骑手id', '员工id', '风神骑手id')),
+        next((i + 1 for i, c in enumerate(header_vals) if ('id' in c.lower() or '编号' in c) and '站点' not in c and '团队' not in c), 3),
+    )
+    name_col = next((i + 1 for i, c in enumerate(header_vals) if ('名' in c and ('骑手' in c or '员工' in c)) or c == '姓名' or ('列' in c and i == 3)), 4)
     price_col = next((i + 1 for i, c in enumerate(header_vals) if '价格' in c or '单价' in c or '蓝橙' in c), 9)
+    strategy_col = next((i + 1 for i, c in enumerate(header_vals) if '匹配策略' in c), None)
 
     rider_prices_dict: dict[str, set[str]] = defaultdict(set)
     rider_price_dates_dict: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
@@ -503,33 +510,57 @@ def apply_fast_price_refresh(
         if r_idx < 2:
             continue
         cmap = _row_cells_map(row_el)
-        b_date_raw = str(_cell_value(cmap[date_col]) if date_col in cmap else '' or '').strip()
+        b_date_raw = str((_cell_value(cmap[date_col]) if date_col in cmap else '') or '').strip()
         if not b_date_raw or b_date_raw == 'None':
             continue
         b_date = _norm_date(b_date_raw)
-        team_name = str(_cell_value(cmap[team_col]) if team_col in cmap else '' or '').replace(' ', '').replace('\u3000', '').replace('\xa0', '').replace('\n', '').replace('\t', '').strip()
-        r_id = str(_cell_value(cmap[id_col]) if id_col in cmap else '' or '').replace('.0', '').strip()
-        r_name = str(_cell_value(cmap[name_col]) if name_col in cmap else '' or '').strip()
-        idcard = str(_cell_value(cmap[idcard_col]) if (idcard_col and idcard_col in cmap) else '' or '').strip().upper()
+        team_name = str((_cell_value(cmap[team_col]) if team_col in cmap else '') or '').replace(' ', '').replace('\u3000', '').replace('\xa0', '').replace('\n', '').replace('\t', '').strip()
+        r_id = str((_cell_value(cmap[id_col]) if id_col in cmap else '') or '').replace('.0', '').strip()
+        r_name = str((_cell_value(cmap[name_col]) if name_col in cmap else '') or '').strip()
+        idcard = str((_cell_value(cmap[idcard_col]) if (idcard_col and idcard_col in cmap) else '') or '').strip().upper()
 
+        from fengshen_processor import XIAOXIANG_STATION_KEYWORD_MAP
+        from price_matching import resolve_price_station
+
+        alt_team = resolve_price_station(
+            b_date, team_name, price_site_by_date_core, XIAOXIANG_STATION_KEYWORD_MAP,
+        )
+        station_candidates = [team_name] if alt_team == team_name else [team_name, alt_team]
         price = None
-        if idcard:
-            price = price_mapping_idcard.get(f'{b_date}_{team_name}_{idcard}')
-        if not price:
-            price = price_mapping_id.get(f'{b_date}_{team_name}_{r_id}')
-        if not price:
-            price = price_mapping_name.get(f'{b_date}_{team_name}_{r_name}')
+        match_strategy = ''
+        for cand_site in station_candidates:
+            suffix = '(关键字)' if cand_site != team_name else ''
+            if idcard:
+                price = price_mapping_idcard.get(f'{b_date}_{cand_site}_{idcard}')
+                if price:
+                    match_strategy = f'【日期 + 站点名称 + 身份证{suffix}】'
+            if not price:
+                price = price_mapping_id.get(f'{b_date}_{cand_site}_{r_id}')
+                if price:
+                    match_strategy = f'【日期 + 站点名称 + 风神骑手ID{suffix}】'
+            if not price:
+                price = price_mapping_name.get(f'{b_date}_{cand_site}_{r_name}')
+                if price:
+                    match_strategy = f'【日期 + 站点名称 + 骑手姓名{suffix}】'
+            if price:
+                break
 
         if price is not None and str(price).strip() != '' and str(price).lower() != 'nan':
             try:
                 pf = float(price)
-                price = '无单价' if pf == 0.0 else (int(pf) if pf.is_integer() else pf)
+                if pf == 0.0:
+                    price = '无单价'
+                    match_strategy = ''
+                else:
+                    price = int(pf) if pf.is_integer() else pf
             except ValueError:
                 pass
         else:
             price = '无单价'
+            match_strategy = ''
         if not price or str(price).strip() == '' or str(price).lower() == 'nan':
             price = '无单价'
+            match_strategy = ''
 
         p_cell = cmap.get(price_col) or _get_or_create_cell(row_el, r_idx, price_col)
         old_val = _cell_value(p_cell)
@@ -538,6 +569,10 @@ def apply_fast_price_refresh(
             orig_s = int(p_cell.attrib.get('s', '0') or '0')
             p_cell.set('s', str(styles.red_font_style(orig_s)))
             daily_changed += 1
+        if strategy_col is not None:
+            s_cell = cmap.get(strategy_col) or _get_or_create_cell(row_el, r_idx, strategy_col)
+            if str(_cell_value(s_cell) or '').strip() != match_strategy:
+                _set_cell_value(s_cell, match_strategy)
 
         rider_key = f'{team_name}_{r_id}'
         rider_prices_dict[rider_key].add(str(price))
@@ -583,11 +618,19 @@ def apply_fast_price_refresh(
             continue
         cmap = _row_cells_map(row_el)
         col1_val = _cell_value(cmap[1]) if 1 in cmap else None
-        team_val = str(_cell_value(cmap[2]) if 2 in cmap else '' or '').strip()
-        id_val = str(_cell_value(cmap[3]) if 3 in cmap else '' or '').replace('.0', '').strip()
+        team_val = str((_cell_value(cmap[2]) if 2 in cmap else '') or '').strip()
+        id_val = str((_cell_value(cmap[3]) if 3 in cmap else '') or '').replace('.0', '').strip()
+        if id_val.lower() == 'none':
+            id_val = ''
+        if team_val.lower() == 'none':
+            team_val = ''
 
-        # 跳过合计/总计/小计行以及无骑手ID的非数据行，避免破坏汇总行格式与内容
+        # 跳过合计/总计/小计行以及无骑手ID的非数据行；若合计行蓝橙单价列残留「无单价」则自动清空
         if _is_summary_row(col1_val, team_val, id_val) or not id_val:
+            if leishen_price_col_idx != -1 and leishen_price_col_idx in cmap:
+                sum_price_cell = cmap[leishen_price_col_idx]
+                if str(_cell_value(sum_price_cell) or '').strip() == '无单价':
+                    _set_cell_value(sum_price_cell, '')
             continue
 
         if plan_col_idx != -1 and plan_col_idx in cmap:
@@ -621,15 +664,24 @@ def apply_fast_price_refresh(
                 income_price_changed += 1
                 price_changed = True
 
-        # 仅当原蓝橙单价有值且重刷后发生变更时，写入富文本调价备注；原为「无单价」/空时保留原备注不动
-        if price_changed and _has_existing_price(old_p) and remark_col_idx != -1:
-            old_label = _fmt_price_label(old_p)
-            new_label = _fmt_price_label(final_price)
-            rm_cell = cmap.get(remark_col_idx) or _get_or_create_cell(row_el, r_idx, remark_col_idx)
-            orig_s = int(rm_cell.attrib.get('s', '0') or '0')
-            font_name, font_size = styles.font_metrics(orig_s)
-            _set_price_change_remark_cell(rm_cell, old_label, new_label, font_name, font_size)
-            income_remark_changed += 1
+        if remark_col_idx != -1:
+            if price_changed and _has_existing_price(old_p):
+                old_label = _fmt_price_label(old_p)
+                new_label = _fmt_price_label(final_price)
+                rm_cell = cmap.get(remark_col_idx) or _get_or_create_cell(row_el, r_idx, remark_col_idx)
+                orig_s = int(rm_cell.attrib.get('s', '0') or '0')
+                font_name, font_size = styles.font_metrics(orig_s)
+                _set_price_change_remark_cell(rm_cell, old_label, new_label, font_name, font_size)
+                income_remark_changed += 1
+            else:
+                rm_cell = cmap.get(remark_col_idx)
+                old_remark = str(_cell_value(rm_cell) or '').strip() if rm_cell is not None else ''
+                new_noprice = noprice_lookup.get(lookup_key, '')
+                if ('无单价' in old_remark) or (not old_remark and new_noprice):
+                    if old_remark != new_noprice:
+                        target_rm = rm_cell or _get_or_create_cell(row_el, r_idx, remark_col_idx)
+                        _set_cell_value(target_rm, new_noprice)
+                        income_remark_changed += 1
 
     replacements = {
         daily_path: ET.tostring(daily_root, encoding='utf-8', xml_declaration=True),

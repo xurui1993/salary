@@ -160,11 +160,13 @@ def _request_origin(request):
         raise HTTPException(403, "本系统仅允许本机或局域网 IP 地址访问") from None
 
 
-def validate_write_request(request):
-    """Browser writes require an exact same-origin JSON request."""
+def validate_write_request(request, *, allow_multipart: bool = False):
+    """Browser writes require an exact same-origin JSON (or explicitly permitted multipart) request."""
     expected = _request_origin(request)
     client_address(request)
-    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    allowed_types = ("application/json", "multipart/form-data") if allow_multipart else ("application/json",)
+    if content_type not in allowed_types:
         raise HTTPException(415, "请求必须使用 JSON")
     try:
         value = urlparse(request.headers.get("origin", ""))
@@ -841,9 +843,9 @@ def optional_account(request):
     return None
 
 
-def require_account(request):
+def require_account(request, *, allow_multipart: bool = False):
     if request.method not in ("GET", "HEAD", "OPTIONS"):
-        validate_write_request(request)
+        validate_write_request(request, allow_multipart=allow_multipart)
     user = optional_account(request)
     if user is None:
         raise HTTPException(401, "尚未登录或登录状态已过期，请先登录工作空间账号")
@@ -888,10 +890,10 @@ def check_user_permission(user: dict | None, *perm_keys: str, any_of: bool = Fal
     raise HTTPException(403, f"当前账号尚未开通【{missing_labels or '对应模块'}】操作权限，请联系管理员分配")
 
 
-def require_permission(request, *perm_keys: str, any_of: bool = False):
+def require_permission(request, *perm_keys: str, any_of: bool = False, allow_multipart: bool = False):
     if not hasattr(request, "method"):
         return require_admin(request) or _shared_fallback_user()
-    user = require_account(request)
+    user = require_account(request, allow_multipart=allow_multipart)
     return check_user_permission(user, *perm_keys, any_of=any_of)
 
 

@@ -23,7 +23,6 @@ import {
 import type { CorePageProps } from './CorePage';
 import { ControlPanel } from './ControlPanel';
 import { PayrollBatchDetailDrawer, type PayrollDetailTab } from './PayrollBatchDetailDrawer';
-import { PayrollPostActionModal, type PayrollPostActionMode } from './PayrollPostActionModal';
 import { WorkbenchDrawer } from './WorkbenchDrawer';
 import { StatusHoverPopover } from './StatusHoverPopover';
 import { SkeletonRows } from './SkeletonRows';
@@ -39,7 +38,9 @@ import {
 } from '../lib/perfUtils';
 import {
   buildPayrollProgressPopoverData,
+  buildPostActionPopoverData,
   canPermanentlyDeletePayrollTask,
+  copyTextToClipboard,
   detectDuplicateUploadNames,
   formatPayrollDateTime,
   legacyPayrollTask,
@@ -52,10 +53,12 @@ import {
   payrollQueueRunning,
   payrollQueueStatus,
   payrollTypeTone,
+  resolveDownloadFilename,
   resolvePayrollElapsedText,
   resolvePayrollGeneratedAt,
   sortPayrollTasks,
   summarizePayrollTasks,
+  type PayrollPostActionState,
   type PayrollQueueTask,
   type PayrollSortKey,
 } from '../lib/payrollQueue';
@@ -196,10 +199,41 @@ function ApprovalCell({
   );
 }
 
-export type PriceRefreshState = {
+export type PostActionLocalState = {
   status: 'running' | 'success' | 'error';
   message?: string;
+  createdAt?: string;
+  attachmentName?: string;
 };
+
+export type PriceRefreshState = PostActionLocalState;
+
+function mergePostActionSlot(
+  serverSlot: PayrollPostActionState | undefined,
+  localState: PostActionLocalState | undefined,
+): PayrollPostActionState | null {
+  if (!serverSlot && !localState) return null;
+  if (localState?.status === 'running') {
+    return {
+      ...(serverSlot || {}),
+      status: 'running',
+      progress: serverSlot?.status === 'running' ? serverSlot.progress : 8,
+      created_at: serverSlot?.status === 'running' ? serverSlot.created_at : (localState.createdAt || serverSlot?.created_at),
+      attachment_name: localState.attachmentName || serverSlot?.attachment_name,
+      current_action: serverSlot?.status === 'running' ? serverSlot.current_action : undefined,
+    };
+  }
+  if (serverSlot) return serverSlot;
+  if (localState) {
+    return {
+      status: localState.status === 'success' ? 'completed' : 'error',
+      message: localState.message,
+      created_at: localState.createdAt,
+      attachment_name: localState.attachmentName,
+    };
+  }
+  return null;
+}
 
 export function PayrollQueueTable({
   tasks,
@@ -218,6 +252,7 @@ export function PayrollQueueTable({
   onRefreshPrice,
   onExcludeProblems,
   priceRefreshStates,
+  problemExcludeStates,
   onRestore,
   onApproval,
   busy = false,
@@ -241,7 +276,8 @@ export function PayrollQueueTable({
   onOpenDirectory?: (task: PayrollQueueTask) => void;
   onRefreshPrice?: (task: PayrollQueueTask) => void;
   onExcludeProblems?: (task: PayrollQueueTask) => void;
-  priceRefreshStates?: Record<string, PriceRefreshState>;
+  priceRefreshStates?: Record<string, PostActionLocalState>;
+  problemExcludeStates?: Record<string, PostActionLocalState>;
   onRestore: (tasks: PayrollQueueTask[]) => void;
   onApproval: (task: PayrollQueueTask, code: string) => Promise<void>;
   renderDetail?: (task: PayrollQueueTask) => React.ReactNode;
@@ -432,10 +468,31 @@ export function PayrollQueueTable({
                     ) : (
                       <>
                         {done && task.batch_id && (() => {
-                          const refreshState = priceRefreshStates?.[task.id];
-                          const isRefreshingPrice = refreshState?.status === 'running';
-                          const isRefreshDone = refreshState?.status === 'success';
-                          const isRefreshError = refreshState?.status === 'error';
+                          const refreshLocal = priceRefreshStates?.[task.id];
+                          const excludeLocal = problemExcludeStates?.[task.id];
+                          const refreshSlot = mergePostActionSlot(task.post_actions?.refresh_price, refreshLocal);
+                          const excludeSlot = mergePostActionSlot(task.post_actions?.exclude_problems, excludeLocal);
+
+                          const isRefreshingPrice = refreshSlot?.status === 'running';
+                          const isRefreshDone = refreshLocal?.status === 'success' || (!refreshLocal && refreshSlot?.status === 'completed');
+                          const isRefreshError = refreshLocal?.status === 'error' || (!refreshLocal && refreshSlot?.status === 'error');
+                          const refreshPct =
+                            typeof refreshSlot?.progress === 'number' && Number.isFinite(refreshSlot.progress)
+                              ? Math.max(0, Math.min(100, Math.round(refreshSlot.progress)))
+                              : 0;
+                          const showRefreshFill = isRefreshingPrice && refreshPct > 0;
+
+                          const isExcludingProblems = excludeSlot?.status === 'running';
+                          const isExcludeDone = excludeLocal?.status === 'success' || (!excludeLocal && excludeSlot?.status === 'completed');
+                          const isExcludeError = excludeLocal?.status === 'error' || (!excludeLocal && excludeSlot?.status === 'error');
+                          const excludePct =
+                            typeof excludeSlot?.progress === 'number' && Number.isFinite(excludeSlot.progress)
+                              ? Math.max(0, Math.min(100, Math.round(excludeSlot.progress)))
+                              : 0;
+                          const showExcludeFill = isExcludingProblems && excludePct > 0;
+
+                          const anyPostRunning = isRefreshingPrice || isExcludingProblems;
+
                           const refreshBtnClass = [
                             'pq-op-mini-btn',
                             isRefreshingPrice
@@ -445,58 +502,107 @@ export function PayrollQueueTable({
                                 : isRefreshError
                                   ? 'is-refresh-error'
                                   : '',
+                            showRefreshFill ? 'pq-op-mini-btn--has-progress' : '',
                           ]
                             .filter(Boolean)
                             .join(' ');
-                          const refreshBtnTitle = isRefreshingPrice
-                            ? '正在自动拉取蓝橙最新价格档案并重刷工资表，可在侧边批次详情查看实时日志'
-                            : isRefreshDone
-                              ? refreshState?.message || '兼职单价重刷完成，可点击下载获取最新版'
-                              : isRefreshError
-                                ? `${refreshState?.message || '兼职价格重刷失败'}（点击重试）`
-                                : '自动拉取蓝橙最新兼职价格档案并重刷单价（仅变动处标红字）';
+
+                          const excludeBtnClass = [
+                            'pq-op-mini-btn',
+                            isExcludingProblems
+                              ? 'is-refreshing'
+                              : isExcludeDone
+                                ? 'is-refresh-done'
+                                : isExcludeError
+                                  ? 'is-refresh-error'
+                                  : '',
+                            showExcludeFill ? 'pq-op-mini-btn--has-progress' : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' ');
+
+                          const refreshPopover = buildPostActionPopoverData('refresh_price', refreshSlot);
+                          const excludePopover = buildPostActionPopoverData('exclude_problems', excludeSlot);
+
                           return (
                             <>
                               <div className="pq-op-aux-group pq-op-slot-aux">
-                                <button
-                                  type="button"
-                                  className={refreshBtnClass}
-                                  title={refreshBtnTitle}
-                                  aria-label={`兼职价格重刷 ${taskLabel(task)}`}
-                                  aria-busy={isRefreshingPrice}
-                                  disabled={busy || isRefreshingPrice}
-                                  onClick={() => onRefreshPrice?.(task)}
-                                >
-                                  {isRefreshingPrice ? (
-                                    <RefreshCw size={11.5} className="pq-spin" aria-hidden="true" />
-                                  ) : isRefreshDone ? (
-                                    <Check size={11.5} aria-hidden="true" />
-                                  ) : isRefreshError ? (
-                                    <AlertTriangle size={11.5} aria-hidden="true" />
-                                  ) : (
-                                    <RefreshCw size={11.5} aria-hidden="true" />
-                                  )}
-                                  <span>
-                                    {isRefreshingPrice
-                                      ? '重刷中…'
-                                      : isRefreshDone
-                                        ? '已重刷'
-                                        : isRefreshError
-                                          ? '重刷失败'
-                                          : '价格重刷'}
-                                  </span>
-                                </button>
-                                <button
-                                  type="button"
-                                  className="pq-op-mini-btn"
-                                  title="问题单剔除（上传剔除附件回写并清零扣款）"
-                                  aria-label={`问题单剔除 ${taskLabel(task)}`}
-                                  disabled={busy || isRefreshingPrice}
-                                  onClick={() => onExcludeProblems?.(task)}
-                                >
-                                  <Scissors size={11.5} aria-hidden="true" />
-                                  <span>问题单剔除</span>
-                                </button>
+                                <StatusHoverPopover model={refreshPopover}>
+                                  <button
+                                    type="button"
+                                    className={refreshBtnClass}
+                                    aria-label={`兼职价格重刷 ${taskLabel(task)}`}
+                                    aria-busy={isRefreshingPrice}
+                                    disabled={busy || anyPostRunning}
+                                    onClick={() => onRefreshPrice?.(task)}
+                                  >
+                                    {showRefreshFill && (
+                                      <span
+                                        className="pq-op-mini-btn__fill"
+                                        style={{ width: `${refreshPct}%` }}
+                                        aria-hidden="true"
+                                      />
+                                    )}
+                                    <span className="pq-op-mini-btn__content">
+                                      {isRefreshingPrice ? (
+                                        <RefreshCw size={11.5} className="pq-spin" aria-hidden="true" />
+                                      ) : isRefreshDone ? (
+                                        <Check size={11.5} aria-hidden="true" />
+                                      ) : isRefreshError ? (
+                                        <AlertTriangle size={11.5} aria-hidden="true" />
+                                      ) : (
+                                        <RefreshCw size={11.5} aria-hidden="true" />
+                                      )}
+                                      <span className="tabular-nums">
+                                        {isRefreshingPrice
+                                          ? refreshPct > 0
+                                            ? `重刷 ${refreshPct}%`
+                                            : '重刷中…'
+                                          : isRefreshError
+                                            ? '重刷失败'
+                                            : '价格重刷'}
+                                      </span>
+                                    </span>
+                                  </button>
+                                </StatusHoverPopover>
+                                <StatusHoverPopover model={excludePopover}>
+                                  <button
+                                    type="button"
+                                    className={excludeBtnClass}
+                                    aria-label={`问题单剔除 ${taskLabel(task)}`}
+                                    aria-busy={isExcludingProblems}
+                                    disabled={busy || anyPostRunning}
+                                    onClick={() => onExcludeProblems?.(task)}
+                                  >
+                                    {showExcludeFill && (
+                                      <span
+                                        className="pq-op-mini-btn__fill"
+                                        style={{ width: `${excludePct}%` }}
+                                        aria-hidden="true"
+                                      />
+                                    )}
+                                    <span className="pq-op-mini-btn__content">
+                                      {isExcludingProblems ? (
+                                        <Loader2 size={11.5} className="pq-spin" aria-hidden="true" />
+                                      ) : isExcludeDone ? (
+                                        <Check size={11.5} aria-hidden="true" />
+                                      ) : isExcludeError ? (
+                                        <AlertTriangle size={11.5} aria-hidden="true" />
+                                      ) : (
+                                        <Scissors size={11.5} aria-hidden="true" />
+                                      )}
+                                      <span className="tabular-nums">
+                                        {isExcludingProblems
+                                          ? excludePct > 0
+                                            ? `剔除 ${excludePct}%`
+                                            : '剔除中…'
+                                          : isExcludeError
+                                            ? '剔除失败'
+                                            : '问题单剔除'}
+                                      </span>
+                                    </span>
+                                  </button>
+                                </StatusHoverPopover>
                                 <button
                                   type="button"
                                   className="pq-icon-btn"
@@ -511,9 +617,9 @@ export function PayrollQueueTable({
                               <button
                                 type="button"
                                 className="pq-op-cta is-primary pq-op-slot-main"
-                                title="下载核算成品包"
-                                aria-label={`下载 ${taskLabel(task)} 核算成品包`}
-                                disabled={busy || isRefreshingPrice}
+                                title="下载核算成品"
+                                aria-label={`下载 ${taskLabel(task)} 核算成品`}
+                                disabled={busy || anyPostRunning}
                                 onClick={() => onDownload(task)}
                               >
                                 <span>下载</span>
@@ -527,10 +633,7 @@ export function PayrollQueueTable({
                             className="pq-op-cta is-warn pq-op-slot-main"
                             onClick={() => {
                               onSelect(task.id);
-                              onOpenDetail?.(
-                                task.id,
-                                task.status === 'waiting_confirmation' ? 'deductions' : 'activity',
-                              );
+                              onOpenDetail?.(task.id, 'activity');
                             }}
                           >
                             <span>{task.status === 'waiting_confirmation' ? '确认扣款' : '去处理'}</span>
@@ -670,9 +773,12 @@ export function FlashPayrollWorkbench({
   const [checked, setChecked] = useState<string[]>([]);
   const [detailTaskId, setDetailTaskId] = useState('');
   const [detailTab, setDetailTab] = useState<PayrollDetailTab | undefined>(undefined);
-  const [postAction, setPostAction] = useState<{ task: PayrollQueueTask; mode: PayrollPostActionMode } | null>(null);
-  const [priceRefreshStates, setPriceRefreshStates] = useState<Record<string, PriceRefreshState>>({});
+  const [priceRefreshStates, setPriceRefreshStates] = useState<Record<string, PostActionLocalState>>({});
+  const [problemExcludeStates, setProblemExcludeStates] = useState<Record<string, PostActionLocalState>>({});
   const priceRefreshTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const problemExcludeTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const excludeFileInputRef = useRef<HTMLInputElement>(null);
+  const pendingExcludeTaskRef = useRef<PayrollQueueTask | null>(null);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1078,10 +1184,10 @@ export function FlashPayrollWorkbench({
   };
 
   const copyApproval = (code: string) => {
-    void navigator.clipboard
-      .writeText(code)
-      .then(() => pushToast(`已复制审批编号「${code}」`))
-      .catch(() => pushToast('复制失败，请手动选中复制', 'error'));
+    void copyTextToClipboard(code).then(ok => {
+      if (ok) pushToast(`已复制审批编号「${code}」`);
+      else pushToast('复制失败，请手动选中复制', 'error');
+    });
   };
 
   const stop = (task: PayrollQueueTask) =>
@@ -1130,11 +1236,12 @@ export function FlashPayrollWorkbench({
       const response = await request(
         `/api/fengshen-downloads/delivery-download?batch_id=${encodeURIComponent(task.batch_id!)}`,
       );
-      saveDownloadBlob(
-        await readDownloadResponse(response, '薪资核算结果.zip'),
-        task.template_name.replace(/\.xlsx?$/i, '') + '_核算结果.zip',
+      const filename = resolveDownloadFilename(
+        response,
+        task.template_name.replace(/\.xlsx?$/i, '') + '_核算结果.xlsx',
       );
-      pushToast('已发起成品包下载');
+      saveDownloadBlob(await readDownloadResponse(response, filename), filename);
+      pushToast('已发起成品下载');
     });
 
   const directory = (task: PayrollQueueTask) =>
@@ -1171,18 +1278,25 @@ export function FlashPayrollWorkbench({
       await refresh();
     });
 
-  const hasRunningPriceRefresh = useMemo(
-    () => Object.values(priceRefreshStates).some(s => s.status === 'running'),
-    [priceRefreshStates],
+  const hasRunningPostAction = useMemo(
+    () =>
+      Object.values(priceRefreshStates).some(s => s.status === 'running') ||
+      Object.values(problemExcludeStates).some(s => s.status === 'running') ||
+      tasks.some(
+        t =>
+          t.post_actions?.refresh_price?.status === 'running' ||
+          t.post_actions?.exclude_problems?.status === 'running',
+      ),
+    [priceRefreshStates, problemExcludeStates, tasks],
   );
 
   useEffect(() => {
-    if (!hasRunningPriceRefresh) return;
+    if (!hasRunningPostAction) return;
     const iv = setInterval(() => {
       void refresh(true);
     }, 1200);
     return () => clearInterval(iv);
-  }, [hasRunningPriceRefresh, refresh]);
+  }, [hasRunningPostAction, refresh]);
 
   useEffect(() => {
     return () => {
@@ -1208,6 +1322,7 @@ export function FlashPayrollWorkbench({
           detail: {
             key: `payroll:${actionTag}:${task.id}:${Date.now()}`,
             taskId: recordId,
+            kind: status === 'completed' ? 'completed' : 'blocked',
             title,
             subtitle,
             status,
@@ -1230,7 +1345,11 @@ export function FlashPayrollWorkbench({
         clearTimeout(priceRefreshTimersRef.current[task.id]);
         delete priceRefreshTimersRef.current[task.id];
       }
-      setPriceRefreshStates(prev => ({ ...prev, [task.id]: { status: 'running' } }));
+      const startedAtIso = new Date().toISOString();
+      setPriceRefreshStates(prev => ({
+        ...prev,
+        [task.id]: { status: 'running', createdAt: startedAtIso },
+      }));
       const cityLabel = task.plan?.city || taskLabel(task);
       const alertTitle = `${cityLabel} · 兼职价格重刷`;
       try {
@@ -1240,10 +1359,22 @@ export function FlashPayrollWorkbench({
           body: '{}',
           signal: AbortSignal.timeout(180000),
         });
-        const data = await res.json().catch(() => ({}));
+        const rawText = await res.text().catch(() => '');
+        let data: any = {};
+        if (rawText) {
+          try {
+            data = JSON.parse(rawText);
+          } catch {
+            data = {};
+          }
+        }
         if (res.status === 401) {
           const authMsg = typeof data.detail === 'string' ? data.detail : '蓝橙登录已失效，请先登录蓝橙后再试';
-          setPriceRefreshStates(prev => ({ ...prev, [task.id]: { status: 'error', message: authMsg } }));
+          setPriceRefreshStates(prev => ({
+            ...prev,
+            [task.id]: { status: 'error', message: authMsg, createdAt: startedAtIso },
+          }));
+          pushToast(`${alertTitle}失败：${authMsg}`, 'error');
           emitTaskAlert(task, 'refresh-price', 'error', alertTitle, authMsg, {
             needsAuth: true,
             authSystem: 'lanorange_mdr',
@@ -1254,19 +1385,29 @@ export function FlashPayrollWorkbench({
         }
         if (!res.ok) {
           const errMsg =
-            typeof data.detail === 'string'
-              ? data.detail
-              : typeof data.message === 'string'
-                ? data.message
-                : '兼职价格重刷执行失败';
-          setPriceRefreshStates(prev => ({ ...prev, [task.id]: { status: 'error', message: errMsg } }));
+            typeof data.detail === 'string' && data.detail.trim()
+              ? data.detail.trim()
+              : typeof data.message === 'string' && data.message.trim()
+                ? data.message.trim()
+                : rawText.trim()
+                  ? `服务返回错误（HTTP ${res.status}）：${rawText.trim().slice(0, 120)}`
+                  : `兼职价格重刷执行失败（HTTP ${res.status}）`;
+          setPriceRefreshStates(prev => ({
+            ...prev,
+            [task.id]: { status: 'error', message: errMsg, createdAt: startedAtIso },
+          }));
+          pushToast(`${alertTitle}失败：${errMsg}`, 'error');
           emitTaskAlert(task, 'refresh-price', 'error', alertTitle, errMsg, { canOpenDir: false });
           void refresh(true);
           return;
         }
         const rawMsg = String(data.message || '已自动拉取蓝橙最新兼职价格档案并更新成品');
         const cleanMsg = rawMsg.replace(/^\[兼职价格重刷\]\s*/, '');
-        setPriceRefreshStates(prev => ({ ...prev, [task.id]: { status: 'success', message: cleanMsg } }));
+        setPriceRefreshStates(prev => ({
+          ...prev,
+          [task.id]: { status: 'success', message: cleanMsg, createdAt: startedAtIso },
+        }));
+        pushToast(`${alertTitle}已完成`);
         emitTaskAlert(task, 'refresh-price', 'completed', alertTitle, cleanMsg, {
           canOpenDir: Boolean(task.batch_id),
         });
@@ -1282,13 +1423,108 @@ export function FlashPayrollWorkbench({
         }, 4000);
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : '兼职价格重刷执行失败';
-        setPriceRefreshStates(prev => ({ ...prev, [task.id]: { status: 'error', message: errMsg } }));
+        setPriceRefreshStates(prev => ({
+          ...prev,
+          [task.id]: { status: 'error', message: errMsg, createdAt: startedAtIso },
+        }));
+        pushToast(`${alertTitle}失败：${errMsg}`, 'error');
         emitTaskAlert(task, 'refresh-price', 'error', alertTitle, errMsg, { canOpenDir: false });
         void refresh(true);
       }
     },
-    [emitTaskAlert, priceRefreshStates, refresh],
+    [emitTaskAlert, priceRefreshStates, pushToast, refresh],
   );
+
+  const runInlineProblemExclude = useCallback(
+    async (task: PayrollQueueTask, file: File) => {
+      if (problemExcludeStates[task.id]?.status === 'running') return;
+      if (problemExcludeTimersRef.current[task.id]) {
+        clearTimeout(problemExcludeTimersRef.current[task.id]);
+        delete problemExcludeTimersRef.current[task.id];
+      }
+      const startedAtIso = new Date().toISOString();
+      setProblemExcludeStates(prev => ({
+        ...prev,
+        [task.id]: { status: 'running', createdAt: startedAtIso, attachmentName: file.name },
+      }));
+      const cityLabel = task.plan?.city || taskLabel(task);
+      const alertTitle = `${cityLabel} · 问题单剔除`;
+      try {
+        const formData = new FormData();
+        formData.append('file', file);
+        const res = await api.current(`${API}/${encodeURIComponent(task.id)}/exclude-problems`, {
+          method: 'POST',
+          body: formData,
+          signal: AbortSignal.timeout(180000),
+        });
+        const rawText = await res.text().catch(() => '');
+        let data: any = {};
+        if (rawText) {
+          try {
+            data = JSON.parse(rawText);
+          } catch {
+            data = {};
+          }
+        }
+        if (!res.ok) {
+          const errMsg =
+            typeof data.detail === 'string' && data.detail.trim()
+              ? data.detail.trim()
+              : typeof data.message === 'string' && data.message.trim()
+                ? data.message.trim()
+                : rawText.trim()
+                  ? `服务返回错误（HTTP ${res.status}）：${rawText.trim().slice(0, 120)}`
+                  : `问题单剔除执行失败（HTTP ${res.status}）`;
+          setProblemExcludeStates(prev => ({
+            ...prev,
+            [task.id]: { status: 'error', message: errMsg, createdAt: startedAtIso, attachmentName: file.name },
+          }));
+          pushToast(`${alertTitle}失败：${errMsg}`, 'error');
+          emitTaskAlert(task, 'exclude-problems', 'error', alertTitle, errMsg, { canOpenDir: false });
+          void refresh(true);
+          return;
+        }
+        const rawMsg = String(data.message || '问题单剔除已完成');
+        const cleanMsg = rawMsg.replace(/^\[问题单剔除\]\s*/, '');
+        setProblemExcludeStates(prev => ({
+          ...prev,
+          [task.id]: { status: 'success', message: cleanMsg, createdAt: startedAtIso, attachmentName: file.name },
+        }));
+        pushToast(`${alertTitle}已完成`);
+        emitTaskAlert(task, 'exclude-problems', 'completed', alertTitle, cleanMsg, {
+          canOpenDir: Boolean(task.batch_id),
+        });
+        void refresh(true);
+        problemExcludeTimersRef.current[task.id] = setTimeout(() => {
+          setProblemExcludeStates(prev => {
+            if (prev[task.id]?.status !== 'success') return prev;
+            const next = { ...prev };
+            delete next[task.id];
+            return next;
+          });
+          delete problemExcludeTimersRef.current[task.id];
+        }, 4000);
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : '问题单剔除执行失败';
+        setProblemExcludeStates(prev => ({
+          ...prev,
+          [task.id]: { status: 'error', message: errMsg, createdAt: startedAtIso, attachmentName: file.name },
+        }));
+        pushToast(`${alertTitle}失败：${errMsg}`, 'error');
+        emitTaskAlert(task, 'exclude-problems', 'error', alertTitle, errMsg, { canOpenDir: false });
+        void refresh(true);
+      }
+    },
+    [emitTaskAlert, problemExcludeStates, pushToast, refresh],
+  );
+
+  const triggerExcludeFilePicker = useCallback((task: PayrollQueueTask) => {
+    pendingExcludeTaskRef.current = task;
+    if (excludeFileInputRef.current) {
+      excludeFileInputRef.current.value = '';
+      excludeFileInputRef.current.click();
+    }
+  }, []);
 
   const detailTask = detailTaskId
     ? filteredVisible.find(task => task.id === detailTaskId) || visible.find(task => task.id === detailTaskId) || null
@@ -1514,7 +1750,8 @@ export function FlashPayrollWorkbench({
                       const response = await request(
                         `/api/fengshen-downloads/delivery-download?batch_id=${encodeURIComponent(downloadable[0].batch_id!)}`,
                       );
-                      saveDownloadBlob(await readDownloadResponse(response, '薪资核算结果.zip'), '薪资核算结果.zip');
+                      const filename = resolveDownloadFilename(response, '薪资核算结果.xlsx');
+                      saveDownloadBlob(await readDownloadResponse(response, filename), filename);
                     } else {
                       const queueEntries = downloadable.filter(task => !task.legacy);
                       if (queueEntries.length !== downloadable.length) {
@@ -1793,8 +2030,9 @@ export function FlashPayrollWorkbench({
               onDownload={download}
               onOpenDirectory={directory}
               onRefreshPrice={runInlinePriceRefresh}
-              onExcludeProblems={task => setPostAction({ task, mode: 'exclude-problems' })}
+              onExcludeProblems={triggerExcludeFilePicker}
               priceRefreshStates={priceRefreshStates}
+              problemExcludeStates={problemExcludeStates}
               onRestore={restore}
               onApproval={updateApproval}
               busy={busy}
@@ -1855,6 +2093,9 @@ export function FlashPayrollWorkbench({
         initialTab={detailTab}
         busy={busy}
         priceRefreshing={Boolean(detailTask && priceRefreshStates[detailTask.id]?.status === 'running')}
+        problemExcluding={Boolean(detailTask && problemExcludeStates[detailTask.id]?.status === 'running')}
+        localPriceError={detailTask && priceRefreshStates[detailTask.id]?.status === 'error' ? priceRefreshStates[detailTask.id]?.message : undefined}
+        localExcludeError={detailTask && problemExcludeStates[detailTask.id]?.status === 'error' ? problemExcludeStates[detailTask.id]?.message : undefined}
         onClose={() => {
           setDetailTaskId('');
           setDetailTab(undefined);
@@ -1878,26 +2119,22 @@ export function FlashPayrollWorkbench({
         onPermanentDelete={task => openPermanentDelete([task])}
       />
 
-      {postAction && (
-        <PayrollPostActionModal
-          task={postAction.task}
-          mode={postAction.mode}
-          apiFetch={api.current}
-          onClose={() => setPostAction(null)}
-          onCompleted={msg => {
-            const cleanMsg = msg.replace(/^\[问题单剔除\]\s*/, '');
-            emitTaskAlert(
-              postAction.task,
-              'exclude-problems',
-              'completed',
-              `${postAction.task.plan?.city || taskLabel(postAction.task)} · 问题单剔除`,
-              cleanMsg,
-              { canOpenDir: Boolean(postAction.task.batch_id) },
-            );
-            void refresh(true);
-          }}
-        />
-      )}
+      <input
+        ref={excludeFileInputRef}
+        type="file"
+        accept=".xlsx,.xls"
+        className="hidden"
+        aria-label="选择问题单剔除附件"
+        onChange={e => {
+          const file = e.target.files?.[0];
+          const targetTask = pendingExcludeTaskRef.current;
+          pendingExcludeTaskRef.current = null;
+          e.target.value = '';
+          if (file && targetTask) {
+            void runInlineProblemExclude(targetTask, file);
+          }
+        }}
+      />
 
       {templates && (
         <WorkbenchDrawer title="系统模板" wide onClose={() => setTemplates(false)}>

@@ -309,7 +309,8 @@ class DownloadManager:
         self.executor_fn = executor_fn or _default_executor
         self._lock = threading.RLock()
         self._queue = queue.Queue()
-        self._inflight = threading.BoundedSemaphore(2)
+        self._inflight = threading.BoundedSemaphore(6)
+        self._lane_locks = {}
         self._local_gate = threading.Lock()
         self._processing_threads = set()
         self._collection_released = set()
@@ -2013,6 +2014,37 @@ class DownloadManager:
         with self._lock:
             self._events.pop(run_id, None)
 
+    @staticmethod
+    def _platform_lane(config: dict) -> str:
+        datasets = [str(d) for d in (config.get('datasets') or []) if d]
+        if not datasets:
+            return 'fengshen'
+        lanes = set()
+        for ds in datasets:
+            if ds == 'rider_daily':
+                lanes.add('xiaoxiang_board')
+            elif ds in (
+                'rider_order_detail', 'rider_archive', 'detail_orders',
+                'detail_kesu', 'detail_reviews', 'xiaoxiang_attendance_detail',
+                'xiaoxiang_activity_site', 'xiaoxiang_activity_person',
+            ):
+                lanes.add('xiaoxiang_lighthouse')
+            elif ds.startswith('lcmdr_'):
+                lanes.add('lanorange_mdr')
+            elif ds == 'baize_employees':
+                lanes.add('baize')
+            else:
+                lanes.add('fengshen')
+        return next(iter(lanes)) if len(lanes) == 1 else 'fengshen'
+
+    def _lane_lock(self, lane: str) -> threading.Lock:
+        with self._lock:
+            lock = self._lane_locks.get(lane)
+            if lock is None:
+                lock = threading.Lock()
+                self._lane_locks[lane] = lock
+            return lock
+
     def _worker(self):
         while True:
             run_id = self._queue.get()
@@ -2042,9 +2074,6 @@ class DownloadManager:
                         self._processing_threads.discard(thread)
                     self._inflight.release()
                     raise
-                # Only the audited pure-blue local tail can release this early.
-                # Otherwise preserve the previous whole-task serial behavior.
-                released.wait()
             except Exception as exc:
                 self._fail_processing_turn(run_id, exc)
                 with self._lock:
@@ -2055,22 +2084,40 @@ class DownloadManager:
 
     def _processing_turn(self, run_id, released):
         from download_pipeline import PipelineTurn, pipeline_scope
+        lane_lock = None
+        lane_released = False
+
+        def release_lane():
+            nonlocal lane_released
+            if lane_lock is not None and not lane_released:
+                lane_released = True
+                lane_lock.release()
+
         def handoff():
             with self._lock:
                 self._collection_released.add(run_id)
+            release_lane()
             released.set()
+
         try:
             with self._lock:
                 cancelled = self._events.get(run_id, threading.Event())
             with self._lock, self._connection() as connection:
-                owner_row = connection.execute("SELECT owner FROM download_runs WHERE id = ?", (run_id,)).fetchone()
+                owner_row = connection.execute(
+                    "SELECT owner, config_json FROM download_runs WHERE id = ?", (run_id,)
+                ).fetchone()
             run_owner = owner_row["owner"] if owner_row else None
+            run_config = json.loads(owner_row["config_json"]) if (owner_row and owner_row["config_json"]) else {}
+            lane = self._platform_lane(run_config)
+            lane_lock = self._lane_lock(lane)
+            lane_lock.acquire()
             from workspace_context import bind_workspace
             with bind_workspace(run_owner), pipeline_scope(PipelineTurn(self._local_gate, handoff, cancelled)):
                 self._execute(run_id)
         except Exception as exc:
             self._fail_processing_turn(run_id, exc)
         finally:
+            release_lane()
             with self._lock:
                 self._events.pop(run_id, None)
                 self._collection_released.discard(run_id)

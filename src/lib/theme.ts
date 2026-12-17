@@ -21,7 +21,7 @@ export interface ThemeOptionMeta {
   };
 }
 
-export const THEME_STORAGE_KEY = 'workbench_theme_v2';
+export const THEME_STORAGE_KEY = 'workbench_theme_v3';
 export const DEFAULT_THEME_PREFERENCE: ThemePreference = 'alabaster';
 
 export const THEME_OPTIONS: readonly ThemeOptionMeta[] = [
@@ -108,7 +108,11 @@ export function isDarkTheme(theme: ResolvedTheme): boolean {
 }
 
 export function getThemeMeta(theme: ResolvedTheme): ThemeOptionMeta {
-  return THEME_OPTIONS.find(item => item.id === theme) ?? THEME_OPTIONS[0];
+  return (
+    THEME_OPTIONS.find(item => item.id === theme) ??
+    THEME_OPTIONS.find(item => item.id === 'alabaster') ??
+    THEME_OPTIONS[0]
+  );
 }
 
 export function getSystemPrefersDark(): boolean {

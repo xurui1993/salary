@@ -13,7 +13,9 @@ import {
   ListChecks,
   Loader2,
   Pencil,
+  RefreshCw,
   RotateCw,
+  Scissors,
   SlidersHorizontal,
   Square,
   Terminal,
@@ -25,6 +27,7 @@ import { PayrollReviewSummary } from './PayrollReviewSummary';
 import { businessLogEntries } from '../lib/payrollBusinessLogs';
 import {
   canPermanentlyDeletePayrollTask,
+  copyTextToClipboard,
   extractPayrollReviewAlert,
   formatPayrollDateTime,
   payrollCycleLabel,
@@ -36,11 +39,12 @@ import {
   payrollQueueStatus,
   payrollTypeTone,
   resolvePayrollGeneratedAt,
+  type PayrollPostActionRun,
   type PayrollQueueTask,
 } from '../lib/payrollQueue';
 import { toneClass } from '../lib/statusSemantics';
 
-export type PayrollDetailTab = 'activity' | 'deductions' | 'review';
+export type PayrollDetailTab = 'activity' | 'review' | 'refresh-price' | 'exclude-problems';
 
 interface PayrollBatchDetailDrawerProps {
   task: PayrollQueueTask | null;
@@ -48,6 +52,9 @@ interface PayrollBatchDetailDrawerProps {
   initialTab?: PayrollDetailTab;
   busy?: boolean;
   priceRefreshing?: boolean;
+  problemExcluding?: boolean;
+  localPriceError?: string;
+  localExcludeError?: string;
   onClose: () => void;
   onSelectTask: (id: string) => void;
   onDownload: (task: PayrollQueueTask) => void;
@@ -85,6 +92,9 @@ export function PayrollBatchDetailDrawer({
   initialTab,
   busy = false,
   priceRefreshing = false,
+  problemExcluding = false,
+  localPriceError,
+  localExcludeError,
   onClose,
   onSelectTask,
   onDownload,
@@ -121,8 +131,6 @@ export function PayrollBatchDetailDrawer({
     }
     if (task.status === 'completed' && task.preparation?.result?.review_summary) {
       setActiveTab('review');
-    } else if (task.status === 'waiting_confirmation' && task.preparation?.automatic_deductions?.sources?.length) {
-      setActiveTab('deductions');
     } else {
       setActiveTab('activity');
     }
@@ -165,8 +173,16 @@ export function PayrollBatchDetailDrawer({
   const typeTone = payrollTypeTone(task.mode);
   const rawLogs = task.logs?.length ? task.logs : task.preparation?.execution_logs || [];
   const { business, technical } = businessLogEntries(rawLogs);
-  const deductionSources = task.preparation?.automatic_deductions?.sources || [];
   const reviewSummary = task.preparation?.result?.review_summary;
+  const priceAction = task.post_actions?.refresh_price;
+  const excludeAction = task.post_actions?.exclude_problems;
+  const priceRuns: PayrollPostActionRun[] = Array.isArray(priceAction?.runs) ? priceAction.runs : [];
+  const excludeRuns: PayrollPostActionRun[] = Array.isArray(excludeAction?.runs) ? excludeAction.runs : [];
+  const priceRunCount = priceAction?.run_count ?? priceRuns.length;
+  const excludeRunCount = excludeAction?.run_count ?? excludeRuns.length;
+  const isPriceBusy = priceRefreshing || priceAction?.status === 'running';
+  const isExcludeBusy = problemExcluding || excludeAction?.status === 'running';
+  const shortTaskId = task.id ? task.id.slice(0, 6).toUpperCase() : '';
   const trimmedCode = (task.approval_code || '').trim();
   const displayCode = trimmedCode || '待填写审批编号';
   const pct = Number.isFinite(task.progress) ? Math.max(0, Math.min(100, Math.round(task.progress))) : 0;
@@ -548,18 +564,21 @@ export function PayrollBatchDetailDrawer({
           <div>
             <dt>任务编号</dt>
             <dd className="tabular-nums flex items-center gap-1.5">
-              <span className="font-mono font-medium text-[var(--wbx-text)]" title={task.id || ''}>
-                {task.id ? task.id.slice(0, 6).toUpperCase() : '—'}
+              <span className="font-mono font-medium text-[var(--wbx-text)]" title={shortTaskId || ''}>
+                {shortTaskId || '—'}
               </span>
-              {task.id && (
+              {shortTaskId && (
                 <button
                   type="button"
                   className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] text-[var(--wbx-text-muted)] hover:bg-[var(--wbx-surface-hover)] hover:text-[var(--wbx-text)] transition-colors"
-                  title={`复制完整任务编号：${task.id}`}
+                  title={`复制任务编号：${shortTaskId}`}
                   onClick={() => {
-                    navigator.clipboard?.writeText(task.id).catch(() => {});
-                    setCopiedTaskId(true);
-                    window.setTimeout(() => setCopiedTaskId(false), 1600);
+                    void copyTextToClipboard(shortTaskId).then(ok => {
+                      if (ok) {
+                        setCopiedTaskId(true);
+                        window.setTimeout(() => setCopiedTaskId(false), 1600);
+                      }
+                    });
                   }}
                 >
                   {copiedTaskId ? <Check size={11} className="text-[var(--wbx-success)]" /> : <Copy size={11} />}
@@ -593,17 +612,6 @@ export function PayrollBatchDetailDrawer({
           <button
             type="button"
             role="tab"
-            aria-selected={activeTab === 'deductions'}
-            className={`pq-drawer__tab${activeTab === 'deductions' ? ' is-active' : ''}`}
-            onClick={() => setActiveTab('deductions')}
-          >
-            <SlidersHorizontal size={13.5} aria-hidden="true" />
-            <span>扣款口径</span>
-            <span className="pq-drawer__tab-count tabular-nums">{deductionSources.length}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
             aria-selected={activeTab === 'review'}
             className={`pq-drawer__tab${activeTab === 'review' ? ' is-active' : ''}`}
             onClick={() => setActiveTab('review')}
@@ -613,18 +621,34 @@ export function PayrollBatchDetailDrawer({
             {done && !reviewAlert && <CheckCircle2 size={12.5} className="pq-drawer__tab-done" aria-hidden="true" />}
             {reviewAlert && <span className="pq-drawer__tab-warn tabular-nums">{reviewAlert.count}</span>}
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'refresh-price'}
+            className={`pq-drawer__tab${activeTab === 'refresh-price' ? ' is-active' : ''}`}
+            onClick={() => setActiveTab('refresh-price')}
+          >
+            <RefreshCw size={13} className={isPriceBusy ? 'animate-spin' : ''} aria-hidden="true" />
+            <span>价格重刷</span>
+            {priceRunCount > 0 && <span className="pq-drawer__tab-count tabular-nums">{priceRunCount}</span>}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'exclude-problems'}
+            className={`pq-drawer__tab${activeTab === 'exclude-problems' ? ' is-active' : ''}`}
+            onClick={() => setActiveTab('exclude-problems')}
+          >
+            <Scissors size={13} aria-hidden="true" />
+            <span>问题单剔除</span>
+            {excludeRunCount > 0 && <span className="pq-drawer__tab-count tabular-nums">{excludeRunCount}</span>}
+          </button>
         </div>
 
         {/* 6. 分段内容面板 */}
         <div className="pq-drawer__panel" role="tabpanel">
           {activeTab === 'activity' && (
             <div className="pq-drawer__section">
-              {priceRefreshing && (
-                <div className="pq-drawer__live-banner" role="status" aria-live="polite">
-                  <span className="pq-drawer__live-dot" aria-hidden="true" />
-                  <span>正在自动拉取新蓝橙最新价格档案并重刷工资表，日志将实时同步至此…</span>
-                </div>
-              )}
               <div className="tc-drawer__section-head">
                 <span className="tc-drawer__section-title">
                   执行时间线与节点追踪（{business.length} 条）
@@ -641,7 +665,7 @@ export function PayrollBatchDetailDrawer({
               </div>
 
               {business.length > 0 ? (
-                <ol className="tc-timeline">
+                <ol className="pq-compact-log-list">
                   {business.map((entry, index) => {
                     const isError = /ERROR/.test(entry.level || '');
                     const isWarn = /WARN/.test(entry.level || '');
@@ -650,13 +674,11 @@ export function PayrollBatchDetailDrawer({
                     return (
                       <li
                         key={`${entry.time || ''}:${index}`}
-                        className={`tc-timeline__item${tone ? ` is-${tone}` : ''}`}
+                        className={`pq-compact-log-item${tone ? ` is-${tone}` : ''}`}
                       >
-                        <span className="tc-timeline__node" aria-hidden="true" />
-                        <div className="tc-timeline__content">
-                          <time className="tabular-nums">{formatLogClock(entry.time) || '--:--:--'}</time>
-                          <p>{entry.text}</p>
-                        </div>
+                        <span className="pq-compact-log-dot" aria-hidden="true" />
+                        <time className="pq-compact-log-time tabular-nums">{formatLogClock(entry.time) || '--:--:--'}</time>
+                        <span className="pq-compact-log-text">{entry.text}</span>
                       </li>
                     );
                   })}
@@ -671,59 +693,11 @@ export function PayrollBatchDetailDrawer({
             </div>
           )}
 
-          {activeTab === 'deductions' && (
-            <div className="pq-drawer__section">
-              <div className="pq-drawer__section-head">
-                <span className="pq-drawer__section-title">本批次站点扣款口径来源</span>
-                <div className="pq-drawer__section-head-ops">
-                  {task.status === 'waiting_confirmation' && onConfirmDeductions && (
-                    <button
-                      type="button"
-                      className="wbx-btn wbx-btn--sm wbx-btn--primary"
-                      disabled={busy}
-                      onClick={() => onConfirmDeductions(task)}
-                    >
-                      <Check size={12.5} aria-hidden="true" />
-                      <span>确认口径并继续</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="wbx-btn wbx-btn--sm wbx-btn--ghost"
-                    onClick={() => {
-                      onClose();
-                      onOpenDeductions();
-                    }}
-                  >
-                    管理扣款配置
-                  </button>
-                </div>
-              </div>
-              {deductionSources.length > 0 ? (
-                <>
-                  <p className="pq-drawer__hint">
-                    沿用已有站点例外或城市默认配置，未配置站点默认按零扣款处理，不会改写全局默认规则。
-                  </p>
-                  <ul className="pq-drawer__rule-list">
-                    {deductionSources.map((entry: any, index: number) => (
-                      <li key={index}>
-                        <strong>{entry.station?.name || `站点 ${index + 1}`}</strong>
-                        <span>{entry.source}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </>
-              ) : (
-                <p className="pq-drawer__empty">当前批次尚未进入扣款规则匹配阶段，待资料准备完成后自动生成站点口径清单。</p>
-              )}
-            </div>
-          )}
-
           {activeTab === 'review' && (
             <div className="pq-drawer__section">
               {done ? (
                 <>
-                  <p className="pq-drawer__hint">下载核算成品包后，请在 Excel / WPS 中重新计算并核对最终实发金额。</p>
+                  <p className="pq-drawer__hint">下载核算成品后，请在 Excel / WPS 中重新计算并核对最终实发金额。</p>
                   <PayrollReviewSummary review={reviewSummary} />
                 </>
               ) : (
@@ -731,6 +705,122 @@ export function PayrollBatchDetailDrawer({
               )}
             </div>
           )}
+
+          {(activeTab === 'refresh-price' || activeTab === 'exclude-problems') && (() => {
+            const isPrice = activeTab === 'refresh-price';
+            const runs = isPrice ? priceRuns : excludeRuns;
+            const isRunningNow = isPrice ? isPriceBusy : isExcludeBusy;
+            const localErr = isPrice ? localPriceError : localExcludeError;
+            const label = isPrice ? '价格重刷' : '问题单剔除';
+            return (
+              <div className="pq-drawer__section">
+                {isRunningNow && (
+                  <div className="pq-drawer__live-banner" role="status" aria-live="polite">
+                    <span className="pq-drawer__live-dot" aria-hidden="true" />
+                    <span>
+                      {isPrice
+                        ? '正在自动拉取新蓝橙最新价格档案并重刷工资表，日志将实时同步至此…'
+                        : '正在解析问题单剔除附件并回写工资表，日志将实时同步至此…'}
+                    </span>
+                  </div>
+                )}
+                {localErr && (!runs.length || runs[0]?.status !== 'error') && (
+                  <div className="pq-drawer__callout is-danger" role="alert">
+                    <div className="pq-drawer__callout-copy">
+                      <AlertTriangle size={14} aria-hidden="true" />
+                      <span>最近一次{label}失败：{localErr}</span>
+                    </div>
+                  </div>
+                )}
+                <div className="tc-drawer__section-head">
+                  <span className="tc-drawer__section-title">
+                    {label}执行记录（共 {runs.length} 次）
+                  </span>
+                </div>
+                {runs.length > 0 ? (
+                  <div className="pq-post-runs">
+                    {runs.map((run, runIndex) => {
+                      const runNumber = runs.length - runIndex;
+                      const runTone =
+                        run.status === 'completed'
+                          ? 'success'
+                          : run.status === 'error'
+                            ? 'error'
+                            : 'active';
+                      const runStatusLabel =
+                        run.status === 'completed'
+                          ? '已完成'
+                          : run.status === 'error'
+                            ? '失败'
+                            : `执行中 ${run.progress ?? 0}%`;
+                      const runLogs = Array.isArray(run.logs) ? run.logs : [];
+                      return (
+                        <section key={run.id || runIndex} className="pq-post-run-card">
+                          <header className="pq-post-run-head">
+                            <div className="pq-post-run-title">
+                              <span className={`wbx-pill ${toneClass(runTone)}`}>
+                                {run.status === 'running' ? (
+                                  <Loader2 size={11} className="animate-spin" aria-hidden="true" />
+                                ) : (
+                                  <span className="wbx-pill__dot" aria-hidden="true" />
+                                )}
+                                {runStatusLabel}
+                              </span>
+                              <strong>第 {runNumber} 次{label}</strong>
+                              {run.attachment_name && (
+                                <span className="pq-post-run-file" title={run.attachment_name}>
+                                  附件：{run.attachment_name}
+                                </span>
+                              )}
+                            </div>
+                            <div className="pq-post-run-meta tabular-nums">
+                              {run.created_at && <span>创建 {formatPayrollDateTime(run.created_at)}</span>}
+                              {typeof run.elapsed_seconds === 'number' && (
+                                <span>耗时 {payrollElapsed(run.elapsed_seconds)}</span>
+                              )}
+                            </div>
+                          </header>
+                          {run.message && (
+                            <p className={`pq-post-run-summary is-${runTone}`}>{run.message}</p>
+                          )}
+                          {runLogs.length > 0 ? (
+                            <ol className="pq-compact-log-list">
+                              {runLogs.map((entry, idx) => {
+                                const isError = /ERROR/.test(entry.level || '');
+                                const isWarn = /WARN/.test(entry.level || '');
+                                const isSuccess = /SUCCESS/.test(entry.level || '');
+                                const tone = isError ? 'error' : isWarn ? 'warn' : isSuccess ? 'success' : '';
+                                return (
+                                  <li
+                                    key={`${entry.time || ''}:${idx}`}
+                                    className={`pq-compact-log-item${tone ? ` is-${tone}` : ''}`}
+                                  >
+                                    <span className="pq-compact-log-dot" aria-hidden="true" />
+                                    <time className="pq-compact-log-time tabular-nums">
+                                      {formatLogClock(entry.time) || '--:--:--'}
+                                    </time>
+                                    <span className="pq-compact-log-text">{entry.text}</span>
+                                  </li>
+                                );
+                              })}
+                            </ol>
+                          ) : (
+                            <p className="tc-drawer__empty">暂无详细节点日志。</p>
+                          )}
+                        </section>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="tc-drawer__empty">
+                    {isPrice
+                      ? '本批次尚未执行过价格重刷。在队列操作列点击「价格重刷」后，日志将单独记录在此。'
+                      : '本批次尚未执行过问题单剔除。在队列操作列点击「问题单剔除」并选择附件后，日志将单独记录在此。'}
+                  </p>
+                )}
+              </div>
+            );
+          })()}
         </div>
         {/* 7. 底部固定快捷操作栏 */}
         <footer className="pq-drawer__footer" aria-label="批次快捷操作">

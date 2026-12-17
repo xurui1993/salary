@@ -8,8 +8,8 @@ from parttime_source import identifier
 METRICS = (
     ('riders', '引擎统计人数', '人', '沿用引擎原口径，不与申请行数直接相减'),
     ('orders', '配送记录数', '条', '沿用引擎导入统计，不代表去重完成单量'),
-    ('no_price', '无单价记录', '条', '请查看工作簿的蓝橙无单价明细'),
-    ('unbound', '未绑定记录', '条', '请查看工作簿的发薪工具未绑名单'),
+    ('no_price', '无单价记录', '条', '请在下方无单价与未绑定明细文本框中查看'),
+    ('unbound', '未绑定记录', '条', '请在下方无单价与未绑定明细文本框中查看'),
     ('intercepted', '拦截记录', '条', '请查看工作簿的拦截溯源及日维度单量拦截'),
 )
 
@@ -47,6 +47,23 @@ def metric_value(stats, key):
     return sum(values)
 
 
+def detail_rows(stats, key):
+    batches = list(stats['batch_stats'].values()) if isinstance(stats, dict) and isinstance(stats.get('batch_stats'), dict) else [stats]
+    rows = []
+    for batch in batches:
+        if not isinstance(batch, dict):
+            continue
+        raw = batch.get(key)
+        if not isinstance(raw, list):
+            continue
+        for item in raw:
+            if isinstance(item, (list, tuple)):
+                vals = [str(v if v is not None else '').strip() for v in list(item)[:4]]
+                if any(vals):
+                    rows.append(vals)
+    return rows
+
+
 def build_review(state, stats, application=None):
     metrics = [{'key': 'applicants', 'label': '申请记录数', 'value': state['plan'].get('applicants'), 'unit': '条', 'note': '预检通过的申请行数，同一骑手可能存在多行'}]
     metrics.extend({'key': key, 'label': label, 'value': metric_value(stats, key), 'unit': unit, 'note': note} for key, label, unit, note in METRICS)
@@ -76,10 +93,12 @@ def build_review(state, stats, application=None):
             issues.append({'code': 'omitted_' + kind, 'label': '本批次确认不提供：' + item['label']})
         elif item['status'] != 'ready':
             issues.append({'code': 'source_' + kind, 'label': '资料状态需核对：' + item['label']})
-    return {'version': 1, 'status': 'pending_review', 'batch_id': state['id'],
+    return {'version': 2, 'status': 'pending_review', 'batch_id': state['id'],
             'created_at': dt.datetime.now(dt.timezone.utc).isoformat(), 'city': state['plan']['city'],
             'start': state['plan']['start'], 'end': state['plan']['end'], 'metrics': metrics,
             'issues': issues, 'sources': sources, 'application': application,
+            'no_price_details': detail_rows(stats, 'no_price_details'),
+            'unbound_details': detail_rows(stats, 'unbound_details'),
             'template': {'name': state['plan']['template'], 'sha256': state.get('template_hash')},
             'deduction_version': state.get('deductions', {}).get('version'),
             'input_check': '按可读取资料执行；未进行站点归属、SHA256及跨来源一致性校验' if state.get('input_policy')=='readable_delivery_v1' else '运行前已按保存的SHA256校验输入；不代表业务数据本身准确完整',
@@ -87,10 +106,10 @@ def build_review(state, stats, application=None):
 
 
 def payroll_workbooks(output):
-    """Only new calculation directories use this two-attachment contract."""
+    """Return main payroll workbook, plus legacy exceptions workbook when present."""
     paths = sorted(path for path in Path(output).rglob('*.xlsx') if path.is_file() and not path.is_symlink() and not path.name.startswith(('~$', '.')))
     special = [path for path in paths if '蓝橙无单价&未绑名单' in path.name]
     main = [path for path in paths if path not in special]
-    if len(main) != 1 or len(special) != 1:
-        raise ValueError('核算结果应包含一份工资表和一份蓝橙无单价&未绑名单')
-    return main[0], special[0]
+    if len(main) != 1 or len(special) > 1:
+        raise ValueError('核算结果应包含一份主工资表')
+    return (main[0], special[0]) if special else (main[0],)

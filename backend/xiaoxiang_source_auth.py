@@ -21,7 +21,7 @@ from xiaoxiang_lighthouse import LighthouseError, SessionExpired, find_notice, w
 SOURCE = 'xiaoxiang'
 TIMEOUT = 900
 HEADLESS_GRACE = 45
-KEEPALIVE_SECONDS = 900
+KEEPALIVE_SECONDS = 300
 
 
 def _headless_default():

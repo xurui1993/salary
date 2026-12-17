@@ -91,7 +91,8 @@ def field_role(source,kind,hint):
     if kind=='password' or re.search(r'password|密码',hint,re.I):return 'password'
     if kind=='checkbox':return 'consent'
     if re.search(r'语音.{0,8}验证码|语音码|固定码',hint):return 'voice_code'
-    if re.search(r'captcha|验证码|校验码|动态码|\bcode\b',hint,re.I):return 'math' if source=='baize' else 'sms_code'
+    if re.search(r'短信.{0,6}验证码|手机.{0,6}验证码|动态码|sms',hint,re.I):return 'sms_code'
+    if re.search(r'captcha|验证码|校验码|\bcode\b',hint,re.I):return 'math' if source=='baize' else 'sms_code'
     if re.search(r'phone|mobile|tel|手机',hint,re.I):return 'phone'
     return 'username'
 

@@ -494,20 +494,15 @@ export function FengshenLoginModal({
         <header className="wbx-fs-modal__head">
           <div className="wbx-fs-modal__lead">
             <span className="wbx-fs-modal__badge" aria-hidden="true">
-              <ShieldCheck size={21} />
+              <ShieldCheck size={18} />
             </span>
             <div className="wbx-fs-modal__heading">
               <div className="wbx-fs-modal__title-row">
                 <h2 className="wbx-fs-modal__title">{title}</h2>
                 <span className="wbx-fs-modal__tag">
-                  {exportVerification ? '导出安全校验' : '短信安全认证'}
+                  {exportVerification ? '导出校验' : '短信认证'}
                 </span>
               </div>
-              <p className="wbx-fs-modal__subtitle">
-                {exportVerification
-                  ? '任务已暂停在导出环节，完成验证码核验后自动恢复；关闭将在 30 秒后再次提醒。'
-                  : '输入风神平台绑定手机号与 6 位短信验证码，认证完成后自动同步会话。'}
-              </p>
             </div>
           </div>
           <button
@@ -517,7 +512,7 @@ export function FengshenLoginModal({
             onClick={snooze}
             className="wbx-fs-modal__close"
           >
-            <X size={17} />
+            <X size={15} />
           </button>
         </header>
 
@@ -529,17 +524,14 @@ export function FengshenLoginModal({
             <div className="wbx-fs-status__main">
               {busy || status?.stage === 'checking' ? (
                 <Loader2
-                  size={16}
+                  size={14}
                   className="wbx-fs-status__icon wbx-fs-spin"
                 />
               ) : (
-                <Sparkles size={16} className="wbx-fs-status__icon" />
+                <Sparkles size={14} className="wbx-fs-status__icon" />
               )}
               <span className="wbx-fs-status__text">{statusText}</span>
             </div>
-            <span className="wbx-fs-status__pill">
-              {httpMode ? 'HTTP 直连' : '主机会话'}
-            </span>
           </div>
 
           {releasing && (
@@ -581,11 +573,11 @@ export function FengshenLoginModal({
                     >
                       手机号码
                     </label>
-                    <span className="wbx-fs-field__hint">
-                      {status?.phone_mask
-                        ? `已绑定 ${status.phone_mask}`
-                        : '11 位大陆手机号'}
-                    </span>
+                    {status?.phone_mask && (
+                      <span className="wbx-fs-field__hint">
+                        已绑定 {status.phone_mask}
+                      </span>
+                    )}
                   </div>
                   <div
                     className={`wbx-fs-input-wrap${busy ? ' is-disabled' : ''}${validPhone && phone.length === 11 ? ' is-complete' : ''}`}
@@ -638,7 +630,6 @@ export function FengshenLoginModal({
                   >
                     短信验证码
                   </label>
-                  <span className="wbx-fs-field__hint">6 位数字动态码</span>
                 </div>
                 <div className="wbx-fs-input-row">
                   <div
@@ -687,7 +678,7 @@ export function FengshenLoginModal({
                     disabled={!canClickSend}
                     className="wbx-fs-code-btn"
                   >
-                    <KeyRound size={14} />
+                    <KeyRound size={13} />
                     <span>
                       {status?.retry_after
                         ? `${status.retry_after} 秒`
@@ -695,12 +686,6 @@ export function FengshenLoginModal({
                     </span>
                   </button>
                 </div>
-                <p className="wbx-fs-field__sub">
-                  {phoneRequired
-                    ? '验证码将发送至上方手机号；'
-                    : '验证码将发送至平台账号绑定手机；'}
-                  如未收到请稍候重试，系统不会自动重发。
-                </p>
               </div>
 
               <div className="wbx-fs-actions">
@@ -710,9 +695,9 @@ export function FengshenLoginModal({
                   className="wbx-fs-submit-btn"
                 >
                   {busy ? (
-                    <Loader2 size={16} className="wbx-fs-spin" />
+                    <Loader2 size={15} className="wbx-fs-spin" />
                   ) : (
-                    <ShieldCheck size={16} />
+                    <ShieldCheck size={15} />
                   )}
                   <span>
                     {exportVerification
@@ -722,13 +707,6 @@ export function FengshenLoginModal({
                         : '启动认证并登录'}
                   </span>
                 </button>
-                <div className="wbx-fs-foot-note">
-                  {httpMode
-                    ? exportVerification
-                      ? '此为平台要求的资料导出安全验证，核验通过后自动继续当前下载任务。'
-                      : '完成短信核验后采集与核算任务将自动恢复；如平台要求额外图形校验，系统会安全暂停并提示原因。'
-                    : '当前认证需要主机端完成额外校验，任务已安全暂停；系统不会自动拉起外部浏览器。'}
-                </div>
               </div>
             </form>
           )}

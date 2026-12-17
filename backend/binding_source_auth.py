@@ -623,6 +623,77 @@ def _probe_identity(source, session, timeout=None, attempts=2):
             time.sleep(0.5)
 
 
+def _persist_refreshed_session(source, session, original_token=None):
+    """保活探测成功后，若服务端通过 Set-Cookie 下发了新 Cookie 或新令牌，合并回写到本地加密会话。"""
+    try:
+        config = SOURCES[source]
+        jar = getattr(session, 'cookies', None)
+        if not jar:
+            return False
+        changed = False
+        token_name = config.get('token')
+        if token_name:
+            for cookie in jar:
+                if cookie.name == token_name and cookie.value:
+                    candidate = unquote(str(cookie.value)).strip()
+                    if candidate and candidate != (original_token or ''):
+                        save_token(source, candidate)
+                        changed = True
+                    break
+        existing = None
+        if state_path(source).exists():
+            try:
+                existing = load_state(source)
+            except Exception:
+                existing = None
+        if isinstance(existing, dict) and isinstance(existing.get('cookies'), list):
+            cookies_by_key = {}
+            ordered_keys = []
+            for item in existing['cookies']:
+                key = (item.get('name'), str(item.get('domain') or '').lstrip('.').lower(), item.get('path') or '/')
+                cookies_by_key[key] = dict(item)
+                ordered_keys.append(key)
+            state_changed = False
+            for cookie in jar:
+                if not cookie.name or cookie.value is None:
+                    continue
+                domain = str(cookie.domain or config['host'])
+                key = (cookie.name, domain.lstrip('.').lower(), cookie.path or '/')
+                expires = float(cookie.expires) if cookie.expires is not None else -1
+                prev = cookies_by_key.get(key)
+                if prev is None:
+                    cookies_by_key[key] = {
+                        'name': cookie.name,
+                        'value': str(cookie.value),
+                        'domain': domain,
+                        'path': cookie.path or '/',
+                        'secure': bool(cookie.secure),
+                        'expires': expires,
+                        'httpOnly': bool(cookie.get_nonstandard_attr('HttpOnly', False)),
+                        'sameSite': cookie.get_nonstandard_attr('SameSite', 'Lax') or 'Lax',
+                    }
+                    ordered_keys.append(key)
+                    state_changed = True
+                elif str(prev.get('value')) != str(cookie.value) or (
+                    expires > 0 and expires > float(prev.get('expires') or -1)
+                ):
+                    prev['value'] = str(cookie.value)
+                    if expires > 0:
+                        prev['expires'] = expires
+                    state_changed = True
+            if state_changed:
+                merged = {
+                    'cookies': [cookies_by_key[k] for k in ordered_keys],
+                    'origins': list(existing.get('origins') or []),
+                }
+                save_state(source, merged)
+                changed = True
+        return changed
+    except Exception as exc:
+        _log.debug('回写保活会话失败 source=%s error=%s', source, type(exc).__name__)
+        return False
+
+
 class SourceAuth:
     def __init__(self, wid: str | None = None):
         self._wid = wid
@@ -768,11 +839,23 @@ class SourceAuth:
                 if source == 'baize' and payload.get('values'):
                     roles = {f['id']: f.get('role') for f in desktop.get('fields', [])}
                     pending = self.pending_credentials.setdefault(source, {})
+                    explicit_username = next(
+                        (v['text'].strip() for v in payload['values']
+                         if roles.get(v['id']) == 'username' and v['text'].strip()),
+                        '',
+                    )
+                    if explicit_username:
+                        pending['username'] = explicit_username
+                    else:
+                        fallback_phone = next(
+                            (v['text'].strip() for v in payload['values']
+                             if roles.get(v['id']) == 'phone' and v['text'].strip()),
+                            '',
+                        )
+                        if fallback_phone and not pending.get('username'):
+                            pending['username'] = fallback_phone
                     for value in payload['values']:
-                        role = roles.get(value['id'])
-                        if role in ('username', 'phone') and value['text'].strip():
-                            pending['username'] = value['text'].strip()
-                        elif role == 'password' and value['text']:
+                        if roles.get(value['id']) == 'password' and value['text']:
                             pending['password'] = value['text']
                 if source == 'baize' and action == 'fill_fields' and payload.get('submit_id'):
                     roles = {f['id']: f.get('role') for f in desktop.get('fields', [])}
@@ -826,32 +909,15 @@ class SourceAuth:
                             else:bindings[value['id']].set_checked(want,timeout=3000)
                             field['filled']=want
                         else:bindings[value['id']].fill(value['text'],timeout=3000)
+                    if source == 'baize':
+                        self._sync_baize_fields_before_action(
+                            desktop_now,
+                            bindings,
+                            fields,
+                            payload.get('values', []),
+                            include_password=(action == 'fill_fields' and bool(payload.get('submit_id'))),
+                        )
                     if action=='fill_fields':
-                        if source == 'baize' and payload.get('submit_id') and self.prefilled_forms.get(source):
-                            sent_roles = {fields.get(v['id'], {}).get('role') for v in payload.get('values', []) if v.get('text')}
-                            if not ({'username', 'phone'} & sent_roles) or 'password' not in sent_roles:
-                                try:
-                                    saved_cred = load_credentials(source)
-                                except Exception:
-                                    saved_cred = None
-                                if saved_cred:
-                                    for f in desktop_now.get('fields', []):
-                                        role = f.get('role')
-                                        elem = bindings.get(f['id'])
-                                        if elem is None:
-                                            continue
-                                        if role in ('username', 'phone') and not ({'username', 'phone'} & sent_roles):
-                                            try:
-                                                if not (elem.input_value(timeout=800) or '').strip():
-                                                    elem.fill(saved_cred['username'], timeout=2500)
-                                            except Exception:
-                                                elem.fill(saved_cred['username'], timeout=2500)
-                                        elif role == 'password' and 'password' not in sent_roles:
-                                            try:
-                                                if not elem.input_value(timeout=800):
-                                                    elem.fill(saved_cred['password'], timeout=2500)
-                                            except Exception:
-                                                elem.fill(saved_cred['password'], timeout=2500)
                         if payload.get('submit_id'):bindings[payload['submit_id']].click(timeout=3000)
                     else:bindings[payload['id']].click(timeout=3000)
                 elif action == 'inspect':
@@ -1446,7 +1512,9 @@ class SourceAuth:
         try:
             token = load_token(source)
             if not token: return False
-            with client(source, token) as session: data = _probe_identity(source, session)
+            with client(source, token) as session:
+                data = _probe_identity(source, session)
+                _persist_refreshed_session(source, session, token)
         except SourceAuthenticationRequired:
             if self.recover(source):
                 return True
@@ -1510,12 +1578,61 @@ class SourceAuth:
                 _log.warning('多账号并发保活失败 error=%s: %s', type(exc).__name__, _safe_detail(exc))
             time.sleep(KEEPALIVE_SECONDS)
 
+    @staticmethod
+    def _is_cn_mobile(value):
+        return bool(re.fullmatch(r'1[3-9]\d{9}', str(value or '').strip()))
+
+    def _sync_baize_fields_before_action(self, desktop_now, bindings, fields, sent_values, include_password=False):
+        """商翼点击发送验证码或提交登录前，补齐已保存账号/密码并将 11 位企业账号同步至手机号输入框。"""
+        sent_by_role = {}
+        for item in sent_values or ():
+            role = fields.get(item.get('id'), {}).get('role')
+            text = str(item.get('text') or '')
+            if role and text.strip():
+                sent_by_role[role] = text.strip() if role != 'password' else text
+        saved_cred = None
+        if self.prefilled_forms.get('baize'):
+            try:
+                saved_cred = load_credentials('baize')
+            except Exception:
+                saved_cred = None
+        effective_username = sent_by_role.get('username') or (saved_cred.get('username', '').strip() if saved_cred else '')
+        for field in desktop_now.get('fields', []):
+            role = field.get('role')
+            elem = bindings.get(field['id'])
+            if elem is None:
+                continue
+            if role == 'username' and 'username' not in sent_by_role and effective_username:
+                try:
+                    if not (elem.input_value(timeout=800) or '').strip():
+                        elem.fill(effective_username, timeout=2500)
+                except Exception:
+                    elem.fill(effective_username, timeout=2500)
+            elif role == 'phone' and 'phone' not in sent_by_role and self._is_cn_mobile(effective_username):
+                try:
+                    if (elem.input_value(timeout=800) or '').strip() != effective_username:
+                        elem.fill(effective_username, timeout=2500)
+                except Exception:
+                    elem.fill(effective_username, timeout=2500)
+            elif include_password and role == 'password' and 'password' not in sent_by_role and saved_cred and saved_cred.get('password'):
+                try:
+                    if not elem.input_value(timeout=800):
+                        elem.fill(saved_cred['password'], timeout=2500)
+                except Exception:
+                    elem.fill(saved_cred['password'], timeout=2500)
+
     def _prefill_baize_credentials(self, source, desktop, bindings):
-        """使用当前槽位本机 DPAPI 加密保存的账号密码预填登录表单（仅预填账号与密码，不处理验证码，不自动提交）。"""
+        """使用当前槽位本机 DPAPI 加密保存的账号密码预填登录表单（若账号为 11 位手机号则同步预填手机号，不自动提交）。"""
         if source != 'baize':
             return
         fields = desktop.get('fields') or []
-        user_field = next((f for f in fields if f.get('role') in ('username', 'phone') and f['id'] in bindings), None)
+        user_field = next((f for f in fields if f.get('role') == 'username' and f['id'] in bindings), None)
+        if user_field is None:
+            user_field = next((f for f in fields if f.get('role') == 'phone' and f['id'] in bindings), None)
+        phone_field = next(
+            (f for f in fields if f.get('role') == 'phone' and f['id'] in bindings and (not user_field or f['id'] != user_field['id'])),
+            None,
+        )
         pass_field = next((f for f in fields if f.get('role') == 'password' and f['id'] in bindings), None)
         if not user_field or not pass_field:
             return
@@ -1527,17 +1644,22 @@ class SourceAuth:
             self.prefilled_forms.pop(source, None)
             return
         form_id = desktop.get('form_id')
-        masked = _mask_account(credentials['username'])
+        username = str(credentials.get('username') or '').strip()
+        is_mobile = self._is_cn_mobile(username)
+        masked = _mask_account(username)
         prev = self.prefilled_forms.get(source)
         if not prev or prev.get('form_id') != form_id:
             try:
-                bindings[user_field['id']].fill(credentials['username'], timeout=2500)
+                bindings[user_field['id']].fill(username, timeout=2500)
                 bindings[pass_field['id']].fill(credentials['password'], timeout=2500)
+                if phone_field and is_mobile:
+                    bindings[phone_field['id']].fill(username, timeout=2500)
                 self.prefilled_forms[source] = {'form_id': form_id, 'account': masked}
             except Exception:
                 return
         desktop['saved_credentials_prefilled'] = True
         desktop['saved_account'] = masked
+        desktop['saved_account_is_mobile'] = is_mobile
 
     @staticmethod
     def _discard_state(source):
@@ -1804,7 +1926,7 @@ class SourceAuth:
                         entry = self.states.setdefault(source, {})
                         entry.update(state='waiting_login', session_id=session_id, message='请使用手机钉钉扫码，确认后自动连接' + SOURCES[source]['label']
                                      if source in ('lanorange', 'lanorange_mdr') or SOURCES[source].get('dingtalk_qr')
-                                     else '请输入商翼企业账号、密码与算式答案，验证通过后自动同步会话' if source == 'baize'
+                                     else '请输入商翼企业账号、密码与验证码，验证通过后自动同步会话' if source == 'baize'
                                      else '请在当前窗口完成平台安全认证')
                         if image: entry['image'] = image
                         elif confirmed: entry.pop('image', None)

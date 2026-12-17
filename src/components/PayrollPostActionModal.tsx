@@ -81,19 +81,23 @@ export function PayrollPostActionModal({
         ? `/api/parttime/queue/${encodeURIComponent(task.id)}/refresh-price`
         : `/api/parttime/queue/${encodeURIComponent(task.id)}/exclude-problems`;
 
-      const payload = isPriceRefresh
-        ? {}
-        : {
-            filename: selectedFile!.name,
-            content_base64: await fileToBase64(selectedFile!),
-          };
-
-      const res = await apiFetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(180000),
-      });
+      let res: Response;
+      if (isPriceRefresh) {
+        res = await apiFetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+          signal: AbortSignal.timeout(180000),
+        });
+      } else {
+        const formData = new FormData();
+        formData.append('file', selectedFile!);
+        res = await apiFetch(endpoint, {
+          method: 'POST',
+          body: formData,
+          signal: AbortSignal.timeout(180000),
+        });
+      }
       const data = await res.json().catch(() => ({}));
       if (res.status === 401) {
         setNeedsLanorangeAuth(true);

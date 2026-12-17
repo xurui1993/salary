@@ -76,6 +76,21 @@ class PayrollQueue:
             for row in rows:
                 task=json.loads(row['body']);task.update(status='interrupted',current_action='服务曾中断，原资料和结果保留；未自动重跑',finished_at=now())
                 self._write(db,task)
+            post_rows=db.execute("SELECT id,body FROM tasks WHERE body LIKE '%\"post_actions\"%'").fetchall()
+            for row in post_rows:
+                task=json.loads(row['body'])
+                pa=task.get('post_actions')
+                if not isinstance(pa,dict):continue
+                changed=False
+                for kind in ('refresh_price','exclude_problems'):
+                    slot=pa.get(kind)
+                    if isinstance(slot,dict) and slot.get('status')=='running':
+                        slot.update(status='error',current_action='服务曾中断，操作未完成',message='服务曾中断，操作未完成',finished_at=now(),_finished_clock=time.time())
+                        runs=slot.get('runs')
+                        if isinstance(runs,list) and runs and runs[0].get('status')=='running':
+                            runs[0].update(status='error',current_action='服务曾中断，操作未完成',message='服务曾中断，操作未完成',finished_at=slot['finished_at'],_finished_clock=slot['_finished_clock'])
+                        changed=True
+                if changed:self._write(db,task)
         if autostart:self.start()
 
     @contextmanager
@@ -105,8 +120,28 @@ class PayrollQueue:
         if not row:raise SourceError('本工作区队列任务不存在')
         return json.loads(row['body'])
 
+    def _public_post_action(self,slot,include_runs=True):
+        if not isinstance(slot,dict):return None
+        start=slot.get('_started_clock');finish=slot.get('_finished_clock')
+        elapsed=max(0,int((finish or time.time())-start)) if start else int(slot.get('elapsed_seconds') or 0)
+        out={k:v for k,v in slot.items() if not k.startswith('_') and k!='runs'}
+        out['elapsed_seconds']=elapsed
+        raw_runs=slot.get('runs') if isinstance(slot.get('runs'),list) else []
+        out['run_count']=len(raw_runs)
+        if include_runs:
+            runs=[]
+            for run in raw_runs:
+                if not isinstance(run,dict):continue
+                rs=run.get('_started_clock');rf=run.get('_finished_clock')
+                r_elapsed=max(0,int((rf or time.time())-rs)) if rs else int(run.get('elapsed_seconds') or 0)
+                item={k:v for k,v in run.items() if not k.startswith('_')}
+                item['elapsed_seconds']=r_elapsed
+                runs.append(item)
+            out['runs']=runs
+        return out
+
     def _public(self,task):
-        value={k:v for k,v in task.items() if not k.startswith('_') and k not in ('wid','owner','config','source_path','template_path','stop_requested')}
+        value={k:v for k,v in task.items() if not k.startswith('_') and k not in ('wid','owner','config','source_path','template_path','stop_requested','post_actions')}
         value['match_mode']=(task.get('config') or {}).get('payrollMatchMode') or 'station_id'
         start=task.get('_started_clock');finish=task.get('_finished_clock')
         value['elapsed_seconds']=max(0,int((finish or time.time())-start)) if start else 0
@@ -115,6 +150,13 @@ class PayrollQueue:
             value['auth_wait']={'source':execution.get('waiting_source') or '',
                                 'since':execution.get('waiting_since'),
                                 'verification':bool(execution.get('waiting_verification'))}
+        raw_pa=task.get('post_actions')
+        if isinstance(raw_pa,dict):
+            pa={}
+            for kind in ('refresh_price','exclude_problems'):
+                pub=self._public_post_action(raw_pa.get(kind),include_runs=True)
+                if pub is not None:pa[kind]=pub
+            if pa:value['post_actions']=pa
         return value
 
     def view(self,wid,owner,hidden=False,detail_id=''):
@@ -125,6 +167,10 @@ class PayrollQueue:
             task['logs']=[]
             preparation=task.get('preparation')
             if preparation:task['preparation']={k:preparation[k] for k in ('id','mode','status','plan','deductions') if k in preparation}
+            pa=task.get('post_actions')
+            if isinstance(pa,dict):
+                for slot in pa.values():
+                    if isinstance(slot,dict):slot.pop('runs',None)
         return tasks
 
     def list(self,wid,owner,hidden=False):
@@ -188,6 +234,79 @@ class PayrollQueue:
                 logs=task.setdefault('logs',[])
                 if not logs or logs[-1]['text']!=log['text']:logs.append({**log,'time':now()})
                 task['logs']=logs[-500:]
+            self._write(db,task)
+
+    def start_post_action(self,key,kind,action,attachment_name=None,initial_log=None):
+        run_id=uuid.uuid4().hex[:12]
+        ts=now();clk=time.time()
+        with self.lock,self.connection() as db:
+            row=db.execute('SELECT body FROM tasks WHERE id=?',(key,)).fetchone()
+            if not row:return run_id
+            task=json.loads(row['body'])
+            pa=task.setdefault('post_actions',{})
+            slot=pa.get(kind) if isinstance(pa.get(kind),dict) else {}
+            runs=slot.get('runs') if isinstance(slot.get('runs'),list) else []
+            logs=[]
+            if initial_log:logs.append({'text':initial_log,'level':'INFO','time':ts})
+            run={'id':run_id,'status':'running','progress':5,'current_action':action,'created_at':ts,
+                 'finished_at':None,'_started_clock':clk,'_finished_clock':None,'message':'',
+                 'attachment_name':attachment_name,'backup_name':None,'logs':logs}
+            runs=[run]+runs[:19]
+            pa[kind]={'status':'running','progress':5,'current_action':action,'created_at':ts,
+                      'finished_at':None,'_started_clock':clk,'_finished_clock':None,'message':'',
+                      'attachment_name':attachment_name,'backup_name':None,'runs':runs}
+            self._write(db,task)
+        return run_id
+
+    def update_post_action(self,key,kind,run_id,progress=None,action=None,log=None):
+        ts=now()
+        with self.lock,self.connection() as db:
+            row=db.execute('SELECT body FROM tasks WHERE id=?',(key,)).fetchone()
+            if not row:return
+            task=json.loads(row['body'])
+            slot=(task.get('post_actions') or {}).get(kind)
+            if not isinstance(slot,dict):return
+            runs=slot.get('runs') if isinstance(slot.get('runs'),list) else []
+            run=next((r for r in runs if isinstance(r,dict) and r.get('id')==run_id),None)
+            if progress is not None:
+                pct=max(0,min(100,int(round(progress))))
+                slot['progress']=pct
+                if run is not None:run['progress']=pct
+            if action:
+                slot['current_action']=action
+                if run is not None:run['current_action']=action
+            if log and run is not None:
+                logs=run.setdefault('logs',[])
+                text=str(log.get('text') or '').strip()
+                if text and (not logs or logs[-1].get('text')!=text):
+                    logs.append({'text':text,'level':str(log.get('level') or 'INFO'),'time':ts})
+                    run['logs']=logs[-300:]
+            self._write(db,task)
+
+    def finish_post_action(self,key,kind,run_id,status,message,action=None,backup_name=None,log_text=None,log_level=None):
+        ts=now();clk=time.time()
+        with self.lock,self.connection() as db:
+            row=db.execute('SELECT body FROM tasks WHERE id=?',(key,)).fetchone()
+            if not row:return
+            task=json.loads(row['body'])
+            slot=(task.get('post_actions') or {}).get(kind)
+            if not isinstance(slot,dict):return
+            runs=slot.get('runs') if isinstance(slot.get('runs'),list) else []
+            run=next((r for r in runs if isinstance(r,dict) and r.get('id')==run_id),None)
+            pct=100 if status=='completed' else int(slot.get('progress') or 0)
+            final_action=action or ('已完成' if status=='completed' else '执行失败')
+            slot.update(status=status,progress=pct,current_action=final_action,message=message,
+                        finished_at=ts,_finished_clock=clk)
+            if backup_name:slot['backup_name']=backup_name
+            if run is not None:
+                run.update(status=status,progress=pct,current_action=final_action,message=message,
+                           finished_at=ts,_finished_clock=clk)
+                if backup_name:run['backup_name']=backup_name
+                if log_text:
+                    logs=run.setdefault('logs',[])
+                    if not logs or logs[-1].get('text')!=log_text:
+                        logs.append({'text':log_text,'level':log_level or ('SUCCESS' if status=='completed' else 'ERROR'),'time':ts})
+                        run['logs']=logs[-300:]
             self._write(db,task)
 
     def _stopped(self,key):
@@ -296,8 +415,11 @@ class PayrollQueue:
                         _,stored=load(task['wid'],task['batch_id'],task['owner'],self.root);last=public(stored)
                     except SourceError:pass
                 mapped='completed' if status=='success' else 'cancelled' if status=='cancelled' else 'error'
+                finish_msg=str(data.get('result_msg') or data.get('msg') or data.get('message') or '').strip()
+                if mapped=='error' and (not finish_msg or finish_msg=='任务已结束，详情见执行日志'):
+                    finish_msg=str((last or {}).get('pause_reason') or ((last or {}).get('auth_required') or {}).get('message') or '').strip()
                 self._update(task['id'],{'status':mapped,'preparation':last,'progress':100 if mapped=='completed' else 0,
-                                        'current_action':'核算完成，可下载结果' if mapped=='completed' else '任务已停止，资料保留' if mapped=='cancelled' else '任务已结束，请查看日志',
+                                        'current_action':'核算完成，可下载结果' if mapped=='completed' else '任务已停止，资料保留' if mapped=='cancelled' else (finish_msg or '任务已结束，请查看日志'),
                                         'finished_at':now(),'_finished_clock':time.time()})
             if self._stopped(task['id']) and not (kind=='finish' and data.get('status')=='success'):
                 if task.get('batch_id'):

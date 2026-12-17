@@ -5043,26 +5043,26 @@
 .wbx-fs-modal {
   position: relative;
   width: 100%;
-  max-width: 456px;
-  max-height: min(90vh, 680px);
+  max-width: 380px;
+  max-height: min(88vh, 620px);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border-radius: 22px;
+  border-radius: 18px;
   border: 1px solid var(--wbx-border);
-  background:var(--wbx-surface);
-  backdrop-filter: blur(12px) saturate(140%);
-  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  background: var(--wbx-surface);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
   box-shadow:
-    0 26px 64px -16px rgba(15, 23, 42, 0.2),
-    0 10px 28px -10px rgba(0, 174, 236, 0.14),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    0 20px 50px -14px rgba(15, 23, 42, 0.18),
+    0 6px 20px -8px rgba(0, 174, 236, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
   color: var(--wbx-text);
   opacity: 0;
-  transform: translateY(16px) scale(0.96);
+  transform: translateY(12px) scale(0.97);
   transition:
-    opacity 240ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+    opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
   will-change: opacity, transform;
 }
 
@@ -5078,25 +5078,25 @@
 
 .wbx-fs-modal__head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  padding: 20px 22px 16px;
+  gap: 10px;
+  padding: 14px 18px 12px;
   border-bottom: 1px solid var(--wbx-border);
   background: var(--wbx-surface);
 }
 
 .wbx-fs-modal__lead {
   display: flex;
-  align-items: flex-start;
-  gap: 13px;
+  align-items: center;
+  gap: 10px;
   min-width: 0;
 }
 
 .wbx-fs-modal__badge {
-  width: 42px;
-  height: 42px;
-  border-radius: 13px;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -5104,27 +5104,27 @@
   color: #ffffff;
   background: linear-gradient(145deg, var(--wbx-primary-solid) 0%, #0093d6 100%);
   box-shadow:
-    0 8px 18px -5px rgba(0, 174, 236, 0.42),
-    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+    0 6px 14px -4px rgba(0, 174, 236, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.4);
 }
 
 .wbx-fs-modal__heading {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 .wbx-fs-modal__title-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 7px;
 }
 
 .wbx-fs-modal__title {
   margin: 0;
-  font-size: 16.5px;
+  font-size: 15px;
   font-weight: 700;
   letter-spacing: -0.01em;
   color: var(--wbx-text);
@@ -5134,71 +5134,65 @@
 .wbx-fs-modal__tag {
   display: inline-flex;
   align-items: center;
-  height: 21px;
-  padding: 0 8px;
+  height: 19px;
+  padding: 0 7px;
   border-radius: 999px;
   border: 1px solid var(--wbx-primary-border);
-  background: rgba(0, 174, 236, 0.1);
+  background: var(--wbx-primary-soft);
   color: var(--wbx-primary);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   white-space: nowrap;
 }
 
 .wbx-fs-modal__subtitle {
   margin: 0;
-  font-size: 12px;
-  line-height: 1.55;
+  font-size: 11.5px;
+  line-height: 1.45;
   color: var(--wbx-text-secondary);
 }
 
 .wbx-fs-modal__close {
-  width: 32px;
-  height: 32px;
-  border-radius: 10px;
-  border: 1px solid var(--wbx-border);
-  background: var(--wbx-surface);
-  color: var(--wbx-text-secondary);
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--wbx-text-subtle);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
   cursor: pointer;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   transition:
-    background 160ms ease,
-    border-color 160ms ease,
-    color 160ms ease,
-    transform 160ms ease;
+    background 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease;
 }
 
 .wbx-fs-modal__close:hover {
-  background: var(--wbx-surface);
-  border-color: var(--wbx-primary-border);
+  background: var(--wbx-surface-muted);
+  border-color: var(--wbx-border);
   color: var(--wbx-text);
-  transform: scale(1.04);
 }
 
 .wbx-fs-modal__body {
-  padding: 18px 22px 22px;
+  padding: 14px 18px 18px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 15px;
+  gap: 12px;
 }
 
 .wbx-fs-status {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 11px 14px;
-  border-radius: 13px;
-  border: 1px solid var(--wbx-primary-border);
-  background:var(--wbx-surface);
-  box-shadow:
-    0 2px 8px -3px rgba(0, 174, 236, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  gap: 8px;
+  padding: 7px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--wbx-border);
+  background: var(--wbx-surface-muted);
 }
 
 .wbx-fs-status.is-offline {
@@ -5208,15 +5202,14 @@
 
 .wbx-fs-status__main {
   display: flex;
-  align-items: flex-start;
-  gap: 9px;
+  align-items: center;
+  gap: 7px;
   min-width: 0;
 }
 
 .wbx-fs-status__icon {
-  margin-top: 2px;
   flex-shrink: 0;
-  color: #0098d9;
+  color: var(--wbx-primary);
 }
 
 .wbx-fs-status.is-offline .wbx-fs-status__icon {
@@ -5225,9 +5218,9 @@
 
 .wbx-fs-status__text {
   min-width: 0;
-  font-size: 12.5px;
-  line-height: 1.55;
-  color: var(--wbx-text);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--wbx-text-secondary);
   font-weight: 500;
   overflow-wrap: anywhere;
 }
@@ -5262,13 +5255,13 @@
 .wbx-fs-form {
   display: flex;
   flex-direction: column;
-  gap: 15px;
+  gap: 11px;
 }
 
 .wbx-fs-field {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 5px;
 }
 
 .wbx-fs-field__head {
@@ -5279,7 +5272,7 @@
 }
 
 .wbx-fs-field__label {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--wbx-text);
 }
@@ -5292,7 +5285,7 @@
 .wbx-fs-input-row {
   display: flex;
   align-items: stretch;
-  gap: 10px;
+  gap: 8px;
 }
 
 .wbx-fs-input-row > .wbx-fs-input-wrap {
@@ -5305,19 +5298,18 @@
   min-width: 0;
   display: flex;
   align-items: center;
-  height: 46px;
-  min-height: 46px;
-  padding: 0 14px;
-  border-radius: 14px;
+  height: 39px;
+  min-height: 39px;
+  padding: 0 12px;
+  border-radius: 10px;
   border: 1px solid var(--wbx-border-strong);
   background: var(--wbx-surface);
   overflow: hidden;
   box-shadow: var(--wbx-shadow-xs);
   transition:
-    border-color 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    background 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+    border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    background 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .wbx-fs-input-wrap:hover:not(.is-disabled) {
@@ -5434,28 +5426,23 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  min-width: 122px;
-  height: 46px;
-  min-height: 46px;
-  padding: 0 16px;
-  border-radius: 14px;
+  gap: 5px;
+  min-width: 104px;
+  height: 39px;
+  min-height: 39px;
+  padding: 0 12px;
+  border-radius: 10px;
   border: 1px solid var(--wbx-primary-border);
-  background:var(--wbx-surface);
+  background: var(--wbx-surface);
   color: var(--wbx-primary);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
-  box-shadow:
-    0 2px 8px -3px rgba(0, 174, 236, 0.16),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
   transition:
-    background 180ms ease,
-    border-color 180ms ease,
-    color 180ms ease,
-    transform 180ms ease,
-    box-shadow 180ms ease;
+    background 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease;
 }
 
 .wbx-fs-code-btn:hover:not(:disabled) {
@@ -5488,27 +5475,27 @@
 
 .wbx-fs-submit-btn {
   width: 100%;
-  height: 44px;
-  padding: 0 18px;
-  border-radius: 13px;
-  border: 1px solid rgba(0, 150, 214, 0.42);
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 10px;
+  border: 1px solid rgba(0, 150, 214, 0.35);
   background: linear-gradient(135deg, var(--wbx-primary-solid) 0%, var(--wbx-primary-solid) 100%);
   color: #ffffff;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   letter-spacing: 0.01em;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 7px;
   cursor: pointer;
   box-shadow:
-    0 10px 22px -7px rgba(0, 174, 236, 0.48),
-    inset 0 1px 0 rgba(255, 255, 255, 0.42);
+    0 8px 18px -6px rgba(0, 174, 236, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
   transition:
-    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    filter 180ms ease;
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 160ms ease;
 }
 
 .wbx-fs-submit-btn:hover:not(:disabled) {
@@ -5592,8 +5579,8 @@
    统一平台登录验证弹窗 (UnifiedPlatformAuthModal & SourceLoginPanel)
    ========================================================================== */
 .wbx-unified-auth-modal {
-  max-width: 468px;
-  max-height: min(92vh, 740px);
+  max-width: 380px;
+  max-height: min(88vh, 620px);
 }
 
 .wbx-unified-auth-modal .wbx-fs-modal__badge.is-lanorange {
@@ -5634,16 +5621,86 @@
 .wbx-unified-auth-modal .wbx-auth-panel {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 11px;
   padding: 0;
   margin: 0;
+}
+
+/* 商翼已保存账号密码单行摘要条与行内操作链接 */
+.wbx-auth-saved-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--wbx-success-border, rgba(16, 185, 129, 0.25));
+  background: var(--wbx-success-soft);
+}
+
+.wbx-auth-saved-chip__info {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.wbx-auth-saved-chip__icon {
+  flex-shrink: 0;
+  color: var(--wbx-success);
+}
+
+.wbx-auth-saved-chip__account {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--wbx-text);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wbx-auth-saved-chip__badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--wbx-surface);
+  color: var(--wbx-success);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.wbx-auth-inline-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--wbx-primary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: opacity 150ms ease;
+}
+
+.wbx-auth-inline-link:hover:not(:disabled) {
+  opacity: 0.78;
+  text-decoration: underline;
+}
+
+.wbx-auth-inline-link:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* Override legacy wb-auth-field / wb-internal-login-form rules inside unified modal */
 .wbx-unified-auth-modal .wb-internal-login-form.wbx-fs-form {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 11px;
   margin: 0;
   padding: 0;
 }
@@ -5651,16 +5708,16 @@
 .wbx-unified-auth-modal .wb-auth-field.wbx-fs-field {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 5px;
   margin: 0;
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--wbx-text);
 }
 
 .wbx-unified-auth-modal .wb-auth-input-row.wbx-fs-input-row {
   display: flex;
   align-items: stretch;
-  gap: 10px;
+  gap: 8px;
 }
 
 .wbx-unified-auth-modal .wbx-fs-input-wrap input.wbx-fs-input {

@@ -142,6 +142,8 @@ from lanorange_rider_archive import router as rider_archive_router
 app.include_router(rider_archive_router)
 from payroll_post_actions import router as payroll_post_actions_router
 app.include_router(payroll_post_actions_router)
+from fengshen_query_routes import router as fengshen_query_router
+app.include_router(fengshen_query_router)
 
 
 class ConfigRequest(BaseModel):

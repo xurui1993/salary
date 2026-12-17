@@ -42,7 +42,7 @@ def _fresh(path):
         return False
 
 
-def _cards(path, month, city, total=None):
+def _cards_and_rids(path, month, city, total=None):
     frame = pd.read_excel(path, dtype=object)
     frame.columns = frame.columns.map(lambda value: str(value).strip())
     if not REQUIRED.issubset(set(frame.columns)):
@@ -56,7 +56,22 @@ def _cards(path, month, city, total=None):
         raise RuntimeError('新蓝橙佣金代领导出包含非目标月份资料')
     frame = frame.loc[frame['城市名称'].map(_city_key).eq(_city_key(city))
                       & frame['流程状态'].isin(STATUSES) & frame['启停用'].eq('启用')]
-    return {value.upper() for value in frame['骑手身份证号'] if value}
+    cards = {value.upper() for value in frame['骑手身份证号'] if value}
+    rids = set()
+    rid_col = next((col for col in ('骑手ID', '风神骑手ID', '员工ID') if col in frame.columns), None)
+    if rid_col:
+        for val in frame[rid_col]:
+            cleaned = str(val or '').strip().strip("'\"").upper()
+            if cleaned.endswith('.0'):
+                cleaned = cleaned[:-2]
+            if cleaned:
+                rids.add(cleaned)
+    return cards, rids
+
+
+def _cards(path, month, city, total=None):
+    cards, _rids = _cards_and_rids(path, month, city, total)
+    return cards
 
 
 def _fetch_month(month, city):
@@ -74,7 +89,7 @@ def _fetch_month(month, city):
         path = _cache_path(month)
         path.parent.mkdir(parents=True, exist_ok=True)
         mdr_export(session, '/admin/rider/commission-proxy/export', params, path, threading.Event())
-        return _cards(path, month, city, total)
+        return _cards_and_rids(path, month, city, total)
     finally:
         session.close()
 
@@ -84,20 +99,26 @@ def _load_month(month, city):
     with LOCK:
         if _fresh(path):
             try:
-                return _cards(path, month, city)
+                return _cards_and_rids(path, month, city)
             except Exception:
                 pass
         return _fetch_month(month, city)
 
 
 def proxy_cards(city, start, end):
-    """Return enabled proxy identity cards by month for one city."""
+    """Return enabled proxy identity cards and rider IDs by month for one city."""
     requested = _months(start, end)
-    data = {'city': city, 'requested': requested, 'loaded': [], 'months': {}}
+    data = {'city': city, 'requested': requested, 'loaded': [], 'months': {}, 'rider_ids': {}}
     warnings = []
     for month in requested:
         try:
-            data['months'][month] = _load_month(month, city)
+            loaded = _load_month(month, city)
+            if isinstance(loaded, tuple) and len(loaded) == 2:
+                cards, rids = loaded
+            else:
+                cards, rids = loaded, set()
+            data['months'][month] = cards
+            data['rider_ids'][month] = rids
             data['loaded'].append(month)
         except Exception as error:
             message = '新蓝橙未登录或登录已失效' if type(error).__name__ == 'SourceAuthenticationRequired' else ' '.join(str(error).split())[:120]

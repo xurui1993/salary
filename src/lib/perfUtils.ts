@@ -227,8 +227,21 @@ export function hasActivePayrollQueueTasks(
   for (let i = 0; i < tasks.length; i += 1) {
     const status = String(tasks[i]?.status || '').toLowerCase();
     if (ACTIVE_PAYROLL_STATUSES.has(status)) return true;
+    const pa = tasks[i]?.post_actions;
+    if (pa && (pa.refresh_price?.status === 'running' || pa.exclude_problems?.status === 'running')) {
+      return true;
+    }
   }
   return false;
+}
+
+function postActionFingerprint(slot: any): string {
+  if (!slot || typeof slot !== 'object') return '';
+  const runs = Array.isArray(slot.runs) ? slot.runs : [];
+  const topRun = runs[0];
+  const topLogs = Array.isArray(topRun?.logs) ? topRun.logs : [];
+  const lastLog = topLogs.length > 0 ? topLogs[topLogs.length - 1] : null;
+  return `${slot.status ?? ''}:${slot.progress ?? ''}:${slot.elapsed_seconds ?? ''}:${slot.run_count ?? runs.length}:${slot.current_action ?? ''}:${topLogs.length}:${lastLog?.text ?? ''}`;
 }
 
 export function buildPayrollQueueFingerprint(
@@ -243,8 +256,10 @@ export function buildPayrollQueueFingerprint(
       ? t.preparation.execution_logs
       : [];
     const lastExec = execLogs.length > 0 ? execLogs[execLogs.length - 1] : null;
+    const paRp = postActionFingerprint(t.post_actions?.refresh_price);
+    const paEp = postActionFingerprint(t.post_actions?.exclude_problems);
     parts.push(
-      `${t.id ?? ''}|${t.status ?? ''}|${t.stage ?? ''}|${t.progress ?? ''}|${t.current_action ?? ''}|${t.updated_at ?? ''}|${t.finished_at ?? ''}|${t.applicant_count ?? t.plan?.applicants ?? 0}|${t.plan?.city ?? ''}|${t.output_name ?? ''}|${t.approval_code ?? ''}|${t.hidden ? 1 : 0}|${t.error ?? ''}|l${logs.length}:${lastLog?.time ?? ''}:${lastLog?.text ?? ''}|e${execLogs.length}:${lastExec?.time ?? ''}:${lastExec?.text ?? ''}`,
+      `${t.id ?? ''}|${t.status ?? ''}|${t.stage ?? ''}|${t.progress ?? ''}|${t.current_action ?? ''}|${t.updated_at ?? ''}|${t.finished_at ?? ''}|${t.applicant_count ?? t.plan?.applicants ?? 0}|${t.plan?.city ?? ''}|${t.output_name ?? ''}|${t.approval_code ?? ''}|${t.hidden ? 1 : 0}|${t.error ?? ''}|l${logs.length}:${lastLog?.time ?? ''}:${lastLog?.text ?? ''}|e${execLogs.length}:${lastExec?.time ?? ''}:${lastExec?.text ?? ''}|pr${paRp}|pe${paEp}`,
     );
   }
   return parts.join(';');

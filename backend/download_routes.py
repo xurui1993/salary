@@ -23,7 +23,7 @@ def payroll_delivery_download(request: Request, batch_id: str='', path: str=''):
     """Only a current workspace's registered payroll delivery, never arbitrary paths."""
     from pathlib import Path
     from payroll_inputs import load, workspace, publish_result, delivery_store
-    from delivery_store import delivery_bundle
+    from delivery_store import delivery_download_target
     from parttime_source import ROOT, SourceError
     user=require_account(request);wid=workspace(request)
     if not batch_id:
@@ -38,10 +38,12 @@ def payroll_delivery_download(request: Request, batch_id: str='', path: str=''):
         folder,state=load(wid,batch_id,user['owner'])
         if state['status']!='calculated':raise SourceError('核算尚未完成')
         publish_result(wid,folder,state)
-        file,name=delivery_bundle(delivery_store(),'payroll:'+wid+':'+batch_id)
+        file,name,is_temp=delivery_download_target(delivery_store(),'payroll:'+wid+':'+batch_id)
     except (SourceError,OSError,ValueError):
         raise HTTPException(404,'本工作区核算结果不存在或校验失败') from None
-    return FileResponse(file,filename=name,media_type='application/zip',background=BackgroundTask(file.unlink,missing_ok=True))
+    media_type='application/zip' if name.lower().endswith('.zip') else 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    bg=BackgroundTask(file.unlink,missing_ok=True) if is_temp else None
+    return FileResponse(file,filename=name,media_type=media_type,background=bg)
 
 
 def workspace_owner(request):

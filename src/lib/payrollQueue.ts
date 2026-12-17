@@ -513,9 +513,179 @@ export function buildPayrollProgressPopoverData(
   };
 }
 
+export interface PayrollPostActionLog {
+  text: string;
+  level?: string;
+  time?: string;
+}
+
+export interface PayrollPostActionRun {
+  id: string;
+  status: "running" | "completed" | "error";
+  progress?: number;
+  current_action?: string;
+  created_at?: string;
+  finished_at?: string | null;
+  elapsed_seconds?: number;
+  message?: string;
+  attachment_name?: string | null;
+  backup_name?: string | null;
+  logs?: PayrollPostActionLog[];
+}
+
+export interface PayrollPostActionState {
+  status: "idle" | "running" | "completed" | "error";
+  progress?: number;
+  current_action?: string;
+  created_at?: string;
+  finished_at?: string | null;
+  elapsed_seconds?: number;
+  message?: string;
+  attachment_name?: string | null;
+  backup_name?: string | null;
+  run_count?: number;
+  runs?: PayrollPostActionRun[];
+}
+
+export interface PayrollPostActionsMap {
+  refresh_price?: PayrollPostActionState;
+  exclude_problems?: PayrollPostActionState;
+}
+
+export function buildPostActionPopoverData(
+  kind: "refresh_price" | "exclude_problems",
+  slot?: PayrollPostActionState | null,
+  options: { nowMs?: number } = {},
+): PayrollProgressPopoverData {
+  const isPrice = kind === "refresh_price";
+  const labelPrefix = isPrice ? "价格重刷" : "问题单剔除";
+  const status = slot?.status || "idle";
+
+  if (status === "idle" && !slot?.run_count) {
+    return {
+      badgeLabel: `${labelPrefix} · 未执行`,
+      tone: "muted",
+      percent: null,
+      elapsedLabel: "耗时",
+      elapsedValue: "—",
+      currentNode: isPrice
+        ? "点击自动拉取新蓝橙最新兼职价格档案并重刷单价（仅变动处标红字）"
+        : "点击直接选择问题单剔除 Excel 附件，自动跨表匹配回写并清零扣款",
+      metrics: [{ label: "创建时间", value: "未执行" }],
+    };
+  }
+
+  const badgeMap: Record<string, { label: string; tone: PayrollProgressPopoverData["tone"] }> = {
+    running: { label: isPrice ? "重刷中" : "剔除中", tone: "active" },
+    completed: { label: isPrice ? "重刷完成" : "剔除完成", tone: "success" },
+    error: { label: isPrice ? "重刷失败" : "剔除失败", tone: "error" },
+    idle: { label: `${labelPrefix} · 就绪`, tone: "muted" },
+  };
+  const state = badgeMap[status] || badgeMap.idle;
+
+  const rawPct =
+    typeof slot?.progress === "number" && Number.isFinite(slot.progress)
+      ? Math.max(0, Math.min(100, Math.round(slot.progress)))
+      : null;
+  const percent = status === "running" ? (rawPct ?? 10) : status === "completed" ? 100 : rawPct;
+
+  let elapsedValue = "—";
+  if (typeof slot?.elapsed_seconds === "number" && Number.isFinite(slot.elapsed_seconds) && slot.elapsed_seconds >= 0) {
+    elapsedValue = payrollElapsed(slot.elapsed_seconds);
+  } else if (slot?.created_at) {
+    const startMs = Date.parse(slot.created_at);
+    const endMs = status !== "running" && slot.finished_at ? Date.parse(slot.finished_at) : (options.nowMs ?? Date.now());
+    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs) {
+      elapsedValue = payrollElapsed(Math.max(0, Math.floor((endMs - startMs) / 1000)));
+    }
+  }
+
+  const metrics: PayrollProgressPopoverData["metrics"] = [];
+  if (slot?.created_at) {
+    metrics.push({ label: "创建时间", value: formatPayrollDateTime(slot.created_at) });
+  }
+  if (slot?.finished_at && status !== "running") {
+    metrics.push({ label: "完成时间", value: formatPayrollDateTime(slot.finished_at) });
+  }
+  if (slot?.attachment_name) {
+    metrics.push({ label: "剔除附件", value: slot.attachment_name });
+  }
+  if (slot?.run_count && slot.run_count > 0) {
+    metrics.push({ label: "累计执行", value: `${slot.run_count} 次` });
+  }
+
+  const currentNode =
+    String(slot?.current_action || slot?.message || "").trim() ||
+    (status === "running"
+      ? `正在执行${labelPrefix}…`
+      : status === "completed"
+        ? `${labelPrefix}已完成，可在批次详情查看完整日志`
+        : `${labelPrefix}未完成，可在批次详情查看日志`);
+
+  return {
+    badgeLabel: state.label,
+    tone: state.tone,
+    percent,
+    elapsedLabel: "耗时",
+    elapsedValue,
+    currentNode,
+    metrics: metrics.slice(0, 4),
+    footnote: "点击行进入批次详情对应子页查看完整日志",
+  };
+}
+
+export async function copyTextToClipboard(value: string): Promise<boolean> {
+  if (!value) return false;
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(value);
+      return true;
+    }
+  } catch {
+    // 非 HTTPS / 局域网环境回退至 execCommand
+  }
+  if (typeof document === "undefined") return false;
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = value;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    textarea.style.pointerEvents = "none";
+    document.body.appendChild(textarea);
+    textarea.select();
+    textarea.setSelectionRange(0, value.length);
+    const ok = document.execCommand("copy");
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveDownloadFilename(response: Response, fallbackBaseName: string): string {
+  const disposition = response.headers.get("content-disposition") || "";
+  const utf8Match = disposition.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      const decoded = decodeURIComponent(utf8Match[1].trim().replace(/^["']|["']$/g, ""));
+      if (decoded) return decoded;
+    } catch {
+      // ignore malformed encoding
+    }
+  }
+  const plainMatch = disposition.match(/filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\s]+)/i);
+  const rawName = (plainMatch?.[1] || plainMatch?.[2] || "").trim();
+  if (rawName) return rawName;
+  const contentType = (response.headers.get("content-type") || "").toLowerCase();
+  const stem = fallbackBaseName.replace(/\.(zip|xlsx?)$/i, "");
+  return contentType.includes("spreadsheetml") ? `${stem}.xlsx` : `${stem}.zip`;
+}
+
 export interface PayrollQueueTask {
   match_mode?: PayrollMatchMode;
   preparation?: PayrollPreparationState | null;
   auth_wait?: { source?: string; since?: number; verification?: boolean } | null;
+  post_actions?: PayrollPostActionsMap | null;
   [key: string]: any;
 }

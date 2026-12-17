@@ -56,6 +56,7 @@ export interface SourceDesktopState {
   retry?: boolean;
   saved_credentials_prefilled?: boolean;
   saved_account?: string;
+  saved_account_is_mobile?: boolean;
   sms_retry_after?: number;
   input_completed?: number;
   input_pending?: boolean;
@@ -156,6 +157,8 @@ export function SourceLoginPanel({
   });
   const [qrRetry, setQrRetry] = useState(0);
   const [editingAccount, setEditingAccount] = useState(false);
+  const [showFullBaizeCreds, setShowFullBaizeCreds] = useState(false);
+  const [customBaizePhone, setCustomBaizePhone] = useState(false);
   const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({});
 
   const deadline = useRef(0);
@@ -187,9 +190,40 @@ export function SourceLoginPanel({
   const submitted = desktop.submitted || null;
   const retry = !!desktop.retry && !transitioning && !editingAccount;
   const mathFields = fields.filter(f => f.role === 'math');
-  const shownFields = retry
-    ? fields.filter(f => ['password', 'math'].includes(f.role || ''))
+
+  const isCnMobile = (val: string) => /^1[3-9]\d{9}$/.test(val.trim());
+  const usernameField = fields.find(f => f.role === 'username');
+  const phoneField = fields.find(f => f.role === 'phone');
+  const hasSmsCodeField = fields.some(f => f.role === 'sms_code');
+  const typedUsername = usernameField ? (values[usernameField.id] || '').trim() : '';
+  const baizeSavedMobile =
+    !!desktop.saved_credentials_prefilled &&
+    (desktop.saved_account_is_mobile ??
+      /^1[3-9]\d\*{4}\d{4}$/.test((desktop.saved_account || '').trim()));
+  const baizeCredsCollapsed =
+    source === 'baize' &&
+    !!desktop.saved_credentials_prefilled &&
+    !retry &&
+    !showFullBaizeCreds;
+  const baizePhoneCollapsed =
+    source === 'baize' &&
+    !!usernameField &&
+    !!phoneField &&
+    !customBaizePhone &&
+    (baizeCredsCollapsed ? baizeSavedMobile : !typedUsername || isCnMobile(typedUsername));
+
+  const baseFields = retry
+    ? fields.filter(f => ['password', 'math', 'sms_code'].includes(f.role || ''))
     : fields;
+  const shownFields = baseFields.filter(f => {
+    if (baizeCredsCollapsed && (f.role === 'username' || f.role === 'password' || f.type === 'password')) {
+      return false;
+    }
+    if (baizePhoneCollapsed && f.role === 'phone') {
+      return false;
+    }
+    return true;
+  });
 
   const qrKey =
     qrMode && desktop.has_qr && desktop.qr_version
@@ -204,6 +238,8 @@ export function SourceLoginPanel({
     setLastCommand(0);
     setLastSms(0);
     setEditingAccount(false);
+    setShowFullBaizeCreds(false);
+    setCustomBaizePhone(false);
     setVisiblePasswords({});
   }, [source, sessionId]);
 
@@ -313,6 +349,15 @@ export function SourceLoginPanel({
 
   const inputValues = () =>
     fields.flatMap(f => {
+      if (
+        source === 'baize' &&
+        baizePhoneCollapsed &&
+        f.role === 'phone' &&
+        typedUsername &&
+        isCnMobile(typedUsername)
+      ) {
+        return [{ id: f.id, text: typedUsername }];
+      }
       const text = values[f.id] ?? initialValue(f);
       return text !== undefined ? [{ id: f.id, text }] : [];
     });
@@ -705,12 +750,24 @@ export function SourceLoginPanel({
                 void send();
               }}
             >
-              {source === 'baize' && desktop.saved_credentials_prefilled && (
-                <p className="rounded-lg border border-[var(--wbx-success-border,rgba(16,185,129,0.25))] bg-[var(--wbx-success-soft)] px-3 py-2 text-[12px] text-[var(--wbx-success)]">
-                  已自动填入本机加密保存的账号密码
-                  {desktop.saved_account ? `（${desktop.saved_account}）` : ''}
-                  ，只需输入验证码即可登录；如需更换账号可直接覆盖输入。
-                </p>
+              {baizeCredsCollapsed && (
+                <div className="wbx-auth-saved-chip">
+                  <div className="wbx-auth-saved-chip__info">
+                    <Building2 size={14} className="wbx-auth-saved-chip__icon" />
+                    <span className="wbx-auth-saved-chip__account">
+                      {desktop.saved_account || '已保存企业账号'}
+                    </span>
+                    <span className="wbx-auth-saved-chip__badge">已填密码</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="wbx-auth-inline-link"
+                    disabled={disabled}
+                    onClick={() => setShowFullBaizeCreds(true)}
+                  >
+                    切换账号
+                  </button>
+                </div>
               )}
               {shownFields.map(field => {
                 if (field.type === 'checkbox') {
@@ -742,18 +799,18 @@ export function SourceLoginPanel({
                 }
 
                 const label = fieldLabel(field);
-                const hint = fieldHint(field, source, captcha);
+                const hasUsernameField = fields.some(f => f.role === 'username');
                 const isPrefilledCredField =
                   source === 'baize' &&
                   !!desktop.saved_credentials_prefilled &&
                   (field.role === 'username' ||
-                    field.role === 'phone' ||
+                    (field.role === 'phone' && !hasUsernameField) ||
                     field.role === 'password' ||
                     field.type === 'password');
                 const placeholder = isPrefilledCredField
                   ? field.role === 'password' || field.type === 'password'
-                    ? '已自动填入本机保存的密码（留空沿用）'
-                    : `已自动填入本机保存的账号${desktop.saved_account ? `（${desktop.saved_account}）` : ''}（留空沿用）`
+                    ? '已填本机保存密码（留空沿用）'
+                    : `已填账号 ${desktop.saved_account || ''}（留空沿用）`
                   : fieldPlaceholder(field, source);
                 const isPassword =
                   field.type === 'password' || field.role === 'password';
@@ -770,6 +827,22 @@ export function SourceLoginPanel({
                     captcha.image,
                   ) &&
                   captcha.image.length < 360000;
+                const attachSmsOnCode =
+                  field.role === 'sms_code' &&
+                  (baizePhoneCollapsed || !shownFields.some(f => f.role === 'phone'));
+                const showPhoneToggleLink =
+                  source === 'baize' &&
+                  !!usernameField &&
+                  !!phoneField &&
+                  field.role === 'sms_code' &&
+                  baizePhoneCollapsed;
+                const showPhoneCollapseLink =
+                  source === 'baize' &&
+                  !!usernameField &&
+                  !!phoneField &&
+                  field.role === 'phone' &&
+                  customBaizePhone &&
+                  (baizeCredsCollapsed ? baizeSavedMobile : !typedUsername || isCnMobile(typedUsername));
 
                 return (
                   <div
@@ -783,7 +856,26 @@ export function SourceLoginPanel({
                       >
                         {label}
                       </label>
-                      <span className="wbx-fs-field__hint">{hint}</span>
+                      {showPhoneToggleLink && (
+                        <button
+                          type="button"
+                          className="wbx-auth-inline-link"
+                          disabled={disabled}
+                          onClick={() => setCustomBaizePhone(true)}
+                        >
+                          更换接收手机号
+                        </button>
+                      )}
+                      {showPhoneCollapseLink && (
+                        <button
+                          type="button"
+                          className="wbx-auth-inline-link"
+                          disabled={disabled}
+                          onClick={() => setCustomBaizePhone(false)}
+                        >
+                          使用企业账号接收
+                        </button>
+                      )}
                     </div>
 
                     <div className="wb-auth-input-row wbx-fs-input-row">
@@ -850,7 +942,7 @@ export function SourceLoginPanel({
                         )}
                       </div>
 
-                      {field.role === 'phone' && smsButton}
+                      {(field.role === 'phone' || attachSmsOnCode) && smsButton}
 
                       {field.role === 'math' && (
                         <div className="wbx-auth-captcha-inline">
@@ -862,7 +954,7 @@ export function SourceLoginPanel({
                               />
                             </div>
                           )}
-                          {captchaRefresh && (
+                          {captchaRefresh ? (
                             <button
                               type="button"
                               className="wb-button wbx-fs-code-btn is-captcha-refresh"
@@ -873,6 +965,19 @@ export function SourceLoginPanel({
                               <RefreshCw size={13} />
                               <span>刷新算式</span>
                             </button>
+                          ) : (
+                            captcha?.state === 'unavailable' && (
+                              <button
+                                type="button"
+                                className="wb-button wbx-fs-code-btn is-captcha-refresh"
+                                disabled={disabled}
+                                onClick={() => void send(undefined, true)}
+                                title="重新检测页面算式验证码"
+                              >
+                                <RefreshCw size={13} />
+                                <span>重新检测</span>
+                              </button>
+                            )
                           )}
                         </div>
                       )}
@@ -900,11 +1005,13 @@ export function SourceLoginPanel({
                 );
               })}
 
-              {!fields.some(f => f.role === 'phone') && smsButton}
+              {!shownFields.some(f => f.role === 'phone') && !hasSmsCodeField && smsButton}
 
               {mathFields.length > 0 && captcha?.state === 'unavailable' ? (
                 <p className="wb-muted">
-                  算式尚未加载；请点击上方“刷新算式”后再登录。
+                  {captchaRefresh
+                    ? '算式尚未加载；请点击上方“刷新算式”后再登录。'
+                    : '算式尚未加载；请点击上方“重新检测”后再登录。'}
                 </p>
               ) : (
                 <div className="wbx-fs-actions">

@@ -29,6 +29,37 @@ def record_daily_name(groups, date, station, name, rider_id):
     groups.setdefault(key, set()).add(str(rider_id).replace('.0', '').strip())
 
 
+def record_price_station(site_by_date_core, date, station):
+    """按日期与站点核心名（店/站归一、去前缀与编码）登记价格档案中的原始站点名。"""
+    from station_names import station_core
+    core = station_core(station)
+    if date and core and station:
+        site_by_date_core.setdefault(date, {}).setdefault(core, set()).add(station)
+
+
+def resolve_price_station(date, station, site_by_date_core=None, keyword_map=None):
+    """精准匹配未命中时，按同日唯一同核心名回退站点（排除自身，兼容同店新旧名并存），再回退关键字映射表。"""
+    from station_names import station_core
+    core = station_core(station)
+    if core and site_by_date_core:
+        candidates = site_by_date_core.get(date, {}).get(core)
+        if candidates:
+            others = {c for c in candidates if c != station}
+            if len(others) == 1:
+                return next(iter(others))
+            if len(candidates) == 1:
+                return next(iter(candidates))
+    if keyword_map:
+        mapped = keyword_map.get(station)
+        if mapped:
+            return mapped
+        alt_key = station.replace("店", "站") if "店" in station else station.replace("站", "店")
+        mapped_alt = keyword_map.get(alt_key)
+        if mapped_alt:
+            return mapped_alt
+    return station
+
+
 class UniqueNamePrices:
     def __init__(self):
         self.prices = {}

@@ -1393,6 +1393,62 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
         for file_path, kw in files_to_process:
             wb_name = os.path.basename(file_path)
             try:
+                if "兼职价格档案" in wb_name or "价格档案" in wb_name:
+                    if file_path.lower().endswith('.csv'):
+                        try:
+                            df_price = pd.read_csv(file_path, encoding='gbk', dtype=str, low_memory=False)
+                        except UnicodeDecodeError:
+                            df_price = pd.read_csv(file_path, encoding='utf-8', dtype=str, low_memory=False)
+                    else:
+                        try:
+                            df_price = safe_read_excel(file_path, sheet_name="兼职价格档案明细", dtype=object)
+                        except Exception:
+                            df_price = safe_read_excel(file_path, sheet_name=0, dtype=object)
+
+                    date_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() == '日期'), next((i for i, c in enumerate(df_price.columns) if '日期' in str(c)), None))
+                    station_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() == '站点名称'), next((i for i, c in enumerate(df_price.columns) if '站点名称' in str(c) or '站点' in str(c)), None))
+                    idcard_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() == '身份证号'), next((i for i, c in enumerate(df_price.columns) if '身份证' in str(c)), None))
+                    price_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() == '兼职价格'), next((i for i, c in enumerate(df_price.columns) if '兼职价格' in str(c) or '价格' in str(c)), None))
+                    rider_id_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() == '骑手ID'), next((i for i, c in enumerate(df_price.columns) if '骑手id' in str(c).lower()), None))
+                    rider_name_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() == '姓名'), next((i for i, c in enumerate(df_price.columns) if '姓名' in str(c)), None))
+                    if rider_id_idx is None: rider_id_idx = 2
+                    if rider_name_idx is None: rider_name_idx = 3
+
+                    def _clean_price_cell(x):
+                        if x is None or (isinstance(x, float) and np.isnan(x)):
+                            return ""
+                        if isinstance(x, (int, float)):
+                            return format(x, ".0f") if float(x) == int(x) else str(x)
+                        return str(x).strip(' ="\t\r\n')
+
+                    for r in df_price.itertuples(index=False):
+                        try:
+                            date_val = _norm_date(_clean_price_cell(r[date_idx])) if date_idx is not None else (_norm_date(_clean_price_cell(r[1])) if len(r) > 1 else "")
+                            station_raw = _clean_price_cell(r[station_idx]) if station_idx is not None else (_clean_price_cell(r[5]) if len(r) > 5 else "")
+                            station_val = station_raw.replace(' ','').replace('\u3000','').replace('\xa0','').replace('\n','').replace('\t','').strip()
+                            price_val = _clean_price_cell(r[price_idx]) if price_idx is not None else (_clean_price_cell(r[8]) if len(r) > 8 else "")
+                            idcard_val = _clean_price_cell(r[idcard_idx]).upper() if idcard_idx is not None else ""
+                            r_id = _clean_price_cell(r[rider_id_idx]).replace('.0', '').strip() if rider_id_idx is not None and rider_id_idx < len(r) else ""
+                            r_name = _clean_price_cell(r[rider_name_idx]) if rider_name_idx is not None and rider_name_idx < len(r) else ""
+
+                            if not date_val or not station_val or not price_val or price_val.lower() == 'nan':
+                                continue
+
+                            _price_core = _station_core(station_val)
+                            if _price_core:
+                                price_site_by_date_core.setdefault(date_val, {}).setdefault(_price_core, set()).add(station_val)
+                            if idcard_val: price_mapping_idcard[f"{date_val}_{station_val}_{idcard_val}"] = price_val
+                            if r_id: price_mapping_id[f"{date_val}_{station_val}_{r_id}"] = price_val
+                            if r_name: price_mapping_name[f"{date_val}_{station_val}_{r_name}"] = price_val
+                        except Exception:
+                            pass
+
+                    log(f"-> 🎯 规则权重表注入成功！(新主键 {len(price_mapping_idcard)} 个，旧主键 {len(price_mapping_id)} 个)", "INFO")
+                    processed_count += 1
+                    current_progress += progress_step
+                    msg = random.choice(theme.get('msg_empty', ["正在处理"])) if 'theme' in locals() and 'msg_empty' in theme else "正在处理"
+                    progress_callback(current_progress, f"正在清洗规则与参数映射：{wb_name[:12]} ({processed_count}/{total_files})")
+                    continue
 
                 if file_path.lower().endswith('.csv'):
                     try:
@@ -1404,7 +1460,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                         if len(df_source.columns) <= 2: df_source = pd.read_csv(file_path, encoding='utf-8', sep='\t',
                                                                                 dtype=str)
                 else:
-                    df_source = pd.read_excel(file_path, dtype=object)
+                    df_source = safe_read_excel(file_path, dtype=object)
 
                 for col in df_source.columns: 
                     # fast check if column is already numeric and doesn't need string stripping
@@ -1437,67 +1493,6 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                             df_source[col] = s_num
                     except Exception:
                         pass
-
-                if "兼职价格档案" in wb_name or "价格档案" in wb_name:
-                    try:
-                        if not file_path.lower().endswith('.csv'):
-                            try:
-                                df_price = pd.read_excel(file_path, sheet_name="兼职价格档案明细", dtype=object)
-                            except:
-                                df_price = pd.read_excel(file_path, sheet_name=0, dtype=object)
-                        
-                            def _safe_str(x):
-                                # 处理逻辑：_safe_str 的主要执行逻辑
-                                if pd.isna(x): return ""
-                                if isinstance(x, (int, float)):
-                                    return format(x, ".0f") if float(x) == int(x) else str(x)
-                                return str(x).strip(' ="\t\r\n')
-                            
-                            for col in df_price.columns:
-                                df_price[col] = df_price[col].apply(_safe_str)
-                        else:
-                            df_price = df_source.copy()
-                    except Exception as e:
-                        log(f"缺少外部映射依赖 [{wb_name}]，尝试使用预设参数", "WARN")
-                        df_price = df_source.copy()
-
-                    date_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() == '日期'), next((i for i, c in enumerate(df_price.columns) if '日期' in str(c)), None))
-                    station_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() == '站点名称'), next((i for i, c in enumerate(df_price.columns) if '站点名称' in str(c) or '站点' in str(c)), None))
-                    idcard_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() == '身份证号'), next((i for i, c in enumerate(df_price.columns) if '身份证' in str(c)), None))
-                    price_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() == '兼职价格'), next((i for i, c in enumerate(df_price.columns) if '兼职价格' in str(c) or '价格' in str(c)), None))
-                    rider_id_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() == '骑手ID'), next((i for i, c in enumerate(df_price.columns) if '骑手id' in str(c).lower()), None))
-                    rider_name_idx = next((i for i, c in enumerate(df_price.columns) if str(c).strip() == '姓名'), next((i for i, c in enumerate(df_price.columns) if '姓名' in str(c)), None))
-                    if rider_id_idx is None: rider_id_idx = 2
-                    if rider_name_idx is None: rider_name_idx = 3
-
-                    for r in df_price.itertuples(index=False):
-                        try:
-                            date_val = _norm_date(str(r[date_idx])) if date_idx is not None else (_norm_date(r[1]) if len(r) > 1 else "")
-                            station_val = str(r[station_idx]).replace(' ','').replace('\u3000','').replace('\xa0','').replace('\n','').replace('\t','').strip() if station_idx is not None else (str(r[5]).replace(' ','').replace('\u3000','').replace('\xa0','').replace('\n','').replace('\t','').strip() if len(r) > 5 else "")
-                            price_val = str(r[price_idx]).strip() if price_idx is not None else (str(r[8]).strip() if len(r) > 8 else "")
-                        
-                            idcard_val = str(r[idcard_idx]).strip().upper() if idcard_idx is not None else ""
-                            r_id = str(r[rider_id_idx]).replace('.0', '').strip() if rider_id_idx is not None and rider_id_idx < len(r) else ""
-                            r_name = str(r[rider_name_idx]).strip() if rider_name_idx is not None and rider_name_idx < len(r) else ""
-
-                            if not date_val or not station_val or not price_val or price_val.lower() == 'nan':
-                                continue
-
-                            _price_core = _station_core(station_val)
-                            if _price_core:
-                                price_site_by_date_core.setdefault(date_val, {}).setdefault(_price_core, set()).add(station_val)
-                            if idcard_val: price_mapping_idcard[f"{date_val}_{station_val}_{idcard_val}"] = price_val
-                            if r_id: price_mapping_id[f"{date_val}_{station_val}_{r_id}"] = price_val
-                            if r_name: price_mapping_name[f"{date_val}_{station_val}_{r_name}"] = price_val
-                        except Exception:
-                            pass
-
-                    log(f"-> 🎯 规则权重表注入成功！(新主键 {len(price_mapping_idcard)} 个，旧主键 {len(price_mapping_id)} 个)", "INFO")
-                    processed_count += 1
-                    current_progress += progress_step
-                    msg = random.choice(theme.get('msg_empty', ["正在处理"])) if 'theme' in locals() and 'msg_empty' in theme else "正在处理"
-                    progress_callback(current_progress, f"正在清洗规则与参数映射：{wb_name[:12]} ({processed_count}/{total_files})")
-                    continue
 
                 match_key = "配送费" if kw == "配送费" else next((k for k in dict1.keys() if k in wb_name), None)
                 if match_key:
@@ -2136,7 +2131,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                                 return 0
                             else:
                                 # 往期＜阈值 且 当期+往期≥阈值：按整月扣除，需抵消/扣减掉往期已按天扣除的金额
-                                return max(0, (cur_days_in_month - past_days) * val)
+                                return max(0, cur_days_in_month - past_days) * val
 
                     for d_col in custom_deductions:
                         max_col = None if d_col in XIAOXIANG_COLUMNS else f"{d_col}_maxDays"
@@ -3244,10 +3239,11 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
             
             key_idcard = f"{b_date}_{team_name}_{idcard}"
 
-            # 小象站点「关键字匹配」：日维度站点(小象超市-XX站-CODE) -> 价格档案站点(XX站)
-            # 原有精准匹配仍保留；仅当精准匹配未命中时，按关键字映射表回退再匹配一次。
-            _core_sites = price_site_by_date_core.get(b_date, {}).get(_station_core(team_name), set())
-            team_name_kw = next(iter(_core_sites)) if len(_core_sites) == 1 else XIAOXIANG_STATION_KEYWORD_MAP.get(team_name, team_name)
+            # 站点兼容回退：精准匹配未命中时，按同日同核心名唯一回退站点（兼容同店新旧名并存与店/站互换），再回退关键字映射表。
+            from price_matching import resolve_price_station
+            team_name_kw = resolve_price_station(
+                b_date, team_name, price_site_by_date_core, XIAOXIANG_STATION_KEYWORD_MAP,
+            )
 
             price = None
             match_type = ""
@@ -3694,7 +3690,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                             return 0
                         else:
                             # 往期＜阈值 且 当期+往期≥阈值：按整月扣除，需抵消/扣减掉往期已按天扣除的金额
-                            return max(0, (cur_days_in_month - past_days) * val)
+                            return max(0, cur_days_in_month - past_days) * val
 
                 for d_col in custom_deductions:
                     max_col = None if d_col in XIAOXIANG_COLUMNS else f"{d_col}_maxDays"
@@ -3988,6 +3984,11 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                     team_val = str(row[1].value or "").strip()
                     id_val = str(row[2].value or "").replace('.0', '').strip()
 
+                    if not id_val:
+                        if leishen_price_col_idx != -1 and str(row[leishen_price_col_idx - 1].value or "").strip() == "无单价":
+                            row[leishen_price_col_idx - 1].value = ""
+                        continue
+
                     if team_val or id_val:
                         lookup_key = f"{team_val}_{id_val}"
                         remark_parts = []
@@ -4229,33 +4230,23 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
         # =========================================================
         # 收尾：剥离专属表格，分别保存
         # =========================================================
-        wb_special = openpyxl.Workbook()
-        ws_default = wb_special.active
-        has_special_data = False
-
+        no_price_detail_rows = []
         if "蓝橙无单价明细" in wb1.sheetnames:
-            log(">>> 剥离失效状态流，启动安全隔离封存...", "SYSTEM")
+            log(">>> 剥离失效状态流，提取无单价明细供复核摘要展示...", "SYSTEM")
             ws_noprice_old = wb1["蓝橙无单价明细"]
-            ws_special_1 = ws_default
-            ws_special_1.title = "蓝橙无单价明细"
-            ws_special_1.sheet_properties.tabColor = "FF9900"
-            has_special_data = True
-
             for row_idx, row in enumerate(ws_noprice_old.iter_rows(values_only=True), 1):
-                new_row = list(row)
-                if row_idx != 1 and len(new_row) >= 2:
-                    val_str = str(new_row[1] or "").strip()
-                    if val_str.isdigit(): new_row[1] = int(val_str)
-                ws_special_1.append(new_row)
-
-            for col_letter, col_dim in ws_noprice_old.column_dimensions.items(): ws_special_1.column_dimensions[
-                col_letter].width = col_dim.width
-            ws_special_1.freeze_panes = 'A2'
+                if row_idx == 1:
+                    continue
+                vals = [str(v if v is not None else "").strip() for v in list(row)[:4]]
+                if any(vals):
+                    no_price_detail_rows.append(vals)
             del wb1["蓝橙无单价明细"]
 
         _proxy = kwargs.get('proxy_cards') if isinstance(kwargs.get('proxy_cards'), dict) else None
         _proxy_months = {str(_month): {str(_card).strip().upper() for _card in (_cards or []) if str(_card).strip()}
                          for _month, _cards in ((_proxy or {}).get('months') or {}).items()}
+        _proxy_rider_ids = {str(_month): {str(_r).replace('.0', '').strip().upper() for _r in (_rids or []) if str(_r).strip()}
+                            for _month, _rids in ((_proxy or {}).get('rider_ids') or {}).items()}
         _proxy_loaded = {str(_month) for _month in ((_proxy or {}).get('loaded') or [])}
         _proxy_requested = [str(_month) for _month in ((_proxy or {}).get('requested') or [])]
         _apply_months = {}
@@ -4292,13 +4283,20 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
             return (_idcard_by_rid.get(str(_rid or '').strip().upper()) or ('', ''))[0]
 
         def _proxy_covered(_rid, _idcard):
-            if not _proxy or not _idcard:
+            if not _proxy:
                 return False
-            _months = _apply_months.get(str(_rid or '').strip().upper()) or set(_proxy_requested)
+            _clean_rid = str(_rid or '').replace('.0', '').strip().upper()
+            _card = str(_idcard or '').strip().upper()
+            if not _card and not _clean_rid:
+                return False
+            _months = _apply_months.get(_clean_rid) or set(_proxy_requested)
             if not _months or not _months.issubset(_proxy_loaded):
                 return False
-            _card = str(_idcard).strip().upper()
-            return bool(_card) and all(_card in _proxy_months.get(_month, set()) for _month in _months)
+            return all(
+                (bool(_card) and _card in _proxy_months.get(_month, set()))
+                or (bool(_clean_rid) and _clean_rid in _proxy_rider_ids.get(_month, set()))
+                for _month in _months
+            )
 
         unbound_records = []
         if is_xiaoxiang:
@@ -4384,27 +4382,11 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                 log(">>> 代领核对：蓝橙代领数据未读取，未绑名单保持原口径", "WARN")
         log(f">>> 全局鉴权拦截完毕，共计隔离 {len(unbound_records)} 个未注册非活跃凭证！", "SYSTEM")
 
-        if has_special_data:
-            ws_special_2 = wb_special.create_sheet("发薪工具未绑名单")
-        else:
-            ws_special_2 = ws_default
-            has_special_data = True
-
-        ws_special_2.title = "发薪工具未绑名单"
-        ws_special_2.sheet_properties.tabColor = "FF0000"
-
-        write_row = 1
-        headers_special2 = ["团队名称", "骑手ID", "骑手姓名", "绑定情况"]
-        for c_idx, val in enumerate(headers_special2, 1): ws_special_2.cell(row=write_row, column=c_idx, value=val)
-        for rec in unbound_records:
-            new_rec = list(rec)
-            if len(new_rec) >= 2:
-                val_str = str(new_rec[1]).strip()
-                if val_str.isdigit():
-                    new_rec[1] = int(val_str)
-            ws_special_2.append(new_rec)
-
-        ws_special_2.freeze_panes = 'A2'
+        unbound_detail_rows = [
+            [str(v if v is not None else "").strip() for v in list(rec)[:4]]
+            for rec in unbound_records
+            if any(v is not None and str(v).strip() for v in list(rec)[:4])
+        ]
 
         task_name = kwargs.get('task_name', '')
         # Get file prefix early or construct it here
@@ -4416,40 +4398,6 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
 
         now_date_str = datetime.now().strftime('%m%d')
         file_prefix = f"{file_prefix_base}{now_date_str}"
-
-        if has_special_data:
-            if "Sheet" in wb_special.sheetnames and len(wb_special.sheetnames) > 1: del wb_special["Sheet"]
-            # 蓝橙无单价&未绑名单工作簿 全局样式：微软雅黑10号、居中；表头淡橙(F8CBAD，与主簿一致)；
-            # 首行冻结；列宽按内容自适应（中文 2.15 权重，上限 55）
-            from openpyxl.styles import Font as _SpFont, Alignment as _SpAlign, PatternFill as _SpFill
-            from openpyxl.utils import get_column_letter as _SpGCL
-            _sp_font = _SpFont(name='微软雅黑', size=10)
-            _sp_align = _SpAlign(horizontal='center', vertical='center')
-            _sp_hfill = _SpFill(start_color="F8CBAD", end_color="F8CBAD", fill_type="solid")
-            for _sp_ws in wb_special.worksheets:
-                _sp_ws.freeze_panes = 'A2'
-                for _sp_row in _sp_ws.iter_rows():
-                    for _sp_cell in _sp_row:
-                        _sp_cell.font = _sp_font
-                        _sp_cell.alignment = _sp_align
-                for _sp_cell in _sp_ws[1]:
-                    if _sp_cell.value is not None:
-                        _sp_cell.fill = _sp_hfill
-                for _sp_c in range(1, _sp_ws.max_column + 1):
-                    _sp_max = 0
-                    for _sp_r in range(1, min(_sp_ws.max_row, 5000) + 1):
-                        _sp_v = _sp_ws.cell(row=_sp_r, column=_sp_c).value
-                        if _sp_v is not None:
-                            for _sp_ln in str(_sp_v).split('\n'):
-                                _sp_w = sum(2.15 if ord(ch) > 255 else 1.1 for ch in _sp_ln)
-                                if _sp_w > _sp_max:
-                                    _sp_max = _sp_w
-                    _sp_wadj = min(_sp_max + 2.5, 55)
-                    if _sp_wadj > 2:
-                        _sp_ws.column_dimensions[_SpGCL(_sp_c)].width = _sp_wadj
-            special_save_name = f"{file_prefix_base}_蓝橙无单价&未绑名单{now_date_str}.xlsx"
-            special_save_path = os.path.join(out_folder, special_save_name)
-            wb_special.save(special_save_path)
 
         save_name = f"{file_prefix}.xlsx"
         final_save_path = os.path.join(out_folder, save_name)
@@ -4663,6 +4611,82 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                             if _ws_sal.cell(row=_r, column=_hyb_idx).value != _hyb:
                                 _ws_sal.cell(row=_r, column=_hyb_idx).value = _hyb
                         log(f">>> 📌 配送所得表薪资方案已解析拆分：{_n_parse} 行写入合计值，雇佣兵单价已按规则填充", "INFO")
+            else:
+                _ws_sal = _resolve_delivery_sheet(wb1)
+                if _ws_sal is not None:
+                    _sal_idx = _find_header_col(_ws_sal, ["薪资方案"])
+                    _bnd_idx = _find_header_col(_ws_sal, ["捆绑单价"])
+                    if _sal_idx is not None and _bnd_idx is not None:
+                        from decimal import Decimal, InvalidOperation
+                        import math
+
+                        def _dec_num(text):
+                            d = Decimal(str(text).strip())
+                            return int(d) if d == int(d) else float(d)
+
+                        def _split_bundle_salary(raw_val):
+                            if raw_val is None:
+                                return (None, None)
+                            if isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool):
+                                if isinstance(raw_val, float) and (math.isnan(raw_val) or math.isinf(raw_val)):
+                                    return (None, None)
+                                return (_dec_num(raw_val), 0)
+                            s = str(raw_val).strip()
+                            if not s or s.lower() in ('nan', 'none') or s.startswith('='):
+                                return (None, None)
+                            if '+' in s:
+                                try:
+                                    left_s, right_s = s.split('+', 1)
+                                    return (_dec_num(left_s), _dec_num(right_s))
+                                except (InvalidOperation, ValueError):
+                                    return (s, 0)
+                            try:
+                                return (_dec_num(s), 0)
+                            except (InvalidOperation, ValueError):
+                                return (s, 0)
+
+                        _apply_sal_by_pair = {}
+                        _apply_sal_by_rid = {}
+                        if df_apply is not None and len(df_apply) > 0:
+                            _a_team_col = get_col_idx(df_apply, ["团队名称", "团队"], 0)
+                            _a_rid_col = get_col_idx(df_apply, ["骑手ID", "ID", "id"], 1)
+                            _a_sal_col = get_col_idx(df_apply, ["薪资方案"], None)
+                            if _a_sal_col is not None:
+                                for _ar in df_apply.itertuples(index=False):
+                                    try:
+                                        _at = str(_ar[_a_team_col] or '').strip()
+                                        _arid = str(_ar[_a_rid_col] or '').replace('.0', '').strip()
+                                        _asal = _ar[_a_sal_col]
+                                        if _arid and _arid.lower() not in ('nan', 'none'):
+                                            if _at:
+                                                _apply_sal_by_pair[(_at, _arid)] = _asal
+                                            if _arid not in _apply_sal_by_rid:
+                                                _apply_sal_by_rid[_arid] = _asal
+                                    except Exception:
+                                        continue
+
+                        _n_split = 0
+                        _n_filled = 0
+                        for _r in range(4, _ws_sal.max_row + 1):
+                            _bt = str(_ws_sal.cell(row=_r, column=2).value or '').strip()
+                            _brid = str(_ws_sal.cell(row=_r, column=3).value or '').replace('.0', '').strip()
+                            if not _brid or _brid.lower() in ('nan', 'none'):
+                                continue
+                            _raw_src = _apply_sal_by_pair.get((_bt, _brid))
+                            if _raw_src is None:
+                                _raw_src = _apply_sal_by_rid.get(_brid)
+                            if _raw_src is None:
+                                _raw_src = _ws_sal.cell(row=_r, column=_sal_idx).value
+                            _base_val, _bundle_val = _split_bundle_salary(_raw_src)
+                            if _base_val is None:
+                                continue
+                            _ws_sal.cell(row=_r, column=_sal_idx).value = _base_val
+                            _ws_sal.cell(row=_r, column=_bnd_idx).value = _bundle_val
+                            _n_filled += 1
+                            if isinstance(_raw_src, str) and '+' in _raw_src:
+                                _n_split += 1
+                        if _n_filled:
+                            log(f">>> 📌 配送所得表薪资方案与捆绑单价已拆分填充：共 {_n_filled} 行（其中含 '+' 拆分 {_n_split} 行）", "INFO")
         except Exception as e:
             log(f"薪资方案解析拆分失败(不影响其余功能): {e}", "WARN")
 
@@ -4857,6 +4881,8 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
         stats_info["intercepted"] = (len(intercept_records) if 'intercept_records' in locals() else 0) + (len(daily_intercept_records) if 'daily_intercept_records' in locals() else 0)
         stats_info["unbound"] = len(unbound_records) if 'unbound_records' in locals() else 0
         stats_info["no_price"] = len(no_price_records) if 'no_price_records' in locals() else 0
+        stats_info["no_price_details"] = no_price_detail_rows if 'no_price_detail_rows' in locals() else []
+        stats_info["unbound_details"] = unbound_detail_rows if 'unbound_detail_rows' in locals() else []
         
         log(f">>> {random.choice(theme['msg_end'])}", "SYSTEM")
         log(f"事件总循环驻留时长: {elapsed_time:.2f} 秒")

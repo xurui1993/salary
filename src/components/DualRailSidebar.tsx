@@ -16,6 +16,7 @@ import {
   SlidersHorizontal,
   Tag,
   UserSearch,
+  Users,
   UsersRound,
   WalletCards,
   X,
@@ -162,14 +163,21 @@ export const DualRailSidebar = React.memo(function DualRailSidebar({
     if (id === 'rider_archive') return <UserSearch size={15.5} />;
     if (id === 'price_archive') return <Tag size={15.5} />;
     if (id === 'overdue_review') return <CalendarClock size={15.5} />;
+    if (id === 'fengshen_waybill') return <FileSpreadsheet size={15.5} />;
+    if (id === 'fengshen_detail') return <FolderKanban size={15.5} />;
+    if (id === 'fengshen_violations') return <FileWarning size={15.5} />;
+    if (id === 'fengshen_salary_config') return <SlidersHorizontal size={15.5} />;
+    if (id === 'fengshen_rider_bill') return <WalletCards size={15.5} />;
+    if (id === 'fengshen_invitation') return <Users size={15.5} />;
     if (id === 'payment_binding') return <CreditCard size={15.5} />;
     if (id === 'abnormal_followup') return <UserSearch size={15.5} />;
     if (id === 'problem') return <FileWarning size={15.5} />;
     return <FolderKanban size={15.5} />;
   };
 
-  const reportItems: SidebarNavItem[] = SPECIAL_REPORT_SUBMODULES.map(report => ({
+  const reportItems: (SidebarNavItem & { platformGroup: 'lanorange' | 'fengshen' })[] = SPECIAL_REPORT_SUBMODULES.map(report => ({
     id: `report:${report.id}` as QuickTargetId,
+    platformGroup: report.platformGroup,
     label: resolveSubmoduleLabel(`report:${report.id}`, report.label, globalConfig),
     icon: reportIconFor(report.id),
     active: workspaceView === 'create' && activeGroup === 'reports' && activeReportId === report.id,
@@ -337,16 +345,39 @@ export const DualRailSidebar = React.memo(function DualRailSidebar({
           </section>
         )}
 
-        {visibleReportItems.length > 0 && (
-          <section className="wbx-snav-group" aria-label={reportsGroupLabel}>
-            <div className="wbx-snav-group__head">
-              <span className="wbx-snav-group__title">{reportsGroupLabel}</span>
-            </div>
-            <div className="wbx-snav-group__list">
-              {visibleReportItems.map(renderNavItem)}
-            </div>
-          </section>
-        )}
+        {visibleReportItems.length > 0 && (() => {
+          const lanorangeReports = visibleReportItems.filter(item => item.platformGroup === 'lanorange');
+          const fengshenReports = visibleReportItems.filter(item => item.platformGroup === 'fengshen');
+          return (
+            <section className="wbx-snav-group" aria-label={reportsGroupLabel}>
+              <div className="wbx-snav-group__head">
+                <span className="wbx-snav-group__title">{reportsGroupLabel}</span>
+              </div>
+              <div className="wbx-snav-group__list">
+                {lanorangeReports.length > 0 && (
+                  <>
+                    {!isCollapsedRail && (
+                      <div className="px-2.5 pt-1 pb-0.5 text-[10.5px] font-medium tracking-wide text-[var(--wbx-text-subtle)] select-none">
+                        蓝橙查询
+                      </div>
+                    )}
+                    {lanorangeReports.map(renderNavItem)}
+                  </>
+                )}
+                {fengshenReports.length > 0 && (
+                  <>
+                    {!isCollapsedRail && (
+                      <div className="px-2.5 pt-2 pb-0.5 text-[10.5px] font-medium tracking-wide text-[var(--wbx-text-subtle)] select-none">
+                        风神查询
+                      </div>
+                    )}
+                    {fengshenReports.map(renderNavItem)}
+                  </>
+                )}
+              </div>
+            </section>
+          );
+        })()}
 
         {visiblePayrollItems.length > 0 && (
           <section className="wbx-snav-group" aria-label={payrollGroupLabel}>

@@ -358,3 +358,26 @@ def delivery_bundle(store, key):
     except BaseException:
         target.unlink(missing_ok=True)
         raise
+
+
+def delivery_download_target(store, key):
+    """Return single xlsx directly when only one artifact exists without manifest; else zip bundle."""
+    folder=store.directory(key)
+    if folder is None:
+        raise ValueError('本任务尚无结果目录')
+    with store.db() as db:
+        row_meta=db.execute('SELECT include_manifest FROM deliveries WHERE key=?',(key,)).fetchone()
+        if row_meta is None:
+            raise ValueError('本任务尚无结果目录')
+        include_manifest=row_meta[0]
+        rows=[dict(row) for row in db.execute('SELECT * FROM artifacts WHERE task_key=? ORDER BY path',(key,)) if Path(row['path']).parent==folder]
+    if not rows:
+        raise ValueError('本任务没有可领取文件')
+    if len(rows)==1 and not include_manifest:
+        row=rows[0]
+        source=store.location(row['run_id'],row['file_id'])
+        if not source or not source.is_file() or source.stat().st_size!=row['bytes'] or digest(source)!=row['sha256']:
+            raise ValueError('结果文件已变化或不存在，请检查任务目录')
+        return source,source.name,False
+    target,name=delivery_bundle(store,key)
+    return target,name,True

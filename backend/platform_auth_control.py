@@ -338,10 +338,43 @@ def check_all_slots(source: str, *, skip_active: bool = False) -> list[dict]:
     return results
 
 
+def _persist_fengshen_refreshed_state(saved_state: dict, client) -> bool:
+    """风神探测成功后，若服务端下发了新的 Cookie 或延长了有效期，合并回写到本地加密会话。"""
+    try:
+        updated = client.storage_state()
+        old_map = {
+            (c.get('name'), str(c.get('domain') or '').lstrip('.').lower(), c.get('path') or '/'): (
+                str(c.get('value') or ''),
+                float(c.get('expires') or -1),
+            )
+            for c in (saved_state or {}).get('cookies', [])
+        }
+        changed = False
+        for c in updated.get('cookies', []):
+            key = (c.get('name'), str(c.get('domain') or '').lstrip('.').lower(), c.get('path') or '/')
+            cur_val = str(c.get('value') or '')
+            cur_exp = float(c.get('expires') or -1)
+            prev = old_map.get(key)
+            if prev is None or prev[0] != cur_val or (cur_exp > 0 and cur_exp > prev[1]):
+                changed = True
+                break
+        if changed and updated.get('cookies'):
+            BROKER.vault.save(updated)
+            return True
+    except Exception:
+        return False
+    return False
+
+
 def keepalive_multi_account_slots() -> None:
-    """Background keepalive for all standby fengshen & baize slots so simultaneous
-    sessions stay warm without interfering with active logins or tasks.
+    """Background keepalive for active fengshen session and all standby fengshen & baize slots
+    so simultaneous sessions stay warm without interfering with active logins or tasks.
     """
+    try:
+        if not auth_busy('fengshen') and BROKER.vault.load():
+            check('fengshen', force=True)
+    except Exception:
+        pass
     for source in ('baize', 'fengshen'):
         try:
             if auth_busy(source):
@@ -360,8 +393,12 @@ def probe(source, deep=False):
         if not saved: raise AuthenticationRequired('没有已保存会话')
         client = FengshenHttpClient(saved)
         client.timeout, client.attempts = (3, 6), 1
-        try: return display_identity(client.identity())
-        finally: client.close()
+        try:
+            info = display_identity(client.identity())
+            _persist_fengshen_refreshed_state(saved, client)
+            return info
+        finally:
+            client.close()
     if source in sources.SOURCES:
         token = sources.load_token(source)
         if not token: raise AuthenticationRequired('没有已保存会话')
