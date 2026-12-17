@@ -96,18 +96,18 @@ function ProblemRuleRow({
         <input
           type="number"
           step="any"
-          min="0"
+          max="0"
           className="wb-input tabular-nums wbx-kw-editor__amount"
           disabled={disabled}
           aria-label={`第${index + 1}条扣款金额`}
-          placeholder="0"
+          placeholder="-100"
           value={amountDraft}
           onChange={e => {
             const raw = e.target.value;
             setAmountDraft(raw);
-            if (raw !== '') {
+            if (raw !== '' && raw !== '-' && raw !== '-0.' && !raw.endsWith('.')) {
               const num = Number(raw);
-              if (Number.isFinite(num) && num >= 0 && num !== rule.amount) {
+              if (Number.isFinite(num) && num <= 0 && num !== rule.amount) {
                 onCommit(index, {
                   problem_type: typeDraft,
                   reason_keyword: keywordDraft,
@@ -288,11 +288,11 @@ export function ProblemRuleEditor({
             <input
               type="number"
               step="any"
-              min="0"
+              max="0"
               className="wb-input tabular-nums wbx-kw-editor__amount"
               disabled={disabled}
               aria-label="新增扣款金额"
-              placeholder="金额"
+              placeholder="-100"
               value={newAmount}
               onChange={e => setNewAmount(e.target.value)}
               onKeyDown={e => {

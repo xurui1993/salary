@@ -192,9 +192,8 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
     global_df_delivery = None
     match_mode = normalize_match_mode(kwargs.get("match_mode", "station_id"))
 
-    # 扣款项列名白名单（兼容普通城市「安全基金」与小象城市「保险费」及新增费用列）
-    DEDUCTION_COLS = ["安全基金", "保险费", "使用费", "循环物资使用费", "附加险", "招聘来源", "非蜂卡", "月费",
-                      problem_deductions.PROBLEM_ITEM]
+    # 扣款项列名白名单（兼容普通城市「安全基金」与小象城市「保险费」及新增费用列；问题单关键词扣款仅作用于问题单子表，不在安全基金表展示）
+    DEDUCTION_COLS = ["安全基金", "保险费", "使用费", "循环物资使用费", "附加险", "招聘来源", "非蜂卡", "月费"]
 
     # 小象超市「保险费」表：展示列 → 配置表(config.json)中的扣款项源列
     # 一个配置列对应一个展示列：保险费←安全基金、循环物资使用费←非蜂卡、附加险←月费
@@ -2097,8 +2096,8 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                     for d_col in custom_deductions:
                         if d_col in DEDUCTION_COLS:
                             if d_col in df_sht2.columns:
-                                is_kw_column = f"{d_col}_isKw" in df_sht2.columns and df_sht2[f"{d_col}_isKw"].astype(bool).any()
-                                if not is_kw_column and pd.to_numeric(df_sht2[d_col], errors='coerce').fillna(0).abs().sum() == 0:
+                                is_kw_column = d_col == problem_deductions.PROBLEM_ITEM or (f"{d_col}_isKw" in df_sht2.columns and df_sht2[f"{d_col}_isKw"].astype(bool).any())
+                                if is_kw_column or pd.to_numeric(df_sht2[d_col], errors='coerce').fillna(0).abs().sum() == 0:
                                     df_sht2 = df_sht2.drop(columns=[d_col])
                                     continue
                             else:
@@ -3656,8 +3655,8 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                 for d_col in custom_deductions:
                     if d_col in DEDUCTION_COLS:
                         if d_col in df_sht2.columns:
-                            is_kw_column = f"{d_col}_isKw" in df_sht2.columns and df_sht2[f"{d_col}_isKw"].astype(bool).any()
-                            if not is_kw_column and pd.to_numeric(df_sht2[d_col], errors='coerce').fillna(0).abs().sum() == 0:
+                            is_kw_column = d_col == problem_deductions.PROBLEM_ITEM or (f"{d_col}_isKw" in df_sht2.columns and df_sht2[f"{d_col}_isKw"].astype(bool).any())
+                            if is_kw_column or pd.to_numeric(df_sht2[d_col], errors='coerce').fillna(0).abs().sum() == 0:
                                 df_sht2 = df_sht2.drop(columns=[d_col])
                                 continue
                         else:

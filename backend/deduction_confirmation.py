@@ -340,7 +340,7 @@ def parse_problem_rows(rows, platform, directory):
                 'problem_type': _problem_value(row, 'problem_type'),
                 'reason_keyword': _problem_value(row, 'reason'),
                 'amount': _problem_value(row, 'amount'),
-            })
+            }, allow_positive=False)
         except problem_deductions.ProblemRuleError as error:
             raise SourceError(f'第 {index} 行：{error}') from None
         duplicate = (key, rule['problem_type'], rule['reason_keyword'])

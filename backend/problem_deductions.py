@@ -30,7 +30,7 @@ def _text(value, limit, label, required=True):
     return text
 
 
-def amount(value):
+def amount(value, *, allow_positive=True):
     if isinstance(value, bool) or value is None:
         raise ProblemRuleError('单次扣款金额必须是数字')
     if isinstance(value, str):
@@ -43,19 +43,21 @@ def amount(value):
             raise ProblemRuleError('单次扣款金额必须是数字') from None
     if type(value) not in (int, float) or not math.isfinite(value):
         raise ProblemRuleError('单次扣款金额必须是有效数字')
+    if not allow_positive and value > 0:
+        raise ProblemRuleError('单次扣款金额须为不大于 0 的数字（扣款请填负数，免扣填 0）')
     if abs(value) > MAX_AMOUNT:
         raise ProblemRuleError(f'单次扣款金额不能超过 {MAX_AMOUNT}')
     return int(value) if float(value).is_integer() else round(float(value), 2)
 
 
-def normalize_rule(rule):
+def normalize_rule(rule, *, allow_positive=True):
     if not isinstance(rule, dict):
         raise ProblemRuleError('问题单扣款规则格式无效')
     problem_type = _text(rule.get('problem_type', rule.get('问题单类型', rule.get('问题类型'))), MAX_TYPE, '问题单类型')
     reason = _text(rule.get('reason_keyword', rule.get('判责原因关键词', rule.get('判责原因', rule.get('原因')))), MAX_REASON,
                    '判责原因关键词', required=False)
     return {'problem_type': problem_type, 'reason_keyword': reason,
-            'amount': amount(rule.get('amount', rule.get('单次扣款金额', rule.get('扣款金额'))))}
+            'amount': amount(rule.get('amount', rule.get('单次扣款金额', rule.get('扣款金额'))), allow_positive=allow_positive)}
 
 
 def sorted_rules(rules):

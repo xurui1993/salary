@@ -416,7 +416,7 @@ test('unified Excel workbook helpers build, classify, and apply both item and ke
   const cities = [
     makeEntry('001', '广州市', '*', '城市统一扣款', {
       configured: true,
-      problem_rules: [{ problem_type: '虚假送达', reason_keyword: '未送达', amount: 50 }],
+      problem_rules: [{ problem_type: '虚假送达', reason_keyword: '未送达', amount: -50 }],
     } as any),
     makeEntry('002', '深圳市', '*', '城市统一扣款', { configured: true }),
   ];
@@ -424,7 +424,7 @@ test('unified Excel workbook helpers build, classify, and apply both item and ke
   const entries = [
     makeEntry('001', '广州市', 'GZ01', '天河体育西站_新专送', {
       configured: true,
-      problem_rules: [{ problem_type: '餐损责任', reason_keyword: '洒漏', amount: 25 }],
+      problem_rules: [{ problem_type: '餐损责任', reason_keyword: '洒漏', amount: -25 }],
     } as any),
     makeEntry('002', '深圳市', 'SZ01', '南山科技园站_新专送', { configured: true }),
   ];
@@ -442,9 +442,9 @@ test('unified Excel workbook helpers build, classify, and apply both item and ke
     {
       name: '问题单关键词扣款',
       rows: [
-        { 城市: '广州', 团队名称: '城市统一扣款', 团队ID: '*', 问题单类型: '虚假送达', 判责原因关键词: '未送达', 单次扣款金额: 80 },
-        { 城市: '深圳', 团队名称: '南山科技园站', 问题单类型: '态度投诉', 判责原因关键词: '顶撞顾客', 单次扣款金额: 40 },
-        { 城市: '未知', 团队名称: '未知站', 问题单类型: '态度投诉', 判责原因关键词: '', 单次扣款金额: 10 },
+        { 城市: '广州', 团队名称: '城市统一扣款', 团队ID: '*', 问题单类型: '虚假送达', 判责原因关键词: '未送达', 单次扣款金额: -80 },
+        { 城市: '深圳', 团队名称: '南山科技园站', 问题单类型: '态度投诉', 判责原因关键词: '顶撞顾客', 单次扣款金额: -40 },
+        { 城市: '未知', 团队名称: '未知站', 问题单类型: '态度投诉', 判责原因关键词: '', 单次扣款金额: -10 },
       ],
     },
   ]);
@@ -459,7 +459,7 @@ test('unified Excel workbook helpers build, classify, and apply both item and ke
   assert.equal(appliedProblems.diff.addedCount, 1);
   assert.equal(appliedProblems.diff.updatedCount, 1);
   assert.equal(appliedProblems.diff.removedCount, 1);
-  assert.equal((appliedProblems.updatedCities[0] as any).problem_rules[0].amount, 80);
+  assert.equal((appliedProblems.updatedCities[0] as any).problem_rules[0].amount, -80);
   assert.equal((appliedProblems.updatedEntries[1] as any).problem_rules[0].problem_type, '态度投诉');
 });
 
@@ -492,13 +492,13 @@ import { ProblemRuleEditor } from '../src/components/ProblemRuleEditor';
 
 test('upsertProblemRule and removeProblemRule handle add, edit, duplicate/invalid guards, and delete', () => {
   const initial = [
-    { problem_type: '餐损责任', reason_keyword: '洒漏', amount: 25 },
+    { problem_type: '餐损责任', reason_keyword: '洒漏', amount: -25 },
   ];
 
   const added = upsertProblemRule(initial, {
     problem_type: '配送超时',
     reason_keyword: '大雨补贴超时',
-    amount: 15,
+    amount: -15,
   });
   assert.equal(added.error, undefined);
   assert.equal(added.rules.length, 2);
@@ -506,7 +506,7 @@ test('upsertProblemRule and removeProblemRule handle add, edit, duplicate/invali
   const dup = upsertProblemRule(added.rules, {
     problem_type: '配送超时',
     reason_keyword: '大雨补贴超时',
-    amount: 30,
+    amount: -30,
   });
   assert.match(dup.error || '', /已存在相同/);
   assert.equal(dup.rules.length, 2);
@@ -514,25 +514,25 @@ test('upsertProblemRule and removeProblemRule handle add, edit, duplicate/invali
   const emptyType = upsertProblemRule(added.rules, {
     problem_type: '  ',
     reason_keyword: 'test',
-    amount: 10,
+    amount: -10,
   });
   assert.match(emptyType.error || '', /请填写问题单类型/);
 
   const badAmount = upsertProblemRule(added.rules, {
     problem_type: '态度投诉',
     reason_keyword: '',
-    amount: -5,
+    amount: 5,
   });
-  assert.match(badAmount.error || '', /不小于 0/);
+  assert.match(badAmount.error || '', /不大于 0/);
 
   const timeoutIdx = added.rules.findIndex(r => r.problem_type === '配送超时');
   const edited = upsertProblemRule(
     added.rules,
-    { problem_type: '配送超时', reason_keyword: '大雨补贴超时', amount: 20 },
+    { problem_type: '配送超时', reason_keyword: '大雨补贴超时', amount: -20 },
     timeoutIdx,
   );
   assert.equal(edited.error, undefined);
-  assert.equal(edited.rules[timeoutIdx].amount, 20);
+  assert.equal(edited.rules[timeoutIdx].amount, -20);
 
   const deleted = removeProblemRule(edited.rules, 0);
   assert.equal(deleted.length, 1);

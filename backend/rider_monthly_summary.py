@@ -1,4 +1,4 @@
-"""多城市风神骑手月度UB账单汇总：每个城市一个子表，沿用城市成品版式。"""
+"""多城市风神骑手月度UB账单汇总：统一合并到单个子表（第一列为城市），附汇总说明页。"""
 
 import datetime as dt
 import hashlib
@@ -16,12 +16,15 @@ from fengshen_bill import BillCollectionError
 from parttime_source import label, _locate_ub_sheet
 
 SUMMARY_CITY = '多城市汇总'
+SUMMARY_SHEET_TITLE = '骑手月度账单汇总'
+SUMMARY_NOTE_SHEET_TITLE = '汇总说明'
+CITY_HEADER = '城市'
+MAX_EXCEL_ROWS = 1_048_575
 UB_HEADER_STYLE = {'font_name': '微软雅黑', 'font_size': 10, 'font_color': '#000000',
                    'bg_color': '#FCE4D3', 'align': 'center', 'valign': 'vcenter'}
 UB_DATA_STYLE = {'font_name': '微软雅黑', 'font_size': 10, 'font_color': '#000000',
                  'align': 'center', 'valign': 'vcenter'}
 UB_ROW_HEIGHT = 16.5
-_INVALID_SHEET_CHARS = set('[]:*?/\\')
 
 
 def _source_path(root, info):
@@ -37,11 +40,19 @@ def _source_path(root, info):
     return path
 
 
-def _sheet_title(city):
-    if (not isinstance(city, str) or not city or len(city) > 31
-            or any(char in _INVALID_SHEET_CHARS for char in city)):
-        raise BillCollectionError('汇总城市名称无法作为工作表名')
-    return city
+def _city_col_width(cities):
+    max_w = 0.0
+    for text in (CITY_HEADER, *cities):
+        w = sum(2.1 if ord(ch) > 127 else 1.1 for ch in str(text or ''))
+        if w > max_w:
+            max_w = w
+    return max(12.0, min(28.0, max_w + 4.0))
+
+
+def _summary_sheet_title(part_index):
+    if part_index <= 1:
+        return SUMMARY_SHEET_TITLE
+    return f'{SUMMARY_SHEET_TITLE}_{part_index}'
 
 
 def _source_layout(path):
@@ -143,23 +154,45 @@ def build_rider_monthly_summaries(root, config, files, items, cancelled, report=
                     number_formats[key] = book.add_format(style)
                 return number_formats[key]
 
+            city_width = _city_col_width([city for city, _ in source_paths])
+            part_index = 1
+            row_number = 0
+            sheet = None
+
+            def open_summary_sheet(part):
+                ws = book.add_worksheet(_summary_sheet_title(part))
+                ws.set_column(0, 0, city_width)
+                for index, width in widths.items():
+                    # 第一列为新增的「城市」列，原列整体右移 1 列；xlsxwriter 按字体度量额外加约 5/7 字符内边距。
+                    ws.set_column(index, index, max(1.0, width - 5 / 7))
+                ws.set_default_row(row_height)
+                ws.freeze_panes(1, 0)
+                ws.write_string(0, 0, CITY_HEADER, header_format)
+                for column, value in enumerate(headers, start=1):
+                    if value is not None:
+                        ws.write_string(0, column, str(value), header_format)
+                return ws
+
+            sheet = open_summary_sheet(part_index)
+            per_city_counts = []
+            total_rows = 0
+
             for position, (city, path) in enumerate(source_paths, 1):
                 if cancelled.is_set():
                     raise BillCollectionError('下载任务已取消，未生成汇总')
                 report(f'[汇总] 正在合并 {city}（{position}/{len(source_paths)}）')
-                sheet = book.add_worksheet(_sheet_title(city))
-                for index, width in widths.items():
-                    # xlsxwriter 按字体度量给列宽额外加了约 5/7 字符的内边距。
-                    sheet.set_column(index - 1, index - 1, width - 5 / 7)
-                sheet.set_default_row(row_height)
-                sheet.freeze_panes(1, 0)
-                for column, value in enumerate(headers):
-                    if value is not None:
-                        sheet.write_string(0, column, str(value), header_format)
                 used_header_row = header_row
-                for row_number, row in enumerate(
-                        _source_rows(path, used_header_row, len(headers), header_labels), 1):
-                    for column, cell in enumerate(row):
+                city_rows = 0
+                for row in _source_rows(path, used_header_row, len(headers), header_labels):
+                    if not any(cell.value is not None for cell in row):
+                        continue
+                    if row_number >= MAX_EXCEL_ROWS:
+                        part_index += 1
+                        sheet = open_summary_sheet(part_index)
+                        row_number = 0
+                    row_number += 1
+                    sheet.write_string(row_number, 0, str(city), base_format)
+                    for column, cell in enumerate(row, start=1):
                         value = cell.value
                         if value is None:
                             continue
@@ -180,6 +213,28 @@ def build_rider_monthly_summaries(root, config, files, items, cancelled, report=
                             sheet.write_formula(row_number, column, value, style)
                         else:
                             sheet.write_string(row_number, column, str(value), style)
+                    city_rows += 1
+                    total_rows += 1
+                per_city_counts.append((city, path.name, city_rows))
+
+            note = book.add_worksheet(SUMMARY_NOTE_SHEET_TITLE)
+            note.set_column(0, 0, 16)
+            note.set_column(1, 1, 42)
+            note.set_column(2, 2, 14)
+            note.set_default_row(UB_ROW_HEIGHT)
+            note.freeze_panes(1, 0)
+            for col_idx, title in enumerate((CITY_HEADER, '原始文件名', '合并行数')):
+                note.write_string(0, col_idx, title, header_format)
+            int_format = number_format('0')
+            for idx, (city, fname, cnt) in enumerate(per_city_counts, start=1):
+                note.write_string(idx, 0, str(city), base_format)
+                note.write_string(idx, 1, str(fname), base_format)
+                note.write_number(idx, 2, cnt, int_format)
+            total_row_idx = len(per_city_counts) + 1
+            note.write_string(total_row_idx, 0, '合计', base_format)
+            note.write_string(total_row_idx, 1, f'共 {len(per_city_counts)} 个城市', base_format)
+            note.write_number(total_row_idx, 2, total_rows, int_format)
+
             book.close()
             closed = True
             os.replace(temporary, target)

@@ -841,8 +841,8 @@ export function applyProblemRuleRows(
       return;
     }
     const amount = rawAmount === null || rawAmount === undefined || rawAmount === '' ? NaN : Number(rawAmount);
-    if (!Number.isFinite(amount) || amount < 0) {
-      unmatchedRows.push({ index: idx + 1, city: cityName, teamName, reason: '单次扣款金额必须为非负数字' });
+    if (!Number.isFinite(amount) || amount > 0) {
+      unmatchedRows.push({ index: idx + 1, city: cityName, teamName, reason: '单次扣款金额须为不大于 0 的数字（扣款填负数，免扣填 0）' });
       return;
     }
 
@@ -990,8 +990,8 @@ export function upsertProblemRule(
   if (!problem_type) {
     return { rules, error: '请填写问题单类型（如：餐损责任、虚假送达）' };
   }
-  if (!Number.isFinite(amount) || amount < 0) {
-    return { rules, error: '单次扣款金额须为不小于 0 的数字' };
+  if (!Number.isFinite(amount) || amount > 0) {
+    return { rules, error: '单次扣款金额须为不大于 0 的数字（扣款请填负数，免扣填 0）' };
   }
   const duplicateIndex = rules.findIndex(
     (item, idx) =>

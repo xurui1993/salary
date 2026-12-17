@@ -121,7 +121,7 @@ class PayrollIdentityTests(unittest.TestCase):
         results, logs = [], []
         rules = [{'城市': '测试城市', '团队名称': '测试站', '团队ID': 'T001',
                   '安全基金': 0, '问题单扣款': 0, '问题单扣款_isKw': True,
-                  '_problemRules': [{'problem_type': '不准时单', 'reason_keyword': '客户取消', 'amount': 10}]}]
+                  '_problemRules': [{'problem_type': '不准时单', 'reason_keyword': '客户取消', 'amount': -10}]}]
         processor.process_rider_data(
             '测试城市', '半月结', str(source), '', lambda message, *_: logs.append(message),
             lambda *_: None, lambda *value: results.append(value), fixtures.THEME,
@@ -135,7 +135,11 @@ class PayrollIdentityTests(unittest.TestCase):
         try:
             fund = self.fund_rows(book)
             self.assertEqual(len(fund), 1)
-            self.assertEqual(fund[0]['问题单扣款'], 10)
+            self.assertNotIn('问题单扣款', fund[0])
+            wtd = book['问题单']
+            wtd_headers = [cell.value for cell in wtd[1]]
+            amt_idx = next(i for i, h in enumerate(wtd_headers) if '扣款金额' in str(h))
+            self.assertEqual(wtd.cell(2, amt_idx + 1).value, -10)
         finally:
             book.close()
 
