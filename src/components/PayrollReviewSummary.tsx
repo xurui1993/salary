@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { AlertTriangle, Check, CheckCircle2, Copy, ShieldAlert, Tag, UserX } from 'lucide-react';
 import { copyTextToClipboard } from '../lib/payrollQueue';
 
 export interface PayrollReview {
@@ -9,10 +9,10 @@ export interface PayrollReview {
   city?: string;
   start?: string;
   end?: string;
-  metrics: {key:string;label:string;value:number|null;unit:string;note:string}[];
-  issues: {code:string;label:string;count?:number;location?:string;rows?:{row:number;same_as:number}[]}[];
-  sources: {kind:string;label:string;status:string;files:{name:string;sha256?:string}[]}[];
-  template: {name:string;sha256?:string};
+  metrics: { key: string; label: string; value: number | null; unit: string; note: string }[];
+  issues: { code: string; label: string; count?: number; location?: string; rows?: { row: number; same_as: number }[] }[];
+  sources: { kind: string; label: string; status: string; files: { name: string; sha256?: string }[] }[];
+  template: { name: string; sha256?: string };
   deduction_version?: string;
   input_check: string;
   money_check: string;
@@ -21,99 +21,298 @@ export interface PayrollReview {
   unbound_details?: string[][];
 }
 
+function buildSectionText(title: string, headers: string[], rows: string[][]): string {
+  if (!rows.length) return '';
+  return [
+    `【${title}（${rows.length} 条）】`,
+    headers.join('\t'),
+    ...rows.map(row => row.map(cell => String(cell ?? '').replace(/[\r\n\t]+/g, ' ').trim()).join('\t')),
+  ].join('\n');
+}
+
 function buildExceptionDetailText(noPriceRows: string[][], unboundRows: string[][]): string {
   const sections: string[] = [];
   if (noPriceRows.length > 0) {
-    const lines = [
-      `【蓝橙无单价明细（${noPriceRows.length} 条）】`,
-      ['团队名称', '骑手ID', '骑手姓名', '蓝橙无单价日期'].join('\t'),
-      ...noPriceRows.map(row => row.map(cell => String(cell ?? '').replace(/[\r\n\t]+/g, ' ').trim()).join('\t')),
-    ];
-    sections.push(lines.join('\n'));
+    sections.push(
+      buildSectionText('蓝橙无单价明细', ['团队名称', '骑手ID', '骑手姓名', '蓝橙无单价日期'], noPriceRows),
+    );
   }
   if (unboundRows.length > 0) {
-    const lines = [
-      `【发薪工具未绑名单（${unboundRows.length} 条）】`,
-      ['团队名称', '骑手ID', '骑手姓名', '绑定情况'].join('\t'),
-      ...unboundRows.map(row => row.map(cell => String(cell ?? '').replace(/[\r\n\t]+/g, ' ').trim()).join('\t')),
-    ];
-    sections.push(lines.join('\n'));
+    sections.push(
+      buildSectionText('发薪工具未绑名单', ['团队名称', '骑手ID', '骑手姓名', '绑定情况'], unboundRows),
+    );
   }
   return sections.join('\n\n');
 }
 
-export function PayrollReviewSummary({review}: {review?:PayrollReview}) {
-  const [copiedDetails, setCopiedDetails] = useState(false);
+const REDUNDANT_ISSUE_CODES = new Set(['no_price', 'unbound', 'no_price_records', 'unbound_records']);
+
+function isRedundantIssue(issue: PayrollReview['issues'][number]): boolean {
+  if (REDUNDANT_ISSUE_CODES.has(issue.code)) return true;
+  const label = String(issue.label || '');
+  return label.includes('无单价') || label.includes('未绑定');
+}
+
+export function PayrollReviewSummary({ review }: { review?: PayrollReview }) {
+  const [copiedScope, setCopiedScope] = useState<'all' | 'no_price' | 'unbound' | null>(null);
 
   const noPriceRows = Array.isArray(review?.no_price_details) ? review.no_price_details : [];
   const unboundRows = Array.isArray(review?.unbound_details) ? review.unbound_details : [];
   const hasDetailArrays = Array.isArray(review?.no_price_details) || Array.isArray(review?.unbound_details);
-  const detailText = useMemo(
+
+  const allDetailText = useMemo(
     () => buildExceptionDetailText(noPriceRows, unboundRows),
     [noPriceRows, unboundRows],
   );
+  const noPriceText = useMemo(
+    () => buildSectionText('蓝橙无单价明细', ['团队名称', '骑手ID', '骑手姓名', '蓝橙无单价日期'], noPriceRows),
+    [noPriceRows],
+  );
+  const unboundText = useMemo(
+    () => buildSectionText('发薪工具未绑名单', ['团队名称', '骑手ID', '骑手姓名', '绑定情况'], unboundRows),
+    [unboundRows],
+  );
 
-  if(!review)return <section className="wb-review-summary" aria-label="核算业务复核"><h3>待人工复核</h3><p className="wb-muted">本批次未保存统一复核摘要，请查看原工作簿与资料清单。未统计不代表零异常。</p></section>;
-  const primary=new Set(['applicants','no_price','unbound','intercepted']);
+  if (!review) {
+    return (
+      <section className="pq-review-card" aria-label="核算业务复核">
+        <div className="pq-review-empty">
+          <AlertTriangle size={16} aria-hidden="true" />
+          <div>
+            <strong>待人工复核</strong>
+            <p>本批次未保存统一复核摘要，请查看原工作簿与资料清单。</p>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  const primary = new Set(['applicants', 'no_price', 'unbound', 'intercepted']);
+  const primaryMetrics = review.metrics.filter(metric => primary.has(metric.key));
   const noPriceMetric = review.metrics.find(m => m.key === 'no_price')?.value ?? 0;
   const unboundMetric = review.metrics.find(m => m.key === 'unbound')?.value ?? 0;
   const legacyMissingDetails = !hasDetailArrays && ((noPriceMetric ?? 0) > 0 || (unboundMetric ?? 0) > 0);
   const totalDetailRows = noPriceRows.length + unboundRows.length;
+  const extraIssues = (review.issues || []).filter(issue => !isRedundantIssue(issue));
+  const alertCount = (noPriceRows.length > 0 ? 1 : 0) + (unboundRows.length > 0 ? 1 : 0) + extraIssues.length;
 
-  const handleCopyDetails = async () => {
-    if (!detailText) return;
-    const ok = await copyTextToClipboard(detailText);
+  const triggerCopy = async (scope: 'all' | 'no_price' | 'unbound', text: string) => {
+    if (!text) return;
+    const ok = await copyTextToClipboard(text);
     if (ok) {
-      setCopiedDetails(true);
-      window.setTimeout(() => setCopiedDetails(false), 1800);
+      setCopiedScope(scope);
+      window.setTimeout(() => setCopiedScope(curr => (curr === scope ? null : curr)), 1800);
     }
   };
 
-  return <section className="wb-review-summary" aria-label="核算业务复核">
-    <header><h3>已生成 · 待人工复核</h3><span>{review.issues.length?`${review.issues.length} 项需核对`:'仍需核对金额与业务范围'}</span></header>
-    {review.city&&<p className="wb-muted">{review.city} · {review.start} 至 {review.end} · 批次 {review.batch_id.slice(0,8).toUpperCase()}</p>}
-    <dl className="wb-review-metrics">{review.metrics.filter(metric=>primary.has(metric.key)).map(metric=><div key={metric.key}><dt>{metric.label}</dt><dd>{metric.value==null?'未统计':`${metric.value.toLocaleString()} ${metric.unit}`}</dd></div>)}</dl>
-
-    <div className="pq-review-details-box">
-      <div className="pq-review-details-head">
-        <span className="pq-review-details-title">
-          无单价 & 未绑定明细（无单价 {noPriceRows.length} 条 · 未绑定 {unboundRows.length} 条）
+  return (
+    <section className="pq-review-card" aria-label="核算业务复核">
+      <header className="pq-review-head">
+        <div className="pq-review-head-main">
+          <h3>已生成 · 待人工复核</h3>
+          {review.city && (
+            <span className="pq-review-subtitle tabular-nums">
+              {review.city} · {review.start} 至 {review.end} · 批次 {review.batch_id.slice(0, 8).toUpperCase()}
+            </span>
+          )}
+        </div>
+        <span className={`pq-review-badge${alertCount > 0 ? ' is-warn' : ' is-clean'}`}>
+          {alertCount > 0 ? `${alertCount} 项需核对` : '无异常项'}
         </span>
-        <button
-          type="button"
-          className="wbx-btn wbx-btn--sm wbx-btn--ghost"
-          disabled={!detailText}
-          onClick={() => void handleCopyDetails()}
-        >
-          {copiedDetails ? <Check size={12.5} className="text-[var(--wbx-success)]" aria-hidden="true" /> : <Copy size={12.5} aria-hidden="true" />}
-          <span>{copiedDetails ? '已复制明细' : '复制全部明细'}</span>
-        </button>
-      </div>
-      {totalDetailRows > 0 ? (
-        <textarea
-          readOnly
-          aria-label="无单价与未绑定记录明细"
-          className="pq-review-details-textarea"
-          value={detailText}
-          rows={Math.min(14, Math.max(5, totalDetailRows + 4))}
-          onFocus={e => e.currentTarget.select()}
-        />
-      ) : legacyMissingDetails ? (
-        <p className="wb-muted">历史批次未在界面缓存明细，请查看原批次附表工作簿。</p>
-      ) : (
-        <p className="wb-muted">本批次无单价记录与未绑定记录均为 0 条。</p>
-      )}
-    </div>
+      </header>
 
-    {review.issues.length>0&&<ul className="wb-review-issues">{review.issues.map(issue=><li key={issue.code}><strong>{issue.label}{issue.count!=null?`（${issue.count}）`:''}</strong>{issue.location&&<span>{issue.location}</span>}{issue.rows&&<details><summary>查看重复行位置</summary><ul>{issue.rows.map(row=><li key={row.row}>第 {row.row} 行与第 {row.same_as} 行相同</li>)}</ul></details>}</li>)}</ul>}
-    <p className="wb-muted">{review.money_check}</p>
-    {review.export_error&&<p className="wb-error" role="alert">{review.export_error}</p>}
-    <details className="wb-advanced"><summary>统计口径与来源凭据</summary>
-      <dl className="wb-review-definitions">{review.metrics.map(metric=><div key={metric.key}><dt>{metric.label}：{metric.value==null?'未统计':`${metric.value.toLocaleString()} ${metric.unit}`}</dt><dd>{metric.note}</dd></div>)}</dl>
-      <p className="wb-muted">{review.input_check}</p>
-      <p>申请表：{review.template.name} · 内容标识 {review.template.sha256?.slice(0,12)||'未保存'}</p>
-      <p>扣款配置内容标识：{review.deduction_version?.slice(0,12)||'未保存'}</p>
-      <ul>{review.sources.map(source=><li key={source.kind}>{source.label} · {source.status==='ready'?'已准备':source.status==='omitted'?'本批次不提供':'状态需核对'}{source.files.map(file=><p key={file.name} className="wb-muted">{file.name} · {file.sha256?.slice(0,12)||'未保存校验值'}</p>)}</li>)}</ul>
-    </details>
-  </section>;
+      {/* 4 项核心 KPI 指标卡 */}
+      <dl className="pq-review-kpis">
+        {primaryMetrics.map(metric => {
+          const val = metric.value;
+          const isAlert =
+            val != null &&
+            val > 0 &&
+            (metric.key === 'no_price' || metric.key === 'unbound' || metric.key === 'intercepted');
+          const tone =
+            metric.key === 'intercepted' && isAlert
+              ? 'danger'
+              : isAlert
+                ? 'warn'
+                : metric.key === 'applicants'
+                  ? 'primary'
+                  : 'ok';
+          return (
+            <div key={metric.key} className={`pq-review-kpi is-${tone}`}>
+              <dt>{metric.label}</dt>
+              <dd className="tabular-nums">
+                {val == null ? (
+                  <span className="pq-review-kpi-na">未统计</span>
+                ) : (
+                  <>
+                    <strong>{val.toLocaleString()}</strong>
+                    <span>{metric.unit}</span>
+                  </>
+                )}
+              </dd>
+            </div>
+          );
+        })}
+      </dl>
+
+      {/* 无单价 & 未绑定精美分区表格 */}
+      <div className="pq-review-tables-wrap">
+        <div className="pq-review-tables-bar">
+          <span className="pq-review-tables-title">
+            异常明细清单
+            <span className="pq-review-tables-count tabular-nums">
+              无单价 {noPriceRows.length} 人 · 未绑定 {unboundRows.length} 人
+            </span>
+          </span>
+          {totalDetailRows > 0 && (
+            <button
+              type="button"
+              className="wbx-btn wbx-btn--sm wbx-btn--ghost"
+              onClick={() => void triggerCopy('all', allDetailText)}
+            >
+              {copiedScope === 'all' ? (
+                <Check size={12.5} className="text-[var(--wbx-success)]" aria-hidden="true" />
+              ) : (
+                <Copy size={12.5} aria-hidden="true" />
+              )}
+              <span>{copiedScope === 'all' ? '已复制全部' : '复制全部明细'}</span>
+            </button>
+          )}
+        </div>
+
+        {totalDetailRows > 0 ? (
+          <div className="pq-review-sections">
+            {noPriceRows.length > 0 && (
+              <div className="pq-review-subtable">
+                <div className="pq-review-subtable-head">
+                  <span className="pq-review-subtable-label is-warn">
+                    <Tag size={12.5} aria-hidden="true" />
+                    <span>蓝橙无单价明细</span>
+                    <em className="tabular-nums">{noPriceRows.length}</em>
+                  </span>
+                  <button
+                    type="button"
+                    className="pq-review-copy-mini"
+                    onClick={() => void triggerCopy('no_price', noPriceText)}
+                  >
+                    {copiedScope === 'no_price' ? <Check size={11.5} /> : <Copy size={11.5} />}
+                    <span>{copiedScope === 'no_price' ? '已复制' : '复制'}</span>
+                  </button>
+                </div>
+                <div className="pq-review-table-scroll">
+                  <table className="pq-review-table">
+                    <thead>
+                      <tr>
+                        <th>团队名称</th>
+                        <th>骑手 ID</th>
+                        <th>骑手姓名</th>
+                        <th>无单价日期</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {noPriceRows.map((row, idx) => (
+                        <tr key={`np-${idx}`}>
+                          <td className="pq-review-td-team" title={row[0] || ''}>{row[0] || '—'}</td>
+                          <td className="pq-review-td-mono tabular-nums">{row[1] || '—'}</td>
+                          <td className="pq-review-td-name">{row[2] || '—'}</td>
+                          <td>
+                            <span className="pq-review-tag is-amber">{row[3] || '无单价'}</span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {unboundRows.length > 0 && (
+              <div className="pq-review-subtable">
+                <div className="pq-review-subtable-head">
+                  <span className="pq-review-subtable-label is-danger">
+                    <UserX size={12.5} aria-hidden="true" />
+                    <span>发薪工具未绑名单</span>
+                    <em className="tabular-nums">{unboundRows.length}</em>
+                  </span>
+                  <button
+                    type="button"
+                    className="pq-review-copy-mini"
+                    onClick={() => void triggerCopy('unbound', unboundText)}
+                  >
+                    {copiedScope === 'unbound' ? <Check size={11.5} /> : <Copy size={11.5} />}
+                    <span>{copiedScope === 'unbound' ? '已复制' : '复制'}</span>
+                  </button>
+                </div>
+                <div className="pq-review-table-scroll">
+                  <table className="pq-review-table">
+                    <thead>
+                      <tr>
+                        <th>团队名称</th>
+                        <th>骑手 ID</th>
+                        <th>骑手姓名</th>
+                        <th>绑定情况</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {unboundRows.map((row, idx) => (
+                        <tr key={`ub-${idx}`}>
+                          <td className="pq-review-td-team" title={row[0] || ''}>{row[0] || '—'}</td>
+                          <td className="pq-review-td-mono tabular-nums">{row[1] || '—'}</td>
+                          <td className="pq-review-td-name">{row[2] || '—'}</td>
+                          <td>
+                            <span className="pq-review-tag is-rose">{row[3] || '未绑定'}</span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : legacyMissingDetails ? (
+          <p className="pq-review-muted">历史批次未在界面缓存明细，请查看原批次附表工作簿。</p>
+        ) : (
+          <div className="pq-review-clean-box">
+            <CheckCircle2 size={15} aria-hidden="true" />
+            <span>本批次无单价记录与未绑定记录均为 0 条，可直接核对金额。</span>
+          </div>
+        )}
+      </div>
+
+      {/* 仅展示除无单价/未绑定外的其他紧凑告警（如重复行、导出异常） */}
+      {extraIssues.length > 0 && (
+        <ul className="pq-review-extra-issues">
+          {extraIssues.map(issue => (
+            <li key={issue.code}>
+              <ShieldAlert size={13.5} aria-hidden="true" />
+              <div>
+                <strong>
+                  {issue.label}
+                  {issue.count != null ? `（${issue.count}）` : ''}
+                </strong>
+                {issue.location && <span className="pq-review-extra-loc">{issue.location}</span>}
+                {issue.rows && issue.rows.length > 0 && (
+                  <details className="pq-review-extra-rows">
+                    <summary>查看重复行位置（{issue.rows.length} 处）</summary>
+                    <ul>
+                      {issue.rows.map(row => (
+                        <li key={row.row}>第 {row.row} 行与第 {row.same_as} 行相同</li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {review.export_error && (
+        <p className="wb-error" role="alert">
+          {review.export_error}
+        </p>
+      )}
+    </section>
+  );
 }

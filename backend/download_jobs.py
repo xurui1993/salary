@@ -1455,7 +1455,14 @@ class DownloadManager:
                 target["submission_state"] = "unknown"
             if change.get("failure_phase") in PHASES:
                 target["failure_phase"] = change["failure_phase"]
+            if change["status"] != "queued" and target.get("_started_clock") is None:
+                target["_started_clock"] = time.time()
+                target["started_at"] = _now()
             target["status"] = change["status"]
+            if change["status"] in FINAL_STATUSES and target.get("elapsed_seconds") is None:
+                started_clk = target.get("_started_clock")
+                target["finished_at"] = _now()
+                target["elapsed_seconds"] = round(max(0.0, time.time() - started_clk), 2) if isinstance(started_clk, (int, float)) else 0.0
             target["error"] = _safe_text(change.get("error")) if change["status"] == "error" and change.get("error") else ""
             warning = change.get("warning")
             if isinstance(warning, str) and warning.strip():
@@ -1967,6 +1974,10 @@ class DownloadManager:
                     item.update(status="cancelled", error="")
                 else:
                     item.update(status="error", error=error or "本项下载未完成，请重试")
+                if item.get("elapsed_seconds") is None:
+                    started_clk = item.get("_started_clock")
+                    item["finished_at"] = _now()
+                    item["elapsed_seconds"] = round(max(0.0, time.time() - started_clk), 2) if isinstance(started_clk, (int, float)) else 0.0
             success = any(item["status"] == "success" for item in run["items"])
             failed = any(item["status"] == "error" for item in run["items"])
             warned = [item for item in run["items"] if item.get("warning")]

@@ -899,9 +899,13 @@ def claim_calculation(wid, key, owner, deduction_version='', root=None):
             current['deductions'] = selected
             current['calculation_attempt'] = int(current.get('calculation_attempt', 0)) + 1
             current['status'] = 'calculating'
-            current['performance'] = {'preparation_seconds': current.get('performance', {}).get('preparation_seconds', 0),
-                                      'integrity_seconds': checked_seconds,
-                                      **({'upload': current.get('performance', {})['upload']} if 'upload' in current.get('performance', {}) else {})}
+            prev_perf = current.get('performance', {})
+            current['performance'] = {
+                'preparation_seconds': prev_perf.get('preparation_seconds', 0),
+                'integrity_seconds': checked_seconds,
+                **({'download_seconds': prev_perf['download_seconds']} if 'download_seconds' in prev_perf else {}),
+                **({'upload': prev_perf['upload']} if 'upload' in prev_perf else {}),
+            }
             save(folder, current)
         return folder, current, inputs
 
@@ -940,7 +944,10 @@ async def _run_payroll_in_slot(config, request, *, context=None):
     else:
         folder, state = await asyncio.to_thread(create, config.sourcePath, wid, mode, owner)
         from station_names import normalize_match_mode
-        state['match_mode'] = normalize_match_mode(getattr(config, 'payrollMatchMode', 'station_id'))
+        raw_match = getattr(config, 'payrollMatchMode', 'auto')
+        if raw_match in ('auto', '', None):
+            raw_match = 'station_id' if mode == 'xiaoxiang' else 'id_only'
+        state['match_mode'] = normalize_match_mode(raw_match)
         if mode=='fengshen':
             state.update(exclude_separation=bool(getattr(config,'payrollExcludeSeparation',True)), download_scope='single_selection')
         save(folder,state)
@@ -1120,6 +1127,7 @@ async def _run_payroll(config, request, folder, state, cancelled, *, context=Non
                     yield 'data: ' + json.dumps({'type': 'payroll_preparation', 'preparation': public(state)}, ensure_ascii=False) + '\n\n'
                     break
         if state['jobs'] or not state.get('auth_required'):
+            download_started = time.perf_counter()
             last = None
             last_material_log = {}
             while True:
@@ -1172,6 +1180,7 @@ async def _run_payroll(config, request, folder, state, cancelled, *, context=Non
             if any(run.get('payroll_verification_required') for run in runs) and state['items']['payment_binding']['status'] != 'ready':
                 raise SourceError('骑手支付绑定的平台验证或导出未完成，本次未生成工资表；已有资料保留')
             state['downloads'] = material_progress(state, runs)
+            state.setdefault('performance', {})['download_seconds'] = round(time.perf_counter() - download_started, 2)
             save(folder, state)
             state.pop('execution', None)
     yield 'data: ' + json.dumps({'type': 'payroll_preparation', 'preparation': public(state)}, ensure_ascii=False) + '\n\n'

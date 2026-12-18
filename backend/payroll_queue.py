@@ -38,14 +38,33 @@ def selected_ids(ids):
     return list(dict.fromkeys(ids))
 
 
+_APPROVAL_BRACKET_RE=re.compile(r'[（(]([^()（）]+)[)）]')
+
+
+def extract_approval_code_from_template(template_name):
+    """从模板文件名中提取最后一个中/英文括号内的审批编号（如 深圳-template(11).xlsx -> 11）。"""
+    stem=Path(str(template_name or '')).stem
+    matches=_APPROVAL_BRACKET_RE.findall(stem)
+    if not matches:
+        return ''
+    return matches[-1].strip()[:64]
+
+
+def resolve_platform_match_mode(raw_match,actual_mode):
+    """按业务平台解析匹配模式：auto 时小象默认 station_id，淘宝闪购/风神默认 id_only。"""
+    if raw_match in ('station_id','id_only'):
+        return raw_match
+    return 'station_id' if actual_mode=='xiaoxiang' else 'id_only'
+
+
 def frozen_config(value,mode):
     value=value if isinstance(value,dict) else {}
     for key in ('enableInterceptor','enableCrossStationMerge','payrollExcludeSeparation'):
         if key in value and type(value[key]) is not bool:raise SourceError('核算选项必须为布尔值：'+key)
-    raw_match=value.get('payrollMatchMode','station_id')
-    if raw_match is None:raw_match='station_id'
-    if not isinstance(raw_match,str) or raw_match not in ('station_id','id_only'):
-        raise SourceError('匹配模式无效：仅支持 station_id 或 id_only')
+    raw_match=value.get('payrollMatchMode','auto')
+    if raw_match is None or raw_match=='':raw_match='auto'
+    if not isinstance(raw_match,str) or raw_match not in ('auto','station_id','id_only'):
+        raise SourceError('匹配模式无效：仅支持 auto、station_id 或 id_only')
     theme=dict(value['theme']) if isinstance(value.get('theme'),dict) else {}
     defaults={'msg_start':'开始核算','msg_awake':'正在准备核算环境','msg_empty':'本次没有其他资料',
               'msg_process':'正在处理 {wb_name}','msg_success':'{wb_name}处理完成','msg_final':'正在生成结果','msg_end':'核算完成'}
@@ -142,7 +161,12 @@ class PayrollQueue:
 
     def _public(self,task):
         value={k:v for k,v in task.items() if not k.startswith('_') and k not in ('wid','owner','config','source_path','template_path','stop_requested','post_actions')}
-        value['match_mode']=(task.get('config') or {}).get('payrollMatchMode') or 'station_id'
+        cfg=task.get('config') or {}
+        value['match_mode']=resolve_platform_match_mode(cfg.get('payrollMatchMode'),task.get('mode'))
+        value['enable_interceptor']=bool(cfg.get('enableInterceptor',False))
+        value['enable_cross_station_merge']=bool(cfg.get('enableCrossStationMerge',False))
+        if not str(value.get('approval_code') or '').strip():
+            value['approval_code']=extract_approval_code_from_template(task.get('template_name'))
         start=task.get('_started_clock');finish=task.get('_finished_clock')
         value['elapsed_seconds']=max(0,int((finish or time.time())-start)) if start else 0
         execution=(task.get('preparation') or {}).get('execution') or {}
@@ -205,6 +229,8 @@ class PayrollQueue:
                 key=uuid.uuid4().hex
                 from payroll_business import xiaoxiang_template
                 actual_mode='xiaoxiang' if xiaoxiang_template(template) else mode
+                resolved_match=resolve_platform_match_mode(config.get('payrollMatchMode'),actual_mode)
+                auto_approval=extract_approval_code_from_template(template.name)
                 if waiting:
                     current=next((item for item in waiting if item.get('status') in ('preparing','calculating','stopping')),waiting[0])
                     label=str((current.get('plan') or {}).get('city') or Path(current.get('template_name') or '').stem or '前序批次')
@@ -214,9 +240,9 @@ class PayrollQueue:
                     join_text='已加入核算队列，即将开始执行'
                 task={'id':key,'wid':wid,'owner':owner,'mode':actual_mode,'source_path':str(folder),'template_path':template.relative_to(folder).as_posix(),
                       'template_name':template.name,'status':'queued','progress':0,'current_action':'排队中','created_at':now(),
-                      'submission_id':request_id,'approval_code':'','batch_id':None,'plan':None,'preparation':None,
+                      'submission_id':request_id,'approval_code':auto_approval,'batch_id':None,'plan':None,'preparation':None,
                       'logs':[{'text':join_text,'level':'INFO','time':now()}],'hidden':False,
-                      'config':{**config,'payrollSourceMode':actual_mode},'stop_requested':False}
+                      'config':{**config,'payrollSourceMode':actual_mode,'payrollMatchMode':resolved_match},'stop_requested':False}
                 db.execute('INSERT INTO tasks VALUES (?,?,?,?,?,?,?)',(key,wid,owner,'queued',0,time.time(),json.dumps(task,ensure_ascii=False)))
                 ids.append(key);tasks.append(self._public(task));waiting.append(task)
             db.execute('INSERT INTO submissions VALUES (?,?,?,?,?)',(wid,owner,request_id,fingerprint,json.dumps(ids)))
@@ -283,7 +309,7 @@ class PayrollQueue:
                     run['logs']=logs[-300:]
             self._write(db,task)
 
-    def finish_post_action(self,key,kind,run_id,status,message,action=None,backup_name=None,log_text=None,log_level=None):
+    def finish_post_action(self,key,kind,run_id,status,message,action=None,backup_name=None,log_text=None,log_level=None,stats=None):
         ts=now();clk=time.time()
         with self.lock,self.connection() as db:
             row=db.execute('SELECT body FROM tasks WHERE id=?',(key,)).fetchone()
@@ -298,10 +324,12 @@ class PayrollQueue:
             slot.update(status=status,progress=pct,current_action=final_action,message=message,
                         finished_at=ts,_finished_clock=clk)
             if backup_name:slot['backup_name']=backup_name
+            if isinstance(stats,dict):slot['stats']=stats
             if run is not None:
                 run.update(status=status,progress=pct,current_action=final_action,message=message,
                            finished_at=ts,_finished_clock=clk)
                 if backup_name:run['backup_name']=backup_name
+                if isinstance(stats,dict):run['stats']=stats
                 if log_text:
                     logs=run.setdefault('logs',[])
                     if not logs or logs[-1].get('text')!=log_text:
@@ -384,6 +412,8 @@ class PayrollQueue:
                 '_queue_cancelled':lambda:self._stopped(task['id']) or self.closing.is_set()}
         runner=self.runner or run_payroll
         last=None
+        last_status=None
+        last_waiting_login=False
         async for event in runner(SimpleNamespace(**values),None,context=(task['wid'],task['owner'])):
             if not event.startswith('data: '):continue
             try:data=json.loads(event[6:])
@@ -396,9 +426,16 @@ class PayrollQueue:
                 material=next((row for row in prep.get('downloads',[]) if row.get('status') in ('running','waiting_login')),None)
                 if material:action=material['label']+'：'+material.get('detail','正在获取')
                 execution=prep.get('execution') or {}
-                if execution.get('waiting_login'):
+                waiting_now=bool(execution.get('waiting_login'))
+                if waiting_now:
                     action='等待'+(execution.get('waiting_source') or '平台')+'登录'
-                prep_log={'text':action,'level':'WARN' if execution.get('waiting_login') else 'INFO'} if action else None
+                prep_log=None
+                if waiting_now and not last_waiting_login:
+                    prep_log={'text':action,'level':'WARN'}
+                elif status=='calculating' and last_status!='calculating':
+                    prep_log={'text':'资料已就绪，开始核算工资','level':'INFO'}
+                last_status=status
+                last_waiting_login=waiting_now
                 self._update(task['id'],{'batch_id':prep['id'],'preparation':prep,'plan':prep['plan'],'status':status,'current_action':action},prep_log)
             elif kind=='log':
                 message=data.get('msg') or data.get('message') or ''

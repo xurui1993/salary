@@ -62,7 +62,7 @@ class TestPayrollMatchMode(unittest.TestCase):
 
     def test_frozen_config_validates_and_defaults_payroll_match_mode(self):
         cfg_default = frozen_config({}, "fengshen")
-        self.assertEqual(cfg_default["payrollMatchMode"], "station_id")
+        self.assertEqual(cfg_default["payrollMatchMode"], "auto")
 
         cfg_id = frozen_config({"payrollMatchMode": "id_only"}, "manual")
         self.assertEqual(cfg_id["payrollMatchMode"], "id_only")

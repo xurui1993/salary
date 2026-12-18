@@ -129,20 +129,17 @@ export function TaskDetailDrawer({
   onOpenAttempt,
   onReloadExecution,
 }: TaskDetailDrawerProps) {
-  const [tab, setTab] = useState<TaskDetailTab>('files');
+  const [tab, setTab] = useState<TaskDetailTab>('history');
 
   useEffect(() => {
     if (!task) return;
-    if (initialTab) {
+    const hasExec = Boolean(task.action_run_id && execution);
+    if (initialTab && !(initialTab === 'files' && hasExec)) {
       setTab(initialTab);
       return;
     }
-    if (task.files.length > 0 && ['success', 'partial'].includes(task.status)) {
-      setTab('files');
-    } else {
-      setTab('history');
-    }
-  }, [task?.id, initialTab]);
+    setTab(hasExec ? 'history' : task.files.length > 0 ? 'files' : 'history');
+  }, [task?.id, initialTab, Boolean(execution)]);
 
   const currentIndex = task ? tasks.findIndex(item => item.id === task.id) : -1;
   const prevTask = currentIndex > 0 ? tasks[currentIndex - 1] : null;
@@ -464,43 +461,53 @@ export function TaskDetailDrawer({
           )}
         </div>
 
-        {/* 6. 扁平化分段页签 */}
-        <div className="tc-drawer__tabs" role="tablist" aria-label="任务详情分区">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'files'}
-            className={`tc-drawer__tab${tab === 'files' ? ' is-active' : ''}`}
-            onClick={() => setTab('files')}
-          >
-            <FileSpreadsheet size={13.5} aria-hidden="true" />
-            <span>结果文件</span>
-            <span className="tc-drawer__tab-count tabular-nums">{task.files.length}</span>
-          </button>
-          {(sourceFiles.length > 0 || canDownloadSources) && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'sources'}
-              className={`tc-drawer__tab${tab === 'sources' ? ' is-active' : ''}`}
-              onClick={() => setTab('sources')}
-            >
-              <Layers size={13.5} aria-hidden="true" />
-              <span>来源原件</span>
-              <span className="tc-drawer__tab-count tabular-nums">{sourceFiles.length}</span>
-            </button>
-          )}
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'history'}
-            className={`tc-drawer__tab${tab === 'history' ? ' is-active' : ''}`}
-            onClick={() => setTab('history')}
-          >
-            <History size={13.5} aria-hidden="true" />
-            <span>执行记录</span>
-          </button>
-        </div>
+        {/* 6. 扁平化分段页签（有文件下载清单时隐藏重叠的「结果文件」页签；仅剩单一页签时不渲染多余切换条） */}
+        {(() => {
+          const showFilesTab = !(task.action_run_id && execution);
+          const showSourcesTab = sourceFiles.length > 0;
+          const tabCount = (showFilesTab ? 1 : 0) + (showSourcesTab ? 1 : 0) + 1;
+          if (tabCount <= 1) return null;
+          return (
+            <div className="tc-drawer__tabs" role="tablist" aria-label="任务详情分区">
+              {showFilesTab && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === 'files'}
+                  className={`tc-drawer__tab${tab === 'files' ? ' is-active' : ''}`}
+                  onClick={() => setTab('files')}
+                >
+                  <FileSpreadsheet size={13.5} aria-hidden="true" />
+                  <span>结果文件</span>
+                  <span className="tc-drawer__tab-count tabular-nums">{task.files.length}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'history'}
+                className={`tc-drawer__tab${tab === 'history' ? ' is-active' : ''}`}
+                onClick={() => setTab('history')}
+              >
+                <History size={13.5} aria-hidden="true" />
+                <span>执行记录</span>
+              </button>
+              {showSourcesTab && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === 'sources'}
+                  className={`tc-drawer__tab${tab === 'sources' ? ' is-active' : ''}`}
+                  onClick={() => setTab('sources')}
+                >
+                  <Layers size={13.5} aria-hidden="true" />
+                  <span>来源原件</span>
+                  <span className="tc-drawer__tab-count tabular-nums">{sourceFiles.length}</span>
+                </button>
+              )}
+            </div>
+          );
+        })()}
 
         <div className="tc-drawer__panel" role="tabpanel">
           {tab === 'files' && (
@@ -515,19 +522,20 @@ export function TaskDetailDrawer({
                   <ul className="tc-drawer__file-list">
                     {task.files.map(file => (
                       <li key={`${file.run_id || task.id}:${file.id}`} className="tc-drawer__file-item">
-                        <div className="tc-drawer__file-info">
-                          <strong title={file.name}>{file.name}</strong>
-                          <small className="tabular-nums">
-                            {file.city || '全量'} · {file.available !== false ? formatFileSize(file.bytes) : file.unavailable_reason || '文件不可用'}
-                          </small>
-                        </div>
+                        <FileSpreadsheet size={14} className="tc-drawer__file-icon" aria-hidden="true" />
+                        <span className="tc-drawer__file-name" title={file.name}>{file.name}</span>
+                        <span className="tc-drawer__file-city">{file.city || '全量'}</span>
+                        <span className="tc-drawer__file-size tabular-nums">
+                          {file.available !== false ? formatFileSize(file.bytes) : file.unavailable_reason || '不可用'}
+                        </span>
                         <button
                           type="button"
-                          className="wbx-btn wbx-btn--sm"
+                          className="tc-drawer__file-dl"
                           disabled={busy || file.available === false}
+                          title={`下载 ${file.name}`}
                           onClick={() => onDownloadFile(task, file)}
                         >
-                          <Download size={13} aria-hidden="true" />
+                          <Download size={12.5} aria-hidden="true" />
                           <span>下载</span>
                         </button>
                       </li>
@@ -564,19 +572,20 @@ export function TaskDetailDrawer({
                   <ul className="tc-drawer__file-list">
                     {sourceFiles.map(file => (
                       <li key={`${file.run_id || task.id}:${file.id}`} className="tc-drawer__file-item">
-                        <div className="tc-drawer__file-info">
-                          <strong title={file.name}>{file.name}</strong>
-                          <small className="tabular-nums">
-                            {file.city || '全量'} · {file.available !== false ? formatFileSize(file.bytes) : file.unavailable_reason || '文件不可用'}
-                          </small>
-                        </div>
+                        <FileSpreadsheet size={14} className="tc-drawer__file-icon" aria-hidden="true" />
+                        <span className="tc-drawer__file-name" title={file.name}>{file.name}</span>
+                        <span className="tc-drawer__file-city">{file.city || '全量'}</span>
+                        <span className="tc-drawer__file-size tabular-nums">
+                          {file.available !== false ? formatFileSize(file.bytes) : file.unavailable_reason || '不可用'}
+                        </span>
                         <button
                           type="button"
-                          className="wbx-btn wbx-btn--sm"
+                          className="tc-drawer__file-dl"
                           disabled={busy || file.available === false}
+                          title={`下载 ${file.name}`}
                           onClick={() => onDownloadFile(task, file)}
                         >
-                          <Download size={13} aria-hidden="true" />
+                          <Download size={12.5} aria-hidden="true" />
                           <span>下载</span>
                         </button>
                       </li>

@@ -318,6 +318,7 @@ def _render_xml_deflate_chunk(
     s_big_str: str,
     s_date_str: str,
     out_bin_path: str,
+    s_default_str: str = "",
 ) -> tuple[str, int, int, int]:
     """Render rows to OOXML and raw-deflate (Z_SYNC_FLUSH) into `out_bin_path`."""
     inline_cache: dict[str, str] = {}
@@ -330,6 +331,8 @@ def _render_xml_deflate_chunk(
     c_open = [f'<c r="{letter}' for letter in col_letters]
     big_suffix = f'"{s_big_str}><v>'
     date_suffix = f'"{s_date_str}><v>'
+    default_suffix = f'"{s_default_str}><v>'
+    default_attr = f'"{s_default_str}'
 
     with open(out_bin_path, "wb", buffering=2 * 1024 * 1024) as out_fp:
         for row in zip(*columns_data):
@@ -342,19 +345,19 @@ def _render_xml_deflate_chunk(
                 t_val = type(val)
                 if t_val is str:
                     if val.startswith("="):
-                        cells_xml.append(f'{prefix_c}"><f>{_escape_xml_text(val[1:])}</f></c>')
+                        cells_xml.append(f'{prefix_c}{default_attr}><f>{_escape_xml_text(val[1:])}</f></c>')
                     else:
                         frag = inline_cache.get(val)
                         if frag is None:
                             frag = _inline_str_fragment(val)
                             if len(inline_cache) < 32768:
                                 inline_cache[val] = frag
-                        cells_xml.append(f'{prefix_c}"{frag}')
+                        cells_xml.append(f'{prefix_c}{default_attr}{frag}')
                 elif t_val is int:
                     if val >= 10_000_000_000:
                         cells_xml.append(f"{prefix_c}{big_suffix}{val}</v></c>")
                     else:
-                        cells_xml.append(f'{prefix_c}"><v>{val}</v></c>')
+                        cells_xml.append(f"{prefix_c}{default_suffix}{val}</v></c>")
                 elif t_val is float:
                     if not math.isfinite(val):
                         continue
@@ -362,16 +365,16 @@ def _render_xml_deflate_chunk(
                         v_txt = format(val, ".0f") if abs(val) < 1e15 and val == int(val) else repr(val)
                         cells_xml.append(f"{prefix_c}{big_suffix}{v_txt}</v></c>")
                     else:
-                        cells_xml.append(f'{prefix_c}"><v>{val}</v></c>')
+                        cells_xml.append(f"{prefix_c}{default_suffix}{val}</v></c>")
                 elif t_val is bool:
-                    cells_xml.append(f'{prefix_c}" t="b"><v>{1 if val else 0}</v></c>')
+                    cells_xml.append(f'{prefix_c}{default_attr} t="b"><v>{1 if val else 0}</v></c>')
                 elif isinstance(val, (dt.datetime, dt.date)):
                     serial = to_excel(val)
                     if serial is not None:
                         cells_xml.append(f"{prefix_c}{date_suffix}{serial}</v></c>")
                 else:
                     text_val = str(val)
-                    cells_xml.append(f'{prefix_c}"{_inline_str_fragment(text_val)}')
+                    cells_xml.append(f'{prefix_c}{default_attr}{_inline_str_fragment(text_val)}')
             cells_xml.append("</row>")
             lines_buf.append("".join(cells_xml))
             row_num += 1
@@ -434,9 +437,18 @@ class DeferredDeliveryWriter:
         total_rows = len(frame)
         col_letters = [get_column_letter(c) for c in range(1, max(ncols, 2) + 1)]
 
-        # Probe row 2 on placeholder sheet so openpyxl registers number_format='0' and datetime styles
-        ws.cell(row=2, column=1, value=10_000_000_000)
-        ws.cell(row=2, column=2, value=dt.datetime(2026, 1, 1, 0, 0))
+        # Probe row 2 on placeholder sheet so openpyxl registers centered number_format='0', datetime, and default styles
+        from openpyxl.styles import Alignment as _Alignment
+        _center_align = _Alignment(horizontal="center", vertical="center")
+        for h_cell in ws[1]:
+            if h_cell.value is not None:
+                h_cell.alignment = _center_align
+        c_big = ws.cell(row=2, column=1, value=10_000_000_000)
+        c_big.alignment = _center_align
+        c_date = ws.cell(row=2, column=2, value=dt.datetime(2026, 1, 1, 0, 0))
+        c_date.alignment = _center_align
+        c_def = ws.cell(row=2, column=3, value="")
+        c_def.alignment = _center_align
 
         widths: dict[int, int] = {}
 
@@ -559,6 +571,7 @@ class DeferredDeliveryWriter:
                             placeholder_bytes = src_zf.read(info.filename)
                             s_big = _extract_cell_style_attr(placeholder_bytes, b"A2").decode("ascii")
                             s_date = _extract_cell_style_attr(placeholder_bytes, b"B2").decode("ascii")
+                            s_default = _extract_cell_style_attr(placeholder_bytes, b"C2").decode("ascii")
 
                             last_col = get_column_letter(meta["ncols"]).encode("ascii")
                             dim_tag = b'<dimension ref="A1:' + last_col + str(meta["total_rows"]).encode("ascii") + b'"/>'
@@ -607,6 +620,7 @@ class DeferredDeliveryWriter:
                                             s_big,
                                             s_date,
                                             bin_path,
+                                            s_default,
                                         )
                                     )
                                 else:
@@ -618,6 +632,7 @@ class DeferredDeliveryWriter:
                                             s_big,
                                             s_date,
                                             bin_path,
+                                            s_default,
                                         )
                                     )
 

@@ -34,64 +34,167 @@ def _safe_str_apply(x):
         return format(x, ".0f") if float(x) == int(x) else str(x)
     return str(x).strip(' ="\t\r\n')
 
+_EXCLUDE_YES_VALUES = {"是", "剔除", "已剔除", "通过", "true", "1", "yes", "y"}
+_EXCLUDE_NO_VALUES = {"否", "不剔除", "不通过", "未剔除", "false", "0", "no", "n"}
+_EXACT_ORDER_COL_CANDIDATES = ("运单id", "运单号", "接单运单号")
+_PARTIAL_ORDER_COL_KEYWORDS = ("运单id", "运单号")
+
+
+def _resolve_problem_order_col(columns):
+    """严格按运单号语义识别列：优先精确匹配运单id/运单号/接单运单号，其次包含运单id/运单号；禁止回退到订单号或单独运单关键字。"""
+    normalized = [(col, str(col).strip().lower()) for col in columns]
+    for target in _EXACT_ORDER_COL_CANDIDATES:
+        for col, lower_name in normalized:
+            if lower_name == target:
+                return col
+    for kw in _PARTIAL_ORDER_COL_KEYWORDS:
+        for col, lower_name in normalized:
+            if kw in lower_name:
+                return col
+    return None
+
+
+def _evaluate_exclusion_row(is_remove_val, reason_val):
+    """判定该行是否为有效剔除记录：必须「剔除原因」非空且「是否剔除」不为否定值。"""
+    rm_text = str(is_remove_val or "").strip()
+    rm_lower = rm_text.lower()
+    reason_text = str(reason_val or "").strip()
+
+    if not reason_text:
+        return False, rm_text, reason_text
+    if rm_lower in _EXCLUDE_NO_VALUES:
+        return False, rm_text, reason_text
+    if rm_text == "":
+        return True, "是", reason_text
+    return True, rm_text, reason_text
+
+
+def _is_already_excluded_cell(is_remove_val, reason_val):
+    """判断工资表原行是否已被标记为剔除。"""
+    rm_text = str(is_remove_val or "").strip()
+    rm_lower = rm_text.lower()
+    reason_text = str(reason_val or "").strip()
+    if rm_lower in _EXCLUDE_NO_VALUES:
+        return False
+    if rm_lower in _EXCLUDE_YES_VALUES:
+        return True
+    return rm_text == "" and reason_text != ""
+
+
+def _clean_waybill_id(val):
+    text = str(val or "").strip().lstrip("'")
+    return re.sub(r"\.0$", "", text)
+
+
+def _resolve_exclusion_columns(df):
+    """识别 (是否剔除列, 剔除原因列)：兼容表头重名（如系统空列「剔除原因」与业务填报列「剔除原因.1」），优先选业务有效非空列。"""
+    cols = list(df.columns)
+    rm_candidates = [(idx, col) for idx, col in enumerate(cols) if "是否剔除" in str(col)]
+    reason_candidates = [(idx, col) for idx, col in enumerate(cols) if "剔除原因" in str(col)]
+
+    def _non_empty_count(col_name):
+        series = df[col_name]
+        if isinstance(series, pd.DataFrame):
+            series = series.iloc[:, 0]
+        return int(series.astype(str).str.strip().ne("").sum())
+
+    is_remove_col = None
+    is_remove_idx = -1
+    if rm_candidates:
+        # 优先非空数 > 0 且最右侧（业务手工追加列一般在表尾）
+        rm_ranked = sorted(
+            rm_candidates,
+            key=lambda item: (1 if _non_empty_count(item[1]) > 0 else 0, item[0]),
+            reverse=True,
+        )
+        is_remove_idx, is_remove_col = rm_ranked[0]
+
+    reason_col = None
+    if reason_candidates:
+        # 优先：1) 非空数 > 0；2) 紧邻「是否剔除」列右侧；3) 非空数最多；4) 靠右的列
+        reason_ranked = sorted(
+            reason_candidates,
+            key=lambda item: (
+                1 if _non_empty_count(item[1]) > 0 else 0,
+                1 if (is_remove_idx != -1 and item[0] == is_remove_idx + 1) else 0,
+                _non_empty_count(item[1]),
+                item[0],
+            ),
+            reverse=True,
+        )
+        reason_col = reason_ranked[0][1]
+
+    return is_remove_col, reason_col
+
+
 async def run_remove_problem_orders_gen(salary_file, problem_file):
     # 处理逻辑：作为核心异步任务入口，负责启动具体的业务流程计算
     yield create_progress_event(0.1)
     yield create_log_event(">>> 正在解析【问题单剔除工作薄】...", "INFO")
     
     try:
-        xls = pd.ExcelFile(problem_file)
         all_problem_data = []
-
+        project_stats = {}
         kw_list = ["不准时单", "物流责", "超时", "t10", "投诉", "差评", "违规虚假", "不准时", "物流", "T10"]
 
-        for sheet_name in xls.sheet_names:
-            try:
-                df = pd.read_excel(problem_file, sheet_name=sheet_name, dtype=object)
-                for c in df.columns: df[c] = df[c].apply(_safe_str_apply)
-                df.columns = [str(c).strip() for c in df.columns]
+        with pd.ExcelFile(problem_file) as xls:
+            for sheet_name in xls.sheet_names:
+                try:
+                    df = pd.read_excel(xls, sheet_name=sheet_name, dtype=object)
+                    for c in df.columns: df[c] = df[c].apply(_safe_str_apply)
+                    df.columns = [str(c).strip() for c in df.columns]
 
-                order_col = None
-                if any(kw in sheet_name for kw in ["不准时单", "物流责", "超时", "t10", "不准时", "物流", "T10"]):
-                    order_col = next((c for c in df.columns if "运单id" in c.lower()), None)
-                elif any(kw in sheet_name for kw in ["投诉", "差评", "违规虚假"]):
-                    order_col = next((c for c in df.columns if "运单号" in c), None)
+                    order_col = _resolve_problem_order_col(df.columns)
+                    is_remove_col, reason_col = _resolve_exclusion_columns(df)
 
-                if not order_col:
-                    order_col = next((c for c in df.columns if any(kw in c for kw in ["运单", "订单", "单号"])), None)
+                    if not order_col or not is_remove_col or not reason_col:
+                        missing_parts = []
+                        if not order_col:
+                            missing_parts.append("运单号列(需含运单id/运单号)")
+                        if not is_remove_col:
+                            missing_parts.append("是否剔除列")
+                        if not reason_col:
+                            missing_parts.append("剔除原因列")
+                        yield create_log_event(f"-> 跳过子表 [{sheet_name}]：缺少{'、'.join(missing_parts)}。", "WARN")
+                        continue
 
-                is_remove_col = next((c for c in df.columns if "是否剔除" in c), None)
-                reason_col = next((c for c in df.columns if "剔除原因" in c), None)
+                    type_name = sheet_name
+                    sheet_name_lower = sheet_name.lower()
+                    for kw in kw_list:
+                        if kw.lower() in sheet_name_lower:
+                            type_name = kw
+                            break
 
-                if not order_col or not is_remove_col or not reason_col:
-                    yield create_log_event(f"-> 跳过子表 [{sheet_name}]：缺少必要的(运单id/号)或(是否剔除/剔除原因)列。", "WARN")
-                    continue
+                    if type_name not in project_stats:
+                        project_stats[type_name] = {
+                            "extracted": 0,
+                            "matched": 0,
+                            "new_excluded": 0,
+                            "already_excluded": 0,
+                        }
 
-                type_name = sheet_name
-                sheet_name_lower = sheet_name.lower()
-                for kw in kw_list:
-                    if kw.lower() in sheet_name_lower:
-                        type_name = kw
-                        break
-
-                df = df[df[reason_col].notna() & (df[reason_col].str.strip() != "")]
-                df = df[df[order_col].notna() & (df[order_col].str.strip() != "")]
-
-                for _, row in df.iterrows():
-                    val_id = str(row[order_col]).strip().replace(".0", "").lstrip("'")
-                    val_is_rm = str(row[is_remove_col]).strip()
-                    val_reason = str(row[reason_col]).strip()
-                    all_problem_data.append({
-                        "问题单类型": type_name, 
-                        "运单号": val_id, 
-                        "是否剔除": val_is_rm, 
-                        "剔除原因": val_reason 
-                    })
-            except Exception as e:
-                yield create_log_event(f"-> 解析子表 [{sheet_name}] 出错: {e}", "WARN")
+                    for _, row in df.iterrows():
+                        val_id = _clean_waybill_id(row[order_col])
+                        if not val_id:
+                            continue
+                        is_valid, val_is_rm, val_reason = _evaluate_exclusion_row(
+                            row[is_remove_col], row[reason_col]
+                        )
+                        if not is_valid:
+                            continue
+                        all_problem_data.append({
+                            "问题单类型": type_name, 
+                            "运单号": val_id, 
+                            "是否剔除": val_is_rm, 
+                            "剔除原因": val_reason 
+                        })
+                except Exception as e:
+                    yield create_log_event(f"-> 解析子表 [{sheet_name}] 出错: {e}", "WARN")
 
         yield create_progress_event(0.3)
         if not all_problem_data:
+            for proj_name in project_stats:
+                yield create_log_event(f"-> [{proj_name}] 提取 0 条，实际剔除 0 条", "WARN")
             yield create_log_event(">>> [警告] 未在问题单工作薄中找到任何有效的剔除记录，操作终止！", "WARN")
             yield create_finish_event("error", "未找到数据")
             return
@@ -102,151 +205,237 @@ async def run_remove_problem_orders_gen(salary_file, problem_file):
         for _, row in df_combined.iterrows():
             key = f"{row['问题单类型']}_{row['运单号']}"
             match_dict[key] = {
+                "问题单类型": row["问题单类型"],
                 "是否剔除": row["是否剔除"],
                 "剔除原因": row["剔除原因"]
             }
 
-        yield create_log_event(f"-> 成功提取并合并了 {len(match_dict)} 条有效的问题单剔除规则！", "SUCCESS")
-        yield create_log_event(">>> 正在打开【工资表工作薄】执行跨表匹配剔除...", "INFO")
+        for rule in match_dict.values():
+            proj_name = rule["问题单类型"]
+            if proj_name not in project_stats:
+                project_stats[proj_name] = {
+                    "extracted": 0,
+                    "matched": 0,
+                    "new_excluded": 0,
+                    "already_excluded": 0,
+                }
+            project_stats[proj_name]["extracted"] += 1
+
+        yield create_log_event(f"-> 共提取有效问题单剔除规则 {len(match_dict)} 条。", "INFO")
         yield create_progress_event(0.5)
-        await asyncio.sleep(0.1)
-
-        wb = openpyxl.load_workbook(salary_file)
-        if "问题单" not in wb.sheetnames:
-            yield create_log_event(">>> [错误] 工资表中未找到【问题单】子表，无法匹配！", "ERROR")
-            yield create_finish_event("error", "工资表中无问题单")
-            return
-
-        ws_wtd = wb["问题单"]
-
-        # 扫描前 5 行定位表头行，兼容空表与非第 1 行表头
-        header_row_idx = -1
-        first_non_empty_headers = []
-        type_col_idx, order_col_idx, is_rm_col_idx, reason_col_idx, deduct_col_idx = -1, -1, -1, -1, -1
-        scan_limit = min(5, ws_wtd.max_row or 0)
-        for r_idx in range(1, scan_limit + 1):
-            row_vals = [str(ws_wtd.cell(row=r_idx, column=c).value or "").strip() for c in range(1, (ws_wtd.max_column or 0) + 1)]
-            non_empty = [v for v in row_vals if v]
-            if not non_empty:
-                continue
-            if not first_non_empty_headers:
-                first_non_empty_headers = non_empty
-            t_i = o_i = r_i = rs_i = d_i = -1
-            for c_offset, val in enumerate(row_vals, start=1):
-                if val in ["类型", "问题单类型"]:
-                    t_i = c_offset
-                elif any(kw in val for kw in ["运单", "订单", "单号"]):
-                    o_i = c_offset
-                elif "是否剔除" in val:
-                    r_i = c_offset
-                elif "剔除原因" in val:
-                    rs_i = c_offset
-                elif "扣款金额" in val:
-                    d_i = c_offset
-            matched_cnt = sum(1 for x in (t_i, o_i, r_i, rs_i) if x != -1)
-            if matched_cnt >= 2:
-                header_row_idx = r_idx
-                type_col_idx, order_col_idx, is_rm_col_idx, reason_col_idx, deduct_col_idx = t_i, o_i, r_i, rs_i, d_i
-                if matched_cnt == 4:
-                    break
-
-        if not first_non_empty_headers:
-            note_reason = ""
-            if "核算资料说明" in wb.sheetnames:
-                ws_note = wb["核算资料说明"]
-                for nr in ws_note.iter_rows(min_row=1, max_row=min(30, ws_note.max_row or 0), values_only=True):
-                    cells = [str(v).strip() for v in nr if v is not None and str(v).strip()]
-                    if cells and cells[0] == "问题单":
-                        note_reason = " — ".join(cells[1:3])
-                        break
-            detail = f"（核算资料说明：{note_reason}）" if note_reason else ""
-            msg = f"工资表【问题单】子表为空，本批次核算时未包含问题单数据{detail}，无需/无法执行问题单剔除。请核对是否选错批次，或补齐问题单资料后重新核算。"
-            yield create_log_event(f">>> [错误] {msg}", "ERROR")
-            yield create_finish_event("error", msg)
-            return
-
-        missing_cols = []
-        if type_col_idx == -1:
-            missing_cols.append("类型/问题单类型")
-        if order_col_idx == -1:
-            missing_cols.append("运单号")
-        if is_rm_col_idx == -1:
-            missing_cols.append("是否剔除")
-        if reason_col_idx == -1:
-            missing_cols.append("剔除原因")
-        if missing_cols:
-            found_preview = "、".join(first_non_empty_headers[:12])
-            msg = f"工资表【问题单】子表缺少必要匹配列（缺少：{'、'.join(missing_cols)}；当前表头：{found_preview}）"
-            yield create_log_event(f">>> [错误] {msg}", "ERROR")
-            yield create_finish_event("error", msg)
-            return
-
-        update_count = 0
-        for r in range(header_row_idx + 1, ws_wtd.max_row + 1):
-            c_type = str(ws_wtd.cell(row=r, column=type_col_idx).value or "").strip()
-            c_order = str(ws_wtd.cell(row=r, column=order_col_idx).value or "").replace('.0', '').strip().lstrip("'")
-
-            if c_type and c_order:
-                key = f"{c_type}_{c_order}"
-                if key in match_dict:
-                    reason_val = match_dict[key]["剔除原因"]
-                    ws_wtd.cell(row=r, column=is_rm_col_idx, value=match_dict[key]["是否剔除"])
-                    ws_wtd.cell(row=r, column=reason_col_idx, value=reason_val)
-
-                    if reason_val and deduct_col_idx != -1:
-                        ws_wtd.cell(row=r, column=deduct_col_idx, value=0)
-
-                    update_count += 1
-
-        yield create_progress_event(0.7)
-
-        for col_idx in [type_col_idx, order_col_idx, is_rm_col_idx, reason_col_idx, deduct_col_idx]:
-            if col_idx != -1:
-                col_letter = get_column_letter(col_idx)
-                max_len = 0
-                for row_val in ws_wtd.iter_rows(min_row=1, max_row=min(ws_wtd.max_row, 300), min_col=col_idx, max_col=col_idx, values_only=True):
-                    if row_val[0] is not None:
-                        val_len = len(str(row_val[0]).encode('gbk', errors='ignore'))
-                        if val_len > max_len: max_len = val_len
-                ws_wtd.column_dimensions[col_letter].width = max(11, min(max_len + 3.5, 55))
+        await asyncio.sleep(0.05)
 
         archive_sheet_name = "剔除源头"
-        if archive_sheet_name in wb.sheetnames: del wb[archive_sheet_name]
-        ws_archive = wb.create_sheet(archive_sheet_name)
-        ws_archive.sheet_properties.tabColor = "FF0000"
+        update_count = 0
+        total_new_excluded = 0
+        total_already_excluded = 0
+        used_fast_path = False
 
-        headers = ["问题单类型", "运单号", "是否剔除", "剔除原因"]
-        ws_archive.append(headers)
-        for r_data in df_combined.itertuples(index=False):
-            ws_archive.append(list(r_data))
+        from fast_problem_exclude import apply_fast_problem_exclude, can_use_fast_problem_exclude
 
-        from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
-        border = Border(left=Side(border_style="thin", color="000000"), right=Side(border_style="thin", color="000000"), 
-                        top=Side(border_style="thin", color="000000"), bottom=Side(border_style="thin", color="000000"))
-        center_align = Alignment(horizontal="center", vertical="center")
-        header_fill = PatternFill(start_color="FFC000", end_color="FFC000", fill_type="solid")
+        if can_use_fast_problem_exclude(salary_file):
+            ok_fast, fast_err, fast_info = await asyncio.to_thread(
+                apply_fast_problem_exclude,
+                salary_file,
+                match_dict,
+                all_problem_data,
+                project_stats,
+                _resolve_problem_order_col,
+                _is_already_excluded_cell,
+                _clean_waybill_id,
+            )
+            if not ok_fast:
+                yield create_log_event(f">>> [错误] {fast_err}", "ERROR")
+                yield create_finish_event("error", fast_err)
+                return
+            update_count = int(fast_info.get("update_count", 0))
+            total_new_excluded = int(fast_info.get("total_new_excluded", 0))
+            total_already_excluded = int(fast_info.get("total_already_excluded", 0))
+            used_fast_path = True
 
-        for col_idx in range(1, 5):
-            col_letter = get_column_letter(col_idx)
-            max_len = 0
-            for row_idx in range(1, ws_archive.max_row + 1):
-                cell = ws_archive.cell(row=row_idx, column=col_idx)
-                cell.border = border
-                cell.alignment = center_align
-                if cell.row == 1:
-                    cell.fill = header_fill
-                    cell.font = Font(name="微软雅黑", size=10, bold=True)
-                else:
-                    cell.font = Font(name="微软雅黑", size=10)
-                if cell.value is not None:
-                    val_len = len(str(cell.value).encode('gbk', errors='ignore'))
-                    if val_len > max_len: max_len = val_len
-            ws_archive.column_dimensions[col_letter].width = max(12, min(max_len + 3.5, 50))
-        ws_archive.freeze_panes = 'A2'
+        if not used_fast_path:
+            wb = openpyxl.load_workbook(salary_file)
+            if "问题单" not in wb.sheetnames:
+                wb.close()
+                yield create_log_event(">>> [错误] 工资表中未找到【问题单】子表，无法匹配！", "ERROR")
+                yield create_finish_event("error", "工资表中无问题单")
+                return
 
-        wb.save(salary_file)
+            ws_wtd = wb["问题单"]
+
+            # 扫描前 5 行定位表头行，兼容空表与非第 1 行表头
+            header_row_idx = -1
+            first_non_empty_headers = []
+            type_col_idx, order_col_idx, is_rm_col_idx, reason_col_idx, deduct_col_idx = -1, -1, -1, -1, -1
+            scan_limit = min(5, ws_wtd.max_row or 0)
+            for r_idx in range(1, scan_limit + 1):
+                row_vals = [str(ws_wtd.cell(row=r_idx, column=c).value or "").strip() for c in range(1, (ws_wtd.max_column or 0) + 1)]
+                non_empty = [v for v in row_vals if v]
+                if not non_empty:
+                    continue
+                if not first_non_empty_headers:
+                    first_non_empty_headers = non_empty
+                t_i = o_i = r_i = rs_i = d_i = -1
+                for c_offset, val in enumerate(row_vals, start=1):
+                    if val in ["类型", "问题单类型"]:
+                        t_i = c_offset
+                    elif "是否剔除" in val:
+                        r_i = c_offset
+                    elif "剔除原因" in val:
+                        rs_i = c_offset
+                    elif "扣款金额" in val:
+                        d_i = c_offset
+                resolved_order_hdr = _resolve_problem_order_col(row_vals)
+                if resolved_order_hdr is not None:
+                    o_i = row_vals.index(resolved_order_hdr) + 1
+                matched_cnt = sum(1 for x in (t_i, o_i, r_i, rs_i) if x != -1)
+                if matched_cnt >= 2:
+                    header_row_idx = r_idx
+                    type_col_idx, order_col_idx, is_rm_col_idx, reason_col_idx, deduct_col_idx = t_i, o_i, r_i, rs_i, d_i
+                    if matched_cnt == 4:
+                        break
+
+            if not first_non_empty_headers:
+                note_reason = ""
+                if "核算资料说明" in wb.sheetnames:
+                    ws_note = wb["核算资料说明"]
+                    for nr in ws_note.iter_rows(min_row=1, max_row=min(30, ws_note.max_row or 0), values_only=True):
+                        cells = [str(v).strip() for v in nr if v is not None and str(v).strip()]
+                        if cells and cells[0] == "问题单":
+                            note_reason = " — ".join(cells[1:3])
+                            break
+                wb.close()
+                detail = f"（核算资料说明：{note_reason}）" if note_reason else ""
+                msg = f"工资表【问题单】子表为空，本批次核算时未包含问题单数据{detail}，无需/无法执行问题单剔除。请核对是否选错批次，或补齐问题单资料后重新核算。"
+                yield create_log_event(f">>> [错误] {msg}", "ERROR")
+                yield create_finish_event("error", msg)
+                return
+
+            missing_cols = []
+            if type_col_idx == -1:
+                missing_cols.append("类型/问题单类型")
+            if order_col_idx == -1:
+                missing_cols.append("运单号")
+            if is_rm_col_idx == -1:
+                missing_cols.append("是否剔除")
+            if reason_col_idx == -1:
+                missing_cols.append("剔除原因")
+            if missing_cols:
+                wb.close()
+                found_preview = "、".join(first_non_empty_headers[:12])
+                msg = f"工资表【问题单】子表缺少必要匹配列（缺少：{'、'.join(missing_cols)}；当前表头：{found_preview}）"
+                yield create_log_event(f">>> [错误] {msg}", "ERROR")
+                yield create_finish_event("error", msg)
+                return
+
+            for r in range(header_row_idx + 1, ws_wtd.max_row + 1):
+                c_type = str(ws_wtd.cell(row=r, column=type_col_idx).value or "").strip()
+                c_order = _clean_waybill_id(ws_wtd.cell(row=r, column=order_col_idx).value)
+
+                if c_type and c_order:
+                    key = f"{c_type}_{c_order}"
+                    if key in match_dict:
+                        prev_is_rm = ws_wtd.cell(row=r, column=is_rm_col_idx).value
+                        prev_reason = ws_wtd.cell(row=r, column=reason_col_idx).value
+                        already_excluded = _is_already_excluded_cell(prev_is_rm, prev_reason)
+
+                        rule = match_dict[key]
+                        ws_wtd.cell(row=r, column=is_rm_col_idx, value=rule["是否剔除"])
+                        ws_wtd.cell(row=r, column=reason_col_idx, value=rule["剔除原因"])
+
+                        if deduct_col_idx != -1:
+                            ws_wtd.cell(row=r, column=deduct_col_idx, value=0)
+
+                        update_count += 1
+                        stat = project_stats.setdefault(
+                            c_type,
+                            {"extracted": 0, "matched": 0, "new_excluded": 0, "already_excluded": 0},
+                        )
+                        stat["matched"] += 1
+                        if already_excluded:
+                            stat["already_excluded"] += 1
+                            total_already_excluded += 1
+                        else:
+                            stat["new_excluded"] += 1
+                            total_new_excluded += 1
+
+            yield create_progress_event(0.7)
+
+            for col_idx in [type_col_idx, order_col_idx, is_rm_col_idx, reason_col_idx, deduct_col_idx]:
+                if col_idx != -1:
+                    col_letter = get_column_letter(col_idx)
+                    max_len = 0
+                    for row_val in ws_wtd.iter_rows(min_row=1, max_row=min(ws_wtd.max_row, 300), min_col=col_idx, max_col=col_idx, values_only=True):
+                        if row_val[0] is not None:
+                            val_len = len(str(row_val[0]).encode('gbk', errors='ignore'))
+                            if val_len > max_len: max_len = val_len
+                    ws_wtd.column_dimensions[col_letter].width = max(11, min(max_len + 3.5, 55))
+
+            if archive_sheet_name in wb.sheetnames: del wb[archive_sheet_name]
+            ws_archive = wb.create_sheet(archive_sheet_name)
+            ws_archive.sheet_properties.tabColor = "FF0000"
+
+            headers = ["问题单类型", "运单号", "是否剔除", "剔除原因"]
+            ws_archive.append(headers)
+            for r_data in df_combined.itertuples(index=False):
+                ws_archive.append(list(r_data))
+
+            from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
+            border = Border(left=Side(border_style="thin", color="000000"), right=Side(border_style="thin", color="000000"), 
+                            top=Side(border_style="thin", color="000000"), bottom=Side(border_style="thin", color="000000"))
+            center_align = Alignment(horizontal="center", vertical="center")
+            header_fill = PatternFill(start_color="FFC000", end_color="FFC000", fill_type="solid")
+
+            for col_idx in range(1, 5):
+                col_letter = get_column_letter(col_idx)
+                max_len = 0
+                for row_idx in range(1, ws_archive.max_row + 1):
+                    cell = ws_archive.cell(row=row_idx, column=col_idx)
+                    cell.border = border
+                    cell.alignment = center_align
+                    if cell.row == 1:
+                        cell.fill = header_fill
+                        cell.font = Font(name="微软雅黑", size=10, bold=True)
+                    else:
+                        cell.font = Font(name="微软雅黑", size=10)
+                    if cell.value is not None:
+                        val_len = len(str(cell.value).encode('gbk', errors='ignore'))
+                        if val_len > max_len: max_len = val_len
+                ws_archive.column_dimensions[col_letter].width = max(12, min(max_len + 3.5, 50))
+            ws_archive.freeze_panes = 'A2'
+
+            wb.save(salary_file)
+            wb.close()
         yield create_progress_event(1.0)
-        yield create_log_event(f">>> 🎉 剔除完成！成功匹配并更新了 {update_count} 条记录。", "SUCCESS")
+
+        project_summary_parts = []
+        for proj_name, stat in project_stats.items():
+            ext_cnt = stat["extracted"]
+            mat_cnt = stat["matched"]
+            new_cnt = stat["new_excluded"]
+            old_cnt = stat["already_excluded"]
+            if old_cnt > 0:
+                line = f"-> [{proj_name}] 提取 {ext_cnt} 条，实际剔除 {mat_cnt} 条（新增 {new_cnt} 条，已剔除 {old_cnt} 条）"
+            else:
+                line = f"-> [{proj_name}] 提取 {ext_cnt} 条，实际剔除 {mat_cnt} 条"
+            yield create_log_event(line, "WARN" if ext_cnt == 0 else "INFO")
+            project_summary_parts.append(f"{proj_name} 提取{ext_cnt}/剔除{mat_cnt}")
+
+        detail_brief = "、".join(project_summary_parts)
+        if total_already_excluded > 0:
+            summary_line = (
+                f">>> 剔除完成！共提取 {len(match_dict)} 条，实际剔除 {update_count} 条"
+                f"（新增 {total_new_excluded} 条，已剔除 {total_already_excluded} 条"
+                + (f"；{detail_brief}" if detail_brief else "")
+                + "）。"
+            )
+        else:
+            summary_line = (
+                f">>> 剔除完成！共提取 {len(match_dict)} 条，实际剔除 {update_count} 条"
+                + (f"（{detail_brief}）" if detail_brief else "")
+                + "。"
+            )
+        yield create_log_event(summary_line, "SUCCESS")
         yield create_log_event(f"-> 源头合集已归档至【{archive_sheet_name}】子表中，列宽已全部自适应排版！", "SUCCESS")
         yield create_finish_event("success", "清理完毕", salary_file)
 
@@ -257,17 +446,18 @@ async def run_remove_problem_orders_gen(salary_file, problem_file):
 async def run_raise_price_gen(salary_file, price_file):
     # 处理逻辑：作为核心异步任务入口，负责启动具体的业务流程计算
     from collections import defaultdict
+    import time as _time
+    started_at = _time.perf_counter()
     yield create_progress_event(0.1)
-    yield create_log_event(">>> 正在解析【蓝橙价格提审】文件...", "INFO")
     
     try:
         if price_file.lower().endswith('.csv'):
             try: df_price = pd.read_csv(price_file, encoding='gbk', dtype=str)
             except: df_price = pd.read_csv(price_file, encoding='utf-8', dtype=str)
         else:
-            xls = pd.ExcelFile(price_file)
-            sht_name = "兼职价格档案明细" if "兼职价格档案明细" in xls.sheet_names else xls.sheet_names[0]
-            df_price = pd.read_excel(price_file, sheet_name=sht_name, dtype=object)
+            with pd.ExcelFile(price_file) as xls:
+                sht_name = "兼职价格档案明细" if "兼职价格档案明细" in xls.sheet_names else xls.sheet_names[0]
+                df_price = pd.read_excel(xls, sheet_name=sht_name, dtype=object)
             for c in df_price.columns: df_price[c] = df_price[c].apply(_safe_str_apply)
 
         for col in df_price.columns:
@@ -317,8 +507,6 @@ async def run_raise_price_gen(salary_file, price_file):
             except: pass
 
         yield create_progress_event(0.3)
-        yield create_log_event(f"-> 最新价格档案解析成功 (新主键: {len(price_mapping_idcard)} | ID规则数: {len(price_mapping_id)} | 姓名规则数: {len(price_mapping_name)})", "INFO")
-        yield create_log_event(">>> 正在打开【工资表工作薄】进行单价替换...", "INFO")
         await asyncio.sleep(0.05)
 
         from fast_price_refresh import (
@@ -328,7 +516,7 @@ async def run_raise_price_gen(salary_file, price_file):
             can_use_fast_ooxml_refresh,
         )
         if can_use_fast_ooxml_refresh(salary_file):
-            ok_fast, fast_msg, _fast_stats = await asyncio.to_thread(
+            ok_fast, fast_msg, fast_stats = await asyncio.to_thread(
                 apply_fast_price_refresh,
                 salary_file,
                 price_mapping_idcard,
@@ -340,11 +528,11 @@ async def run_raise_price_gen(salary_file, price_file):
                 yield create_log_event(f">>> [错误] {fast_msg}", "ERROR")
                 yield create_finish_event("error", fast_msg)
                 return
-            yield create_progress_event(0.95)
-            yield create_log_event(f">>> 🎯 {fast_msg}", "SUCCESS")
+            write_seconds = round(max(0.0, _time.perf_counter() - started_at), 2)
+            enriched_stats = {**(fast_stats or {}), "write_seconds": write_seconds}
             yield create_progress_event(1.0)
-            yield create_log_event(f">>> 🎉 蓝橙单价重刷全部完成！新文件已覆盖: {os.path.basename(salary_file)}", "SUCCESS")
-            yield create_finish_event("success", "提审重刷完毕", salary_file)
+            yield create_log_event(f"{fast_msg}（解析与写入耗时 {write_seconds:.1f}s）", "SUCCESS")
+            yield create_finish_event("success", fast_msg, salary_file, stats_info=enriched_stats)
             return
 
         wb = openpyxl.load_workbook(salary_file)

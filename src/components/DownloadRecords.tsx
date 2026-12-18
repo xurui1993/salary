@@ -159,7 +159,7 @@ export function DownloadRecords({
   const [archived, setArchived] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [focused, setFocused] = useState<Task | null>(null);
-  const [detailTab, setDetailTab] = useState<TaskDetailTab>('files');
+  const [detailTab, setDetailTab] = useState<TaskDetailTab>('history');
   const [version, setVersion] = useState(0);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -516,7 +516,7 @@ export function DownloadRecords({
       r => (r.member_ids || []).includes(initialRunId) || r.action_run_id === initialRunId || r.id === initialRunId,
     );
     if (record) {
-      setDetailTab(record.files.length ? 'files' : 'history');
+      setDetailTab('history');
       setFocused(record);
       onInitialFocusHandled?.();
     }
@@ -551,8 +551,7 @@ export function DownloadRecords({
   const kindLabel = (k: string) => KINDS[k] || '资料下载';
 
   const openDetail = (r: Task, preferredTab?: TaskDetailTab) => {
-    const nextTab: TaskDetailTab =
-      preferredTab || (r.files.length > 0 && ['success', 'partial'].includes(r.status) ? 'files' : 'history');
+    const nextTab: TaskDetailTab = preferredTab || 'history';
     setDetailTab(nextTab);
     setFocused(r);
     if (r.action_run_id) {

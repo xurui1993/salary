@@ -14,7 +14,9 @@ export interface AppConfig {
   cities: string[];
   taskTypes?: string[];
   payrollSourceMode?: 'fengshen' | 'manual' | 'xiaoxiang';
-  payrollMatchMode?: 'station_id' | 'id_only';
+  payrollMatchMode?: 'auto' | 'station_id' | 'id_only';
+  enableInterceptor?: boolean;
+  enableCrossStationMerge?: boolean;
   payrollPreparationId?: string;
   [key: string]: any;
 }

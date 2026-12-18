@@ -91,8 +91,17 @@ def _values_changed(old_val, new_val) -> bool:
     return _norm_compare(old_val) != _norm_compare(new_val)
 
 
-def _cell_value(cell: ET.Element):
+def _cell_value(cell: ET.Element, shared_strings: list[str] | None = None):
     t = cell.attrib.get('t', '')
+    if t == 's':
+        v_el = cell.find(f'{_M}v')
+        if v_el is None or v_el.text is None or not shared_strings:
+            return ''
+        try:
+            idx = int(v_el.text)
+            return shared_strings[idx] if 0 <= idx < len(shared_strings) else ''
+        except (ValueError, IndexError):
+            return ''
     if t == 'inlineStr':
         is_el = cell.find(f'{_M}is')
         if is_el is None:
@@ -366,15 +375,22 @@ def _rewrite_zip_fast(src_path: str, dst_path: str, replacements: dict[str, byte
 
 
 def can_use_fast_ooxml_refresh(salary_file: str) -> bool:
-    """检查工作簿是否适合走高速 OOXML 局部替换路径（无 sharedStrings.xml 且存在日单量与配送所得表）。"""
+    """检查工作簿是否适合走高速 OOXML 局部替换路径（兼容有/无 sharedStrings.xml）。"""
     try:
         with zipfile.ZipFile(salary_file, 'r') as z:
             names = set(z.namelist())
-            if 'xl/sharedStrings.xml' in names or 'xl/styles.xml' not in names:
+            if 'xl/styles.xml' not in names:
                 return False
             return 'xl/workbook.xml' in names and 'xl/_rels/workbook.xml.rels' in names
     except Exception:
         return False
+
+
+def _load_shared_strings_list(z: zipfile.ZipFile) -> list[str]:
+    if 'xl/sharedStrings.xml' not in z.namelist():
+        return []
+    root = ET.fromstring(z.read('xl/sharedStrings.xml'))
+    return [''.join(t.text or '' for t in si.iter(f'{_M}t')) for si in root.findall(f'{_M}si')]
 
 
 def _resolve_sheet_paths(z: zipfile.ZipFile) -> dict[str, str]:
@@ -469,6 +485,11 @@ def apply_fast_price_refresh(
         daily_bytes = z.read(daily_path)
         income_bytes = z.read(income_path)
         styles_bytes = z.read('xl/styles.xml')
+        shared_strings = _load_shared_strings_list(z)
+
+    _raw_cell_value = globals()['_cell_value']
+    def _cell_value(cell: ET.Element):
+        return _raw_cell_value(cell, shared_strings)
 
     styles = _StyleAppender(styles_bytes)
 
@@ -504,6 +525,8 @@ def apply_fast_price_refresh(
     rider_price_dates_dict: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
     no_price_records: list[tuple[str, str, str, str]] = []
     daily_changed = 0
+    daily_filled = 0
+    daily_adjusted = 0
 
     for row_el in daily_rows[1:]:
         r_idx = int(row_el.attrib.get('r', '0') or '0')
@@ -569,6 +592,10 @@ def apply_fast_price_refresh(
             orig_s = int(p_cell.attrib.get('s', '0') or '0')
             p_cell.set('s', str(styles.red_font_style(orig_s)))
             daily_changed += 1
+            if not _has_existing_price(old_val) and _has_existing_price(price):
+                daily_filled += 1
+            else:
+                daily_adjusted += 1
         if strategy_col is not None:
             s_cell = cmap.get(strategy_col) or _get_or_create_cell(row_el, r_idx, strategy_col)
             if str(_cell_value(s_cell) or '').strip() != match_strategy:
@@ -611,6 +638,9 @@ def apply_fast_price_refresh(
 
     income_price_changed = 0
     income_remark_changed = 0
+    riders_filled = 0
+    riders_adjusted = 0
+    changed_riders: list[dict[str, str]] = []
 
     for row_el in income_rows:
         r_idx = int(row_el.attrib.get('r', '0') or '0')
@@ -620,10 +650,13 @@ def apply_fast_price_refresh(
         col1_val = _cell_value(cmap[1]) if 1 in cmap else None
         team_val = str((_cell_value(cmap[2]) if 2 in cmap else '') or '').strip()
         id_val = str((_cell_value(cmap[3]) if 3 in cmap else '') or '').replace('.0', '').strip()
+        name_val = str((_cell_value(cmap[4]) if 4 in cmap else '') or '').strip()
         if id_val.lower() == 'none':
             id_val = ''
         if team_val.lower() == 'none':
             team_val = ''
+        if name_val.lower() == 'none':
+            name_val = ''
 
         # 跳过合计/总计/小计行以及无骑手ID的非数据行；若合计行蓝橙单价列残留「无单价」则自动清空
         if _is_summary_row(col1_val, team_val, id_val) or not id_val:
@@ -663,6 +696,22 @@ def apply_fast_price_refresh(
                 ic_cell.set('s', str(styles.red_font_style(orig_s)))
                 income_price_changed += 1
                 price_changed = True
+                old_has = _has_existing_price(old_p)
+                new_has = _has_existing_price(final_price)
+                if not old_has and new_has:
+                    riders_filled += 1
+                    change_type = '补齐'
+                else:
+                    riders_adjusted += 1
+                    change_type = '调价'
+                changed_riders.append({
+                    'team': team_val,
+                    'rider_id': id_val,
+                    'rider_name': name_val,
+                    'change_type': change_type,
+                    'old_price': _fmt_price_label(old_p) if old_has else '无单价',
+                    'new_price': _fmt_price_label(final_price) if new_has else '无单价',
+                })
 
         if remark_col_idx != -1:
             if price_changed and _has_existing_price(old_p):
@@ -701,13 +750,25 @@ def apply_fast_price_refresh(
             except OSError:
                 pass
 
+    remaining_no_price_riders = len(grouped)
     stats = {
         'daily_changed': daily_changed,
+        'daily_filled': daily_filled,
+        'daily_adjusted': daily_adjusted,
         'income_price_changed': income_price_changed,
         'income_remark_changed': income_remark_changed,
+        'riders_filled': riders_filled,
+        'riders_adjusted': riders_adjusted,
+        'remaining_no_price_riders': remaining_no_price_riders,
+        'changed_riders': changed_riders[:200],
+        'changed_riders_total': len(changed_riders),
     }
-    summary = (
-        f'单价更新完成：日单量变动 {daily_changed} 处、配送所得表蓝橙单价变动 {income_price_changed} 处、'
-        f'调价备注 {income_remark_changed} 处（仅原有值单价变更时写入富文本调价备注，未填充红色背景）'
-    )
+    if riders_filled == 0 and riders_adjusted == 0 and daily_changed == 0:
+        summary = f'单价核对完成：全部骑手单价无变化，剩余无单价 {remaining_no_price_riders} 人'
+    else:
+        summary = (
+            f'单价核对完成：补齐无单价 {riders_filled} 人（{daily_filled} 条），'
+            f'调价变更 {riders_adjusted} 人（{daily_adjusted} 条），'
+            f'剩余无单价 {remaining_no_price_riders} 人'
+        )
     return True, summary, stats

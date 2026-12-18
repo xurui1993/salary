@@ -320,9 +320,6 @@ function AuthenticatedWorkbench({
 
   useEffect(() => {
     document.title = APP_TITLE;
-    document.documentElement.setAttribute('data-theme', 'light');
-    document.documentElement.classList.remove('dark');
-    try { localStorage.setItem('app_theme', 'light'); } catch {}
   }, []);
 
   const workspaceId = currentUser.effective_workspace || 'download_shared';

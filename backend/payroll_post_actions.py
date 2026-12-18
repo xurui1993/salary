@@ -110,20 +110,21 @@ def _sync_delivery_artifact(store, task_key: str, target_path: Path) -> None:
     resolved = str(target_path.resolve())
     with store.db() as db:
         updated = db.execute(
-            'UPDATE artifacts SET sha256 = ?, bytes = ? WHERE task_key = ? AND path = ?',
-            (new_hash, new_bytes, task_key, str(target_path)),
+            'UPDATE artifacts SET sha256 = ?, bytes = ? WHERE task_key = ? AND (path = ? OR path = ? OR LOWER(path) = LOWER(?))',
+            (new_hash, new_bytes, task_key, str(target_path), resolved, resolved),
         ).rowcount
         if not updated:
             db.execute(
-                'UPDATE artifacts SET sha256 = ?, bytes = ? WHERE task_key = ? AND path = ?',
-                (new_hash, new_bytes, task_key, resolved),
+                "UPDATE artifacts SET sha256 = ?, bytes = ? WHERE task_key = ? AND file_id = 'payroll'",
+                (new_hash, new_bytes, task_key),
             )
 
 
-async def _collect_sse_generator(gen, on_log=None, on_progress=None) -> tuple[bool, str, list[dict]]:
+async def _collect_sse_generator(gen, on_log=None, on_progress=None) -> tuple[bool, str, list[dict], dict | None]:
     logs: list[dict] = []
     ok = False
     message = ''
+    stats: dict | None = None
     async for raw in gen:
         if not isinstance(raw, str) or not raw.startswith('data: '):
             continue
@@ -150,10 +151,12 @@ async def _collect_sse_generator(gen, on_log=None, on_progress=None) -> tuple[bo
         elif etype == 'finish':
             ok = evt.get('status') == 'success'
             message = str(evt.get('result_msg') or ('操作完成' if ok else '操作未完成'))
-    return ok, message, logs
+            if isinstance(evt.get('stats'), dict):
+                stats = evt['stats']
+    return ok, message, logs, stats
 
 
-async def _collect_sse_generator_in_thread(factory, on_log=None, on_progress=None) -> tuple[bool, str, list[dict]]:
+async def _collect_sse_generator_in_thread(factory, on_log=None, on_progress=None) -> tuple[bool, str, list[dict], dict | None]:
     """在独立工作线程运行同步阻塞的 pandas/openpyxl 异步生成器，避免阻塞 FastAPI 主事件循环导致轮询无法实时读取进度与日志。"""
     def _runner():
         return asyncio.run(_collect_sse_generator(factory(), on_log=on_log, on_progress=on_progress))
@@ -247,12 +250,13 @@ async def refresh_payroll_price(
         task['id'],
         'refresh_price',
         '正在拉取新蓝橙最新价格档案…',
-        initial_log=f'开始自动拉取新蓝橙最新兼职价格档案（{city} · {months_label}）',
     )
 
     def _clean_log_text(text: str) -> str:
         return text.lstrip('>-> ').strip()
 
+    import time as _time
+    total_started = _time.perf_counter()
     tmp_dir = Path(tempfile.mkdtemp(prefix='payroll_price_refresh_'))
     try:
         try:
@@ -268,7 +272,9 @@ async def refresh_payroll_price(
 
         try:
             queue.update_post_action(task['id'], 'refresh_price', run_id, progress=15, action='正在拉取新蓝橙价格档案…')
+            fetch_started = _time.perf_counter()
             price_path = await asyncio.to_thread(_fetch_latest_mdr_price_file, plan, tmp_dir)
+            fetch_seconds = round(max(0.0, _time.perf_counter() - fetch_started), 2)
         except SourceAuthenticationRequired as exc:
             err_msg = str(exc) or '新蓝橙登录已失效，请先登录新蓝橙后再试'
             queue.finish_post_action(
@@ -295,7 +301,7 @@ async def refresh_payroll_price(
             task['id'], 'refresh_price', run_id,
             progress=35,
             action='正在比对并更新工资表单价…',
-            log={'text': f'已拉取新蓝橙最新兼职价格档案（{price_path.name}），开始比对并更新工资表', 'level': 'INFO'},
+            log={'text': f'已拉取新蓝橙最新价格档案（{city} · {months_label}，耗时 {fetch_seconds:.1f}s）', 'level': 'INFO'},
         )
 
         working_copy = tmp_dir / salary_path.name
@@ -314,7 +320,7 @@ async def refresh_payroll_price(
                 action=text or '正在比对并更新工资表单价…',
             )
 
-        ok, message, logs = await _collect_sse_generator_in_thread(
+        ok, message, logs, gen_stats = await _collect_sse_generator_in_thread(
             lambda: run_raise_price_gen(str(working_copy), str(price_path)),
             on_log=_on_gen_log,
             on_progress=_on_gen_progress,
@@ -332,17 +338,28 @@ async def refresh_payroll_price(
         shutil.copy2(working_copy, salary_path)
         _sync_delivery_artifact(store, task_key, salary_path)
 
-        summary_text = f'已自动拉取新蓝橙最新兼职价格档案并更新成品（上一版已备份为 {backup_path.name}）'
+        total_seconds = round(max(0.0, _time.perf_counter() - total_started), 2)
+        final_stats = {
+            **(gen_stats or {}),
+            'fetch_seconds': fetch_seconds,
+            'total_seconds': total_seconds,
+            'city': city,
+            'months': months_label,
+        }
+        summary_text = f'{message}（总耗时 {total_seconds:.1f}s，原版已备份为 {backup_path.name}）' if message else (
+            f'价格重刷完成（总耗时 {total_seconds:.1f}s，原版已备份为 {backup_path.name}）'
+        )
         queue.finish_post_action(
             task['id'], 'refresh_price', run_id, 'completed', summary_text,
             action='价格重刷已完成', backup_name=backup_path.name,
-            log_text=summary_text, log_level='SUCCESS',
+            stats=final_stats,
         )
         return {
             'ok': True,
             'message': summary_text,
             'backup_name': backup_path.name,
             'updated_file': salary_path.name,
+            'stats': final_stats,
             'logs': logs,
         }
     except HTTPException:
@@ -457,7 +474,7 @@ async def exclude_payroll_problems(
             )
 
         try:
-            ok, message, logs = await _collect_sse_generator_in_thread(
+            ok, message, logs, _stats = await _collect_sse_generator_in_thread(
                 lambda: run_remove_problem_orders_gen(str(working_copy), str(problem_path)),
                 on_log=_on_exclude_log,
                 on_progress=_on_exclude_progress,

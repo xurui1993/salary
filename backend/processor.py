@@ -462,6 +462,54 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
 
         # 配送所得表读取兜底：优先「配送所得表」，兼容旧模板命名为「配送所得」
         # 仅做读取解析，不修改任何文件/工作表名称。
+        def _apply_delivery_summary_formulas(ws_sht1, f_row):
+            """重写配送所得表合计行公式：修正模板起点列错位，覆盖 E 列至结算费用（税前）及末尾预扣个税/实发费用（税后）。"""
+            import copy as _copy
+            from openpyxl.utils import get_column_letter
+
+            max_col = ws_sht1.max_column or 0
+            if max_col < 5 or f_row < 5:
+                return
+
+            headers = [str(ws_sht1.cell(row=3, column=c).value or "").strip() for c in range(1, max_col + 1)]
+            non_sum_keywords = ("备注", "薪资方案", "单价", "骑手ID", "骑手姓名", "身份证", "手机", "绑定", "账户状态", "收款人", "团队")
+
+            pretax_col = -1
+            for c_idx, h in enumerate(headers, start=1):
+                if "结算费用" in h and "税后" not in h:
+                    pretax_col = c_idx
+                    break
+            if pretax_col == -1:
+                for c_idx, h in enumerate(headers, start=1):
+                    if c_idx >= 5 and ("备注" in h or "薪资方案" in h):
+                        pretax_col = c_idx - 1
+                        break
+            if pretax_col == -1:
+                for c_idx in range(5, max_col + 1):
+                    val = str(ws_sht1.cell(row=f_row, column=c_idx).value or "").strip().upper()
+                    if val.startswith("=SUBTOTAL(") or val.startswith("=SUM("):
+                        pretax_col = c_idx
+
+            target_cols = []
+            if pretax_col >= 5:
+                for c_idx in range(5, pretax_col + 1):
+                    h = headers[c_idx - 1]
+                    if any(kw in h for kw in non_sum_keywords):
+                        continue
+                    target_cols.append(c_idx)
+
+            for c_idx, h in enumerate(headers, start=1):
+                if c_idx > max(4, pretax_col) and ("预扣个税" in h or "实发费用" in h or h == "实发"):
+                    target_cols.append(c_idx)
+
+            ref_style_cell = ws_sht1.cell(row=f_row, column=5)
+            for c_idx in target_cols:
+                col_letter = get_column_letter(c_idx)
+                cell = ws_sht1.cell(row=f_row, column=c_idx)
+                cell.value = f"=SUBTOTAL(9,{col_letter}$4:INDEX({col_letter}:{col_letter},ROW()-1))"
+                if not cell.has_style and ref_style_cell.has_style:
+                    cell._style = _copy.copy(ref_style_cell._style)
+
         def _resolve_delivery_sheet(wb):
             for _n in ("配送所得表", "配送所得"):
                 if _n in wb.sheetnames:
@@ -693,56 +741,9 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
             city = extracted_city
             log(f"-> 🎯 成功从申请名单中提取业务城市: {city}", "INFO")
 
-        # 从配置表中稳健地读取防重拦截
-        extracted_interceptor = None
-        interceptor_col = next((c for c in df_apply.columns if '防重拦截' in str(c) or '拦截' in str(c)), None)
-        if interceptor_col:
-            first_valid = df_apply[interceptor_col].dropna().astype(str).str.strip()
-            first_valid = first_valid[(first_valid.str.lower() != 'nan') & (first_valid != '') & (first_valid != 'none')]
-            if not first_valid.empty:
-                extracted_interceptor = first_valid.iloc[0]
-        
-        if not extracted_interceptor:
-            for r_idx in range(min(10, len(df_apply))):
-                row_vals = df_apply.iloc[r_idx].fillna('').astype(str).str.strip()
-                col_match = next((idx for idx, v in enumerate(row_vals) if '防重拦截' in v or '拦截' in v), None)
-                if col_match is not None:
-                    for scan_idx in range(r_idx + 1, len(df_apply)):
-                        val = str(df_apply.iloc[scan_idx, col_match]).strip()
-                        if val and val.lower() not in ['nan', 'none']:
-                            extracted_interceptor = val
-                            break
-                    break
-                    
-        if extracted_interceptor:
-            enable_interceptor = (extracted_interceptor == "是")
-            log(f"-> 🎯 成功从申请名单中提取防重拦截配置: {'开启' if enable_interceptor else '关闭'}", "INFO")
-
-        # 从配置表中稳健地读取跨站合并
-        extracted_cross_merge = None
-        cross_merge_col = next((c for c in df_apply.columns if '跨站合并' in str(c) or '合并' in str(c)), None)
-        if cross_merge_col:
-            first_valid = df_apply[cross_merge_col].dropna().astype(str).str.strip()
-            first_valid = first_valid[(first_valid.str.lower() != 'nan') & (first_valid != '') & (first_valid != 'none')]
-            if not first_valid.empty:
-                extracted_cross_merge = first_valid.iloc[0]
-        
-        if not extracted_cross_merge:
-            for r_idx in range(min(10, len(df_apply))):
-                row_vals = df_apply.iloc[r_idx].fillna('').astype(str).str.strip()
-                col_match = next((idx for idx, v in enumerate(row_vals) if '跨站合并' in v or '合并' in v), None)
-                if col_match is not None:
-                    for scan_idx in range(r_idx + 1, len(df_apply)):
-                        val = str(df_apply.iloc[scan_idx, col_match]).strip()
-                        if val and val.lower() not in ['nan', 'none']:
-                            extracted_cross_merge = val
-                            break
-                    break
-                    
-        if extracted_cross_merge:
-            enable_cross_station_merge = (extracted_cross_merge == "是")
-            log(f"-> 🎯 成功从申请名单中提取跨站合并配置: {'开启' if enable_cross_station_merge else '关闭'}", "INFO")
-
+        # 防重拦截与跨站合并统一由 UI 开关控制（默认关闭），不再从申请名单表格列覆盖
+        enable_interceptor = bool(enable_interceptor)
+        enable_cross_station_merge = bool(enable_cross_station_merge)
         log(f"目标节点: [{city}], 处理模式: [{selected_option}]")
         
         # 兼容文本形式的日期和Excel导出的纯数值形式（4xxxx）日期
@@ -2380,6 +2381,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                             cell_total.alignment = Alignment(horizontal='center', vertical='center')
                         except Exception:
                             pass
+                        _apply_delivery_summary_formulas(ws_sht1, f_row)
                     
                         # Removed the block that attempts to format f_row since we are keeping the template's footer row, which is already correctly formatted.
                         pass
@@ -3959,6 +3961,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                     cell_total.alignment = Alignment(horizontal='center', vertical='center')
                 except Exception:
                     pass
+                _apply_delivery_summary_formulas(ws_sht1, f_row)
                 
                 # Removed the block that attempts to format f_row since we are keeping the template's footer row, which is already correctly formatted.
                 pass

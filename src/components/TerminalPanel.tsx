@@ -20,6 +20,7 @@ import {
   normalizeLogEntries,
   type LogFilterLevel,
 } from '../lib/logInspector';
+import { filterHighValueLogs } from '../lib/logNoiseFilter';
 
 export interface TerminalPanelProps {
   logs: LogEntry[];
@@ -56,7 +57,10 @@ export function TerminalPanel({
   const [copied, setCopied] = useState(false);
   const streamRef = useRef<HTMLDivElement>(null);
 
-  const normalized = useMemo(() => normalizeLogEntries(logs || []), [logs]);
+  const normalized = useMemo(
+    () => filterHighValueLogs(normalizeLogEntries(logs || [])),
+    [logs],
+  );
   const counts = useMemo(() => countLogLevels(normalized), [normalized]);
   const filtered = useMemo(
     () => filterLogEntries(normalized, { level: levelFilter, query }),

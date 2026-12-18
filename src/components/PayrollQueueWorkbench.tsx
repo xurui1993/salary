@@ -45,6 +45,7 @@ import {
   formatPayrollDateTime,
   legacyPayrollTask,
   normalizePayrollMatchMode,
+  normalizePayrollMatchModePreference,
   payrollCycleLabel,
   payrollElapsed,
   payrollMatchModeLabel,
@@ -54,6 +55,7 @@ import {
   payrollQueueStatus,
   payrollTypeTone,
   resolveDownloadFilename,
+  resolvePayrollApprovalCode,
   resolvePayrollElapsedText,
   resolvePayrollGeneratedAt,
   sortPayrollTasks,
@@ -99,103 +101,18 @@ function taskLabel(task: PayrollQueueTask) {
 
 function ApprovalCell({
   task,
-  onSave,
 }: {
   task: PayrollQueueTask;
-  onSave: (task: PayrollQueueTask, code: string) => Promise<void>;
+  onSave?: (task: PayrollQueueTask, code: string) => Promise<void>;
 }) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(task.approval_code || '');
-  const [saving, setSaving] = useState(false);
-  useEffect(() => {
-    if (!editing) setDraft(task.approval_code || '');
-  }, [task.approval_code, editing]);
-  const code = (task.approval_code || '').trim();
-  const cancel = () => {
-    setDraft(task.approval_code || '');
-    setEditing(false);
-  };
-  const commit = async () => {
-    const next = draft.trim();
-    if (next === code) {
-      setEditing(false);
-      return;
-    }
-    setSaving(true);
-    try {
-      await onSave(task, next);
-      setEditing(false);
-    } catch {
-      /* Keep editor open so the number can be corrected. */
-    } finally {
-      setSaving(false);
-    }
-  };
-  if (task.legacy) {
-    return (
-      <span className={`pq-code-text${code ? ' tabular-nums' : ' is-empty'}`} title="历史批次审批编号请在原批次维护">
-        {code || '待填写审批编号'}
-      </span>
-    );
-  }
-  if (editing) {
-    return (
-      <div className="pq-approval-edit" onClick={event => event.stopPropagation()}>
-        <input
-          autoFocus
-          value={draft}
-          maxLength={64}
-          placeholder="填写审批编号"
-          aria-label="核算审批编号"
-          onChange={event => setDraft(event.target.value)}
-          onKeyDown={event => {
-            if (event.key === 'Enter') void commit();
-            else if (event.key === 'Escape') cancel();
-          }}
-        />
-        <button
-          type="button"
-          className="pq-icon-button"
-          title={saving ? '保存中' : '保存审批编号'}
-          aria-label="保存审批编号"
-          disabled={saving}
-          onClick={() => void commit()}
-        >
-          {saving ? <Loader2 size={13} className="animate-spin" /> : <Check size={14} />}
-        </button>
-        <button
-          type="button"
-          className="pq-icon-button"
-          title="取消修改"
-          aria-label="取消修改审批编号"
-          disabled={saving}
-          onClick={cancel}
-        >
-          <X size={14} />
-        </button>
-      </div>
-    );
-  }
+  const code = resolvePayrollApprovalCode(task);
   return (
-    <div className="pq-approval" onClick={event => event.stopPropagation()}>
-      <button
-        type="button"
-        className={`pq-code-text${code ? ' tabular-nums' : ' is-empty'}`}
-        title={code || '点击填写核算审批编号'}
-        onClick={() => setEditing(true)}
-      >
-        {code || '待填写审批编号'}
-      </button>
-      <button
-        type="button"
-        className="pq-icon-button pq-approval-edit-btn"
-        title={code ? '修改审批编号' : '填写审批编号'}
-        aria-label={`${code ? '修改' : '填写'} ${taskLabel(task)}`}
-        onClick={() => setEditing(true)}
-      >
-        <Pencil size={12.5} />
-      </button>
-    </div>
+    <span
+      className={`pq-code-text${code ? ' tabular-nums' : ' is-empty'}`}
+      title={code ? `自动识别自模板文件名：${task.template_name || code}` : '模板文件名未包含括号审批编号'}
+    >
+      {code || '—'}
+    </span>
   );
 }
 
@@ -301,6 +218,7 @@ export function PayrollQueueTable({
               />
             </th>
             <th className="pq-col-approval">审批编号</th>
+            <th className="pq-col-match">匹配模式</th>
             <th className="pq-col-city">城市</th>
             <th className="pq-col-period">周期</th>
             <th className="pq-col-type">类型</th>
@@ -364,6 +282,13 @@ export function PayrollQueueTable({
                 <td className="pq-col-approval">
                   <ApprovalCell task={task} onSave={onApproval} />
                 </td>
+                <td className="pq-col-match">
+                  <span
+                    className={`pq-fact-chip${normalizePayrollMatchMode(task.match_mode) === 'id_only' ? ' is-id-only' : ''}`}
+                  >
+                    {payrollMatchModeLabel(task.match_mode)}
+                  </span>
+                </td>
                 <td className="pq-col-city">
                   <span className={`pq-city-text${task.plan?.city ? '' : ' is-muted'}`}>
                     {task.plan?.city || (task.status === 'queued' ? '待识别' : '识别中')}
@@ -376,11 +301,6 @@ export function PayrollQueueTable({
                 </td>
                 <td className="pq-col-type">
                   <span className={`pq-type-text is-${typeTone}`}>{payrollModeName(task)}</span>
-                  {normalizePayrollMatchMode(task.match_mode) === 'id_only' && (
-                    <small className="pq-match-tag is-id-only" title="该批次使用「仅ID匹配」口径（按骑手ID+日期过滤）">
-                      仅ID
-                    </small>
-                  )}
                   {task.legacy && <small className="pq-type-legacy">历史</small>}
                 </td>
                 <td className="pq-col-applicants tabular-nums">
@@ -817,7 +737,9 @@ export function FlashPayrollWorkbench({
   const mounted = useRef(true);
   const focusBatchRef = useRef('');
   const excludeSeparation = config.payrollExcludeSeparation ?? true;
-  const matchMode = normalizePayrollMatchMode(config.payrollMatchMode);
+  const enableInterceptor = Boolean(config.enableInterceptor);
+  const enableCrossStationMerge = Boolean(config.enableCrossStationMerge);
+  const matchMode = normalizePayrollMatchModePreference(config.payrollMatchMode);
 
   const pushToast = useCallback((text: string, tone: ToastNotice['tone'] = 'success') => {
     setToast({ id: Date.now() + Math.random(), tone, text });
@@ -1608,8 +1530,17 @@ export function FlashPayrollWorkbench({
                   className="pq-match-segment"
                   role="group"
                   aria-label="申请名单匹配模式"
-                  title="控制申请名单过滤业务明细的匹配口径，提交入队时随批次锁定：默认按站点+骑手ID+日期；切换「仅ID匹配」后忽略站点仅按骑手ID+日期过滤。"
+                  title="默认「自动」：小象业务自动按「团队名称+骑手ID」，淘宝闪购业务自动按「骑手ID」；也可手动强制覆盖。"
                 >
+                  <button
+                    type="button"
+                    className={`pq-match-segment__btn${matchMode === 'auto' ? ' is-active' : ''}`}
+                    aria-pressed={matchMode === 'auto'}
+                    disabled={uploading}
+                    onClick={() => onConfigChange({ payrollMatchMode: 'auto' })}
+                  >
+                    自动
+                  </button>
                   <button
                     type="button"
                     className={`pq-match-segment__btn${matchMode === 'station_id' ? ' is-active' : ''}`}
@@ -1617,7 +1548,7 @@ export function FlashPayrollWorkbench({
                     disabled={uploading}
                     onClick={() => onConfigChange({ payrollMatchMode: 'station_id' })}
                   >
-                    站点+ID匹配
+                    团队名称+骑手ID
                   </button>
                   <button
                     type="button"
@@ -1626,24 +1557,52 @@ export function FlashPayrollWorkbench({
                     disabled={uploading}
                     onClick={() => onConfigChange({ payrollMatchMode: 'id_only' })}
                   >
-                    仅ID匹配
+                    骑手ID
                   </button>
                 </div>
               }
               separationOption={
-                <label
-                  className="pq-intake-option"
-                  title="仅对自动风神核算生效；取消勾选则下载全部站点，范围在任务建立时固定。"
-                >
-                  <input
-                    type="checkbox"
-                    aria-label="排除取分离站点"
-                    checked={excludeSeparation}
-                    disabled={uploading}
-                    onChange={event => onConfigChange({ payrollExcludeSeparation: event.target.checked })}
-                  />
-                  <span>排除取分离站点</span>
-                </label>
+                <div className="pq-intake-flags">
+                  <label
+                    className="pq-intake-option"
+                    title="仅对自动风神核算生效；取消勾选则下载全部站点。"
+                  >
+                    <input
+                      type="checkbox"
+                      aria-label="排除取分离站点"
+                      checked={excludeSeparation}
+                      disabled={uploading}
+                      onChange={event => onConfigChange({ payrollExcludeSeparation: event.target.checked })}
+                    />
+                    <span>排除取分离</span>
+                  </label>
+                  <label
+                    className="pq-intake-option"
+                    title="开启后扫描历史输出目录拦截重复核算运单（默认关闭）。"
+                  >
+                    <input
+                      type="checkbox"
+                      aria-label="防重拦截"
+                      checked={enableInterceptor}
+                      disabled={uploading}
+                      onChange={event => onConfigChange({ enableInterceptor: event.target.checked })}
+                    />
+                    <span>防重拦截</span>
+                  </label>
+                  <label
+                    className="pq-intake-option"
+                    title="开启后跨站骑手单量合并至主站（默认关闭）。"
+                  >
+                    <input
+                      type="checkbox"
+                      aria-label="跨站合并"
+                      checked={enableCrossStationMerge}
+                      disabled={uploading}
+                      onChange={event => onConfigChange({ enableCrossStationMerge: event.target.checked })}
+                    />
+                    <span>跨站合并</span>
+                  </label>
+                </div>
               }
               collapseAction={
                 visible.length > 0 ? (
@@ -1706,18 +1665,6 @@ export function FlashPayrollWorkbench({
                     <strong className="tabular-nums">{summary.reviewAlertCount}</strong>
                   </button>
                 )}
-                <button
-                  type="button"
-                  className={`pq-summary-toggle${missingApprovalOnly ? ' is-active' : ''}`}
-                  aria-pressed={missingApprovalOnly}
-                  onClick={() => {
-                    setMissingApprovalOnly(prev => !prev);
-                    setQueuePage(1);
-                  }}
-                >
-                  <span>未填编号</span>
-                  <strong className="tabular-nums">{summary.missingApprovalCount}</strong>
-                </button>
                 {hasActiveFilters && (
                   <button
                     type="button"

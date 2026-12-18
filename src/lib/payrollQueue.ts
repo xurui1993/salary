@@ -59,13 +59,37 @@ export function payrollModeName(taskOrMode?: PayrollQueueTask | string | null): 
 }
 
 export type PayrollMatchMode = "station_id" | "id_only";
+export type PayrollMatchModePreference = "auto" | PayrollMatchMode;
 
 export function normalizePayrollMatchMode(value?: unknown): PayrollMatchMode {
   return value === "id_only" ? "id_only" : "station_id";
 }
 
+export function normalizePayrollMatchModePreference(value?: unknown): PayrollMatchModePreference {
+  if (value === "station_id" || value === "id_only") return value;
+  return "auto";
+}
+
 export function payrollMatchModeLabel(mode?: unknown): string {
-  return normalizePayrollMatchMode(mode) === "id_only" ? "仅ID匹配" : "站点+ID匹配";
+  if (mode === "auto") return "自动（小象团队名称+骑手ID / 闪购骑手ID）";
+  return normalizePayrollMatchMode(mode) === "id_only" ? "骑手ID" : "团队名称+骑手ID";
+}
+
+export function extractApprovalCodeFromTemplate(templateName?: string | null): string {
+  const raw = String(templateName || "").trim();
+  if (!raw) return "";
+  const stem = raw.replace(/\.[^.\\/]+$/, "");
+  const matches = Array.from(stem.matchAll(/[（(]([^()（）]+)[)）]/g));
+  if (!matches.length) return "";
+  return String(matches[matches.length - 1][1] || "").trim().slice(0, 64);
+}
+
+export function resolvePayrollApprovalCode(
+  task?: PayrollQueueTask | { approval_code?: string | null; template_name?: string | null } | null,
+): string {
+  const explicit = String(task?.approval_code || "").trim();
+  if (explicit) return explicit;
+  return extractApprovalCodeFromTemplate(task?.template_name);
 }
 
 export function payrollTypeTone(mode: string): "auto" | "manual" | "xiaoxiang" {
@@ -519,6 +543,33 @@ export interface PayrollPostActionLog {
   time?: string;
 }
 
+export interface PriceRefreshChangedRider {
+  team: string;
+  rider_id: string;
+  rider_name: string;
+  change_type: "补齐" | "调价" | string;
+  old_price: string;
+  new_price: string;
+}
+
+export interface PriceRefreshStats {
+  daily_changed?: number;
+  daily_filled?: number;
+  daily_adjusted?: number;
+  income_price_changed?: number;
+  income_remark_changed?: number;
+  riders_filled?: number;
+  riders_adjusted?: number;
+  remaining_no_price_riders?: number;
+  changed_riders?: PriceRefreshChangedRider[];
+  changed_riders_total?: number;
+  fetch_seconds?: number;
+  write_seconds?: number;
+  total_seconds?: number;
+  city?: string;
+  months?: string;
+}
+
 export interface PayrollPostActionRun {
   id: string;
   status: "running" | "completed" | "error";
@@ -530,6 +581,7 @@ export interface PayrollPostActionRun {
   message?: string;
   attachment_name?: string | null;
   backup_name?: string | null;
+  stats?: PriceRefreshStats | null;
   logs?: PayrollPostActionLog[];
 }
 
@@ -543,6 +595,7 @@ export interface PayrollPostActionState {
   message?: string;
   attachment_name?: string | null;
   backup_name?: string | null;
+  stats?: PriceRefreshStats | null;
   run_count?: number;
   runs?: PayrollPostActionRun[];
 }

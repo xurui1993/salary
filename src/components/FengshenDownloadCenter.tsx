@@ -10,6 +10,7 @@ import type { FengshenAuthStatus } from './FengshenLoginModal';
 import { itemKey, newRequestId, phaseLabel, recoverable, retainAttempt, selectionKey, isAbnormalRiders } from '../lib/downloadCenterLogic';
 import type { CreateSelection, DownloadUser, ItemSelection, Recovery, RequestAttempt } from '../lib/downloadCenterLogic';
 import { WorkbenchDrawer } from './WorkbenchDrawer';
+import { filterHighValueLogs, formatDurationCompact } from '../lib/logNoiseFilter';
 import { DownloadRecords } from './DownloadRecords';
 import { ReportBuilder } from './ReportBuilder';
 import { IssueRuleEditor } from './IssueRuleEditor';
@@ -3577,41 +3578,90 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
 {selectedRun && (() => {
   const totalItemsCount = selectedRun.items?.length || 0;
   const successItemsCount = selectedRun.items?.filter(i => i.status === 'success').length || 0;
-  const keyLogs = (selectedRun.logs || []).filter((entry, idx, arr) => {
-    if (idx === 0 || idx === arr.length - 1) return true;
-    return /\[汇总\]|\[完成\]|\[失败\]|\[限流降速\]|失败|异常|错误|取消|中断|已完成|待认证|警告/.test(entry.message || '');
-  });
+  const keyLogs = filterHighValueLogs(
+    (selectedRun.logs || []).map(entry => ({
+      ...entry,
+      text: entry.message,
+    })),
+  );
+  const runElapsedSeconds = (() => {
+    const startMs = selectedRun.created_at ? Date.parse(selectedRun.created_at) : NaN;
+    const runMeta = selectedRun as { finished_at?: string; updated_at?: string; last_activity_at?: string };
+    const rawEnd = runMeta.finished_at || runMeta.updated_at || runMeta.last_activity_at;
+    const endMs = rawEnd
+      ? Date.parse(rawEnd)
+      : activeRun
+        ? Date.now()
+        : NaN;
+    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs) {
+      return (endMs - startMs) / 1000;
+    }
+    const itemSum = (selectedRun.items || []).reduce(
+      (sum, it: any) => (typeof it.elapsed_seconds === 'number' && Number.isFinite(it.elapsed_seconds) ? sum + it.elapsed_seconds : sum),
+      0,
+    );
+    return itemSum > 0 ? itemSum : null;
+  })();
   return <div className="min-w-0 space-y-3 text-xs">
-    {/* 精简关键概览栏 */}
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] px-3 py-2.5">
-      <div className="flex flex-wrap items-center gap-2 text-[var(--wbx-text-secondary)]">
-        <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${statusInfo(selectedRun.status).color}`}>
-          {activeRun ? phaseLabel(selectedRun.phase) : runStatusLabel}
-        </span>
-        <span className="tabular-nums font-medium">
-          完成 {successItemsCount} / {totalItemsCount} 项
-          {failedItems.length > 0 ? ` · 失败 ${failedItems.length} 项` : ''}
-        </span>
-        {selectedRun.waybill_all_city_send && (
-          <span className="rounded px-1.5 py-0.5 text-[11px] font-medium bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)]">
-            仅全城送
+    {/* 性能与下载结果概览栏 */}
+    <div className="pq-perf-strip">
+      <div className="pq-perf-metric">
+        <span className="pq-perf-metric-label">任务状态</span>
+        <strong className="pq-perf-metric-val">
+          <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${statusInfo(selectedRun.status).color}`}>
+            {activeRun ? phaseLabel(selectedRun.phase) : runStatusLabel}
           </span>
-        )}
-        {activeRun && selectedRun.phase_since && <span className="text-[var(--wbx-text-muted)]"><LiveElapsedLabel since={selectedRun.phase_since} /></span>}
-        {selectedRun.queue_position ? <span className="text-[var(--wbx-warn)]">排队第 {selectedRun.queue_position} 位</span> : null}
+        </strong>
       </div>
-      <div className="flex items-center gap-1.5">
-        {activeRun ? (
-          <button type="button" className={smallButton} disabled={cancelling || ['cancelling', 'canceling'].includes(selectedRun.status)} onClick={() => void cancelDownload()}>
-            {cancelling ? <Loader2 size={12} className="animate-spin" /> : <Square size={12} />}停止
-          </button>
-        ) : (
-          <button type="button" className={smallButton} disabled={selectedRun.items?.some(item => item.submission_state === 'unknown')} onClick={() => prefillFromRun(selectedRun)}>
-            <RefreshCw size={12} />重新采集
-          </button>
-        )}
+      <div className="pq-perf-metric">
+        <span className="pq-perf-metric-label">总耗时</span>
+        <strong className="pq-perf-metric-val tabular-nums">{formatDurationCompact(runElapsedSeconds)}</strong>
+      </div>
+      <div className="pq-perf-metric">
+        <span className="pq-perf-metric-label">下载成功</span>
+        <strong className="pq-perf-metric-val tabular-nums">
+          <span className="is-ok">{successItemsCount} / {totalItemsCount} 项</span>
+        </strong>
+      </div>
+      <div className="pq-perf-metric">
+        <span className="pq-perf-metric-label">失败 / 文件</span>
+        <strong className="pq-perf-metric-val tabular-nums">
+          {failedItems.length > 0 ? (
+            <span className="is-fail">{failedItems.length} 失败</span>
+          ) : (
+            <span className="is-ok">0 失败</span>
+          )}
+          <span className="is-muted"> · {selectedRun.files?.length || 0} 文件</span>
+        </strong>
       </div>
     </div>
+
+    {(selectedRun.waybill_all_city_send || (activeRun && selectedRun.phase_since) || selectedRun.queue_position || totalItemsCount === 0) && (
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 text-[var(--wbx-text-secondary)]">
+          {selectedRun.waybill_all_city_send && (
+            <span className="rounded px-1.5 py-0.5 text-[11px] font-medium bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)]">
+              仅全城送
+            </span>
+          )}
+          {activeRun && selectedRun.phase_since && <span className="text-[var(--wbx-text-muted)]"><LiveElapsedLabel since={selectedRun.phase_since} /></span>}
+          {selectedRun.queue_position ? <span className="text-[var(--wbx-warn)]">排队第 {selectedRun.queue_position} 位</span> : null}
+        </div>
+        {totalItemsCount === 0 && (
+          <div className="flex items-center gap-1.5">
+            {activeRun ? (
+              <button type="button" className={smallButton} disabled={cancelling || ['cancelling', 'canceling'].includes(selectedRun.status)} onClick={() => void cancelDownload()}>
+                {cancelling ? <Loader2 size={12} className="animate-spin" /> : <Square size={12} />}停止
+              </button>
+            ) : (
+              <button type="button" className={smallButton} disabled={selectedRun.items?.some(item => item.submission_state === 'unknown')} onClick={() => prefillFromRun(selectedRun)}>
+                <RefreshCw size={12} />重新采集
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    )}
 
     {activeRun && (
       <div role="progressbar" aria-label="下载进度" aria-valuenow={Math.round(progress)} aria-valuemin={0} aria-valuemax={100} className="h-1.5 overflow-hidden rounded-full bg-[var(--wbx-surface-muted)]">
@@ -3693,64 +3743,149 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       </div>
     )}
 
+    {/* 文件下载清单表（含单文件下载与多城市汇总文件） */}
+    {(() => {
+      const allRunFiles = (selectedRun.files || []).filter((f: any) => !f.record_hidden);
+      const matchedFileIds = new Set<string>();
+      const itemRows = (selectedRun.items || []).map((item: any, index: number) => {
+        const matchedFiles = allRunFiles.filter(
+          (f: any) => f.city === item.city && f.dataset === item.dataset && f.start === item.start && f.end === item.end,
+        );
+        matchedFiles.forEach((f: any) => {
+          if (f.id) matchedFileIds.add(String(f.id));
+        });
+        return { kind: 'item' as const, key: `${itemKey(item)}-${index}`, item, matchedFiles };
+      });
+      const extraFiles = allRunFiles.filter((f: any) => !f.id || !matchedFileIds.has(String(f.id)));
+      const totalManifestRows = itemRows.length + extraFiles.length;
+      if (totalManifestRows === 0) return null;
+      return (
+        <div className="pq-manifest-box">
+          <div className="pq-manifest-head">
+            <span className="pq-manifest-title">文件下载清单（{totalManifestRows} 项）</span>
+            <div className="flex items-center gap-1.5">
+              {activeRun ? (
+                <button type="button" className={smallButton} disabled={cancelling || ['cancelling', 'canceling'].includes(selectedRun.status)} onClick={() => void cancelDownload()}>
+                  {cancelling ? <Loader2 size={12} className="animate-spin" /> : <Square size={12} />}停止
+                </button>
+              ) : (
+                <button type="button" className={smallButton} disabled={selectedRun.items?.some(item => item.submission_state === 'unknown')} onClick={() => prefillFromRun(selectedRun)}>
+                  <RefreshCw size={12} />重新采集
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="pq-manifest-scroll">
+            <table className="pq-manifest-table">
+              <thead>
+                <tr>
+                  <th>城市 / 资料</th>
+                  <th>状态</th>
+                  <th>耗时</th>
+                  <th>文件 / 说明</th>
+                  <th style={{ textAlign: 'right' }}>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {itemRows.map(({ key, item, matchedFiles }) => {
+                  const isOk = item.status === 'success';
+                  const isFail = item.status === 'error' || item.status === 'interrupted';
+                  const isSkip = item.status === 'cancelled';
+                  const statusTone = isOk ? 'ok' : isFail ? 'fail' : isSkip ? 'skip' : 'run';
+                  const primaryFile = matchedFiles[0];
+                  return (
+                    <tr key={key}>
+                      <td className="pq-manifest-name">{item.city} · {datasetLabel(item.dataset)}</td>
+                      <td>
+                        <span className={`pq-manifest-pill is-${statusTone}`}>
+                          <span>{statusInfo(item.status).label}</span>
+                        </span>
+                      </td>
+                      <td className="pq-manifest-dur tabular-nums">
+                        {formatDurationCompact(item.elapsed_seconds)}
+                      </td>
+                      <td className="pq-manifest-detail">
+                        {isFail && item.error ? (
+                          <span className="pq-manifest-err" title={item.error}>{item.error}</span>
+                        ) : matchedFiles.length > 0 ? (
+                          <span className="pq-manifest-files" title={matchedFiles.map((f: any) => f.name).join('、')}>
+                            {matchedFiles.length === 1 ? matchedFiles[0].name : `${matchedFiles.length} 个文件（${matchedFiles[0].name} 等）`}
+                          </span>
+                        ) : (
+                          <span className="pq-manifest-note">{phaseLabel(item.phase)}</span>
+                        )}
+                      </td>
+                      <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        {primaryFile?.id ? (
+                          <button
+                            type="button"
+                            className="tc-drawer__file-dl"
+                            disabled={!!fileBusy}
+                            title={`下载 ${primaryFile.name}`}
+                            onClick={() => void downloadFile(primaryFile.id, primaryFile.name)}
+                          >
+                            {fileBusy === primaryFile.id ? <Loader2 size={11.5} className="animate-spin" /> : <Download size={11.5} />}
+                            <span>下载</span>
+                          </button>
+                        ) : (
+                          <span className="pq-manifest-note">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {extraFiles.map((file: any, idx: number) => (
+                  <tr key={`extra-${file.id || file.name}-${idx}`}>
+                    <td className="pq-manifest-name">{file.city || '汇总'} · {datasetLabel(file.dataset)}</td>
+                    <td>
+                      <span className="pq-manifest-pill is-ok">
+                        <span>已生成</span>
+                      </span>
+                    </td>
+                    <td className="pq-manifest-dur tabular-nums">—</td>
+                    <td className="pq-manifest-detail">
+                      <span className="pq-manifest-files" title={file.name}>{file.name}</span>
+                    </td>
+                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      {file.id ? (
+                        <button
+                          type="button"
+                          className="tc-drawer__file-dl"
+                          disabled={!!fileBusy}
+                          title={`下载 ${file.name}`}
+                          onClick={() => void downloadFile(file.id, file.name)}
+                        >
+                          {fileBusy === file.id ? <Loader2 size={11.5} className="animate-spin" /> : <Download size={11.5} />}
+                          <span>下载</span>
+                        </button>
+                      ) : (
+                        <span className="pq-manifest-note">—</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      );
+    })()}
+
     {/* 精简关键节点日志 */}
     {keyLogs.length > 0 && (
       <div className="space-y-1.5">
-        <div className="text-[11px] font-medium text-[var(--wbx-text-muted)]">关键执行节点（{keyLogs.length}）</div>
-        <ol className="space-y-1 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] p-2.5 max-h-48 overflow-y-auto">
+        <div className="text-[11px] font-medium text-[var(--wbx-text-muted)]">关键节点日志（{keyLogs.length} 条）</div>
+        <ol className="pq-compact-log-list">
           {keyLogs.map((log, index) => (
-            <li key={index} className="flex items-start gap-2 text-[var(--wbx-text-secondary)] leading-relaxed">
-              <span className="shrink-0 font-mono text-[11px] text-[var(--wbx-text-subtle)] tabular-nums">{displayTime(log.time).slice(-8)}</span>
-              <span className="break-words">{log.message}</span>
+            <li key={index} className="pq-compact-log-item">
+              <span className="pq-compact-log-dot" aria-hidden="true" />
+              <time className="pq-compact-log-time tabular-nums">{displayTime(log.time).slice(-8)}</time>
+              <span className="pq-compact-log-text">{log.message}</span>
             </li>
           ))}
         </ol>
       </div>
     )}
-
-    {/* 详细子项与完整日志默认折叠 */}
-    <div className="space-y-2 border-t border-[var(--wbx-border)] pt-2.5 text-[var(--wbx-text-muted)]">
-      {totalItemsCount > 0 && (
-        <details key={`items-${selectedRun.id}`}>
-          <summary className="cursor-pointer w-fit hover:text-[var(--wbx-text)]">
-            查看全部子项明细（{successItemsCount}/{totalItemsCount} 成功）
-          </summary>
-          <div className="mt-2 max-h-64 space-y-1.5 overflow-y-auto">
-            {(selectedRun.items || []).map((item, index) => (
-              <div key={`${itemKey(item)}-${index}`} className="flex items-center justify-between gap-2 rounded border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] px-2.5 py-1.5">
-                <span className="text-[var(--wbx-text-secondary)] truncate">{item.city} · {datasetLabel(item.dataset)}</span>
-                <span className={`shrink-0 rounded px-1.5 py-0.5 ${statusInfo(item.status).color}`}>{statusInfo(item.status).label}</span>
-              </div>
-            ))}
-          </div>
-        </details>
-      )}
-      {!!selectedRun.logs?.length && selectedRun.logs.length > keyLogs.length && (
-        <details>
-          <summary className="cursor-pointer w-fit hover:text-[var(--wbx-text)]">展开完整原始日志（{selectedRun.logs.length} 条）</summary>
-          <div className="mt-2 max-h-48 space-y-1 overflow-y-auto font-mono bg-[var(--wbx-surface-subtle)] border border-[var(--wbx-border)] rounded-lg p-2.5 text-[11px] text-[var(--wbx-text-secondary)]">
-            {selectedRun.logs.map((log, index) => (
-              <p key={index} className="break-words"><span className="mr-2 text-[var(--wbx-text-subtle)]">{displayTime(log.time)}</span>{log.message}</p>
-            ))}
-          </div>
-        </details>
-      )}
-      <details>
-        <summary className="cursor-pointer w-fit hover:text-[var(--wbx-text)]">任务信息与说明下载</summary>
-        <div className="mt-2 space-y-1.5 pl-1">
-          <p>编号：{selectedRun.archive_code || selectedRun.id.slice(0, 6).toUpperCase()} · 周期：{selectedRun.start} 至 {selectedRun.end}</p>
-          <p className="break-all">目录：{selectedRun.archive_relative_dir || '默认归档目录'}</p>
-          {!activeRun && (
-            <div className="flex flex-wrap gap-2 pt-1">
-              <button type="button" className={smallButton} disabled={rawBusy} onClick={() => void downloadRawBundle()}>下载原始资料</button>
-              <button type="button" className={smallButton} disabled={!!downloadingSummaryId} onClick={() => void downloadSummary()}>
-                {downloadingSummaryId ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}下载说明
-              </button>
-            </div>
-          )}
-        </div>
-      </details>
-    </div>
   </div>;
 })()}
         </>}

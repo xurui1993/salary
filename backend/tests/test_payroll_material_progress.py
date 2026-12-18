@@ -10,12 +10,20 @@ def run(key,status,kind='delivery_fee',phase='downloading',files=None):
 class MaterialProgressTests(unittest.TestCase):
     def test_named_log_changes_do_not_repeat_or_expose_run_ids_and_percentages(self):
         from payroll_material_progress import material_log_changes
+        # 中间状态（正在下载 / 等待平台生成文件）不刷屏输出日志
         rows=material_progress(self.state(),[run('abcdef','running')])
         messages,previous=material_log_changes(rows,{})
-        self.assertEqual(messages,['【配送费 · 普通资料】正在下载'])
-        self.assertEqual(material_log_changes(rows,previous)[0],[])
+        self.assertEqual(messages,[])
         rows=material_progress(self.state(),[run('abcdef','running',phase='waiting_export')])
-        self.assertEqual(material_log_changes(rows,previous)[0],['【配送费 · 普通资料】等待平台生成文件'])
+        messages,previous=material_log_changes(rows,previous)
+        self.assertEqual(messages,[])
+        # 仅终态输出精简高价值日志，且重复轮询不再重复打印
+        done_run=run('abcdef','success',phase='completed',files=[{'dataset':'delivery_fee','name':'配送费.csv'}])
+        done_run['items'][0]['elapsed_seconds']=3.5
+        rows=material_progress(self.state(),[done_run])
+        messages,previous=material_log_changes(rows,previous)
+        self.assertEqual(messages,['[资料完成] 配送费（1 个文件，耗时 3.5s）'])
+        self.assertEqual(material_log_changes(rows,previous)[0],[])
     def test_queued_dataset_never_inherits_other_items_downloading_phase(self):
         rows=material_progress(self.state(),[run('abcdef','queued',phase='downloading')])
         self.assertEqual(rows[0]['groups'][0]['detail'],'排队中')

@@ -5,22 +5,51 @@ PHASES = {'queued':'排队中','preparing':'准备中','waiting_collection':'等
           'completed':'文件已下载','failed':'获取失败','cancelled':'已停止'}
 
 
-_SILENT_DETAILS = {'等待下载', '排队中', '准备中', '正在准备关联来源资料', '等待采集资源'}
+def _format_duration_brief(seconds):
+    if seconds is None:
+        return ''
+    try:
+        val = float(seconds)
+    except (TypeError, ValueError):
+        return ''
+    if val < 0:
+        return ''
+    if val < 60:
+        return f'{val:.1f}s'
+    mins = int(val // 60)
+    secs = int(round(val % 60))
+    return f'{mins}分{secs}秒'
 
 
 def material_log_changes(materials, previous):
-    """Emit named transitions only; skip low-signal queue/idle noise."""
+    """Emit terminal material transitions only (completed/failed/cancelled), avoiding intermediate noise."""
     current = {}
     messages = []
     for row in materials:
         for group in row['groups']:
             key = (row['key'], group['scope'])
-            detail = '文件已下载，等待校验' if group['status'] == 'success' else group['detail']
-            if group['status'] in ('error', 'interrupted'): detail = '获取失败，请重试；已有文件保留'
-            if group['status'] == 'cancelled': detail = '已停止，已有文件保留'
-            current[key] = (group['status'], detail)
-            if previous.get(key) != current[key] and detail not in _SILENT_DETAILS:
-                messages.append(f"【{row['label']} · {group['label']}】{detail}")
+            status = group['status']
+            current[key] = status
+            if previous.get(key) == status:
+                continue
+            if status == 'success':
+                files = group.get('files') or []
+                dur = _format_duration_brief(group.get('elapsed_seconds') if group.get('elapsed_seconds') is not None else row.get('elapsed_seconds'))
+                parts = []
+                if files:
+                    parts.append(f'{len(files)} 个文件')
+                if dur:
+                    parts.append(f'耗时 {dur}')
+                suffix = f"（{'，'.join(parts)}）" if parts else ''
+                messages.append(f"[资料完成] {row['label']}{suffix}")
+            elif status in ('error', 'interrupted'):
+                err = str(group.get('error') or row.get('detail') or '获取失败').strip()
+                messages.append(f"[资料失败] {row['label']}：{err}")
+            elif status == 'omitted':
+                detail = str(group.get('detail') or row.get('detail') or '未参与本次核算').strip()
+                messages.append(f"[资料跳过] {row['label']}：{detail}")
+            elif status == 'cancelled':
+                messages.append(f"[资料停止] {row['label']}")
     return messages, current
 
 
@@ -55,9 +84,13 @@ def material_progress(state, runs):
                 detail = '等待来源平台登录' if waiting else '正在准备关联来源资料'
             if status=='queued' and run.get('status')=='waiting_login':
                 status='waiting_login';detail='等待来源平台登录'
+            item_elapsed = item.get('elapsed_seconds')
             groups.append({'scope':scope,'label':'普通资料' if scope=='normal' else '取分离资料','status':status,'detail':detail,
-                           'error':item.get('error',''),'files':[f['name'] for f in run.get('files',[]) if f['dataset'] in (kind, item.get('dataset')) and not f.get('artifact_role') and f.get('name')]})
+                           'error':item.get('error',''),'elapsed_seconds':item_elapsed,
+                           'files':[f['name'] for f in run.get('files',[]) if f['dataset'] in (kind, item.get('dataset')) and not f.get('artifact_role') and f.get('name')]})
         statuses = [g['status'] for g in groups]
+        elapsed_values = [g['elapsed_seconds'] for g in groups if isinstance(g.get('elapsed_seconds'), (int, float))]
+        row_elapsed = round(sum(elapsed_values), 2) if elapsed_values else None
         verified = value['status']=='ready'
         if verified: status='ready';detail='已下载并校验'
         elif value['status']=='omitted': status='omitted';detail=value.get('note') or '原批次未提供'
@@ -82,8 +115,9 @@ def material_progress(state, runs):
                     scope_label='普通站点（排除取分离）' if state['exclude_separation'] else '全部站点'
                 else:
                     scope_label='取分离站点' if state.get('only_separation') else '普通站点'
-            groups=[{'scope':'all','label':scope_label,'status':group_status,'detail':detail,'error':'','files':list(dict.fromkeys(f for g in groups for f in g['files']))}]
+            merged_err = next((g['error'] for g in groups if g.get('error')), '')
+            groups=[{'scope':'all','label':scope_label,'status':group_status,'detail':detail,'error':merged_err,'elapsed_seconds':row_elapsed,'files':list(dict.fromkeys(f for g in groups for f in g['files']))}]
             completed=int(completed==len(scopes));scopes=['all']
-        result.append({'key':kind,'label':value['label'],'status':status,'detail':detail,'groups':groups,
+        result.append({'key':kind,'label':value['label'],'status':status,'detail':detail,'elapsed_seconds':row_elapsed,'groups':groups,
                        'completed_groups':completed,'total_groups':len(scopes)})
     return result

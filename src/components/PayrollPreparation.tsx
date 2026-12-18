@@ -20,7 +20,24 @@ export interface PayrollPreparationState {
   stop_requested?: boolean;
   execution?: {waiting_login:boolean;waiting_verification?:boolean;phase:string};
   execution_started_at?: string;
-  downloads?: {key:string;label:string;status:string;detail:string;completed_groups:number;total_groups:number;groups:{scope:string;label:string;status:string;detail:string;error?:string;files:string[]}[]}[];
+  downloads?: {
+    key: string;
+    label: string;
+    status: string;
+    detail: string;
+    elapsed_seconds?: number | null;
+    completed_groups: number;
+    total_groups: number;
+    groups: {
+      scope: string;
+      label: string;
+      status: string;
+      detail: string;
+      error?: string;
+      elapsed_seconds?: number | null;
+      files: string[];
+    }[];
+  }[];
   performance?: PayrollPerformance;
   created_at?: string;
   result?: { output: string; input_hashes_verified: boolean; review_summary?: PayrollReview };

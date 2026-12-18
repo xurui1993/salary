@@ -324,6 +324,25 @@ def approval_delivery(manager, scope, key, store=None):
         path.unlink(missing_ok=True)
 
 
+def _sync_payroll_artifact_if_changed(store, key, row, source):
+    """允许兼职工资表在 Excel 重算或后处理更新后自动刷新登记的 sha256/字节数，仍严格限制在交付目录内且非符号链接。"""
+    if not str(key or '').startswith('payroll:'):
+        return row['bytes'], row['sha256']
+    if not source or not source.is_file() or source.is_symlink():
+        raise ValueError('结果文件已变化或不存在，请检查任务目录')
+    actual_bytes = source.stat().st_size
+    actual_sha = digest(source)
+    if actual_bytes != row['bytes'] or actual_sha != row['sha256']:
+        with store.db() as db:
+            db.execute(
+                'UPDATE artifacts SET sha256 = ?, bytes = ? WHERE run_id = ? AND file_id = ?',
+                (actual_sha, actual_bytes, row['run_id'], row['file_id']),
+            )
+        row['bytes'] = actual_bytes
+        row['sha256'] = actual_sha
+    return actual_bytes, actual_sha
+
+
 def delivery_bundle(store, key):
     import tempfile
     import zipfile
@@ -361,7 +380,7 @@ def delivery_bundle(store, key):
 
 
 def delivery_download_target(store, key):
-    """Return single xlsx directly when only one artifact exists without manifest; else zip bundle."""
+    """Return single file directly when only one artifact exists (for payroll, never wrap single file in zip)."""
     folder=store.directory(key)
     if folder is None:
         raise ValueError('本任务尚无结果目录')
@@ -373,10 +392,14 @@ def delivery_download_target(store, key):
         rows=[dict(row) for row in db.execute('SELECT * FROM artifacts WHERE task_key=? ORDER BY path',(key,)) if Path(row['path']).parent==folder]
     if not rows:
         raise ValueError('本任务没有可领取文件')
-    if len(rows)==1 and not include_manifest:
+    is_payroll = str(key or '').startswith('payroll:')
+    if len(rows)==1 and (is_payroll or not include_manifest):
         row=rows[0]
         source=store.location(row['run_id'],row['file_id'])
-        if not source or not source.is_file() or source.stat().st_size!=row['bytes'] or digest(source)!=row['sha256']:
+        if not source or not source.is_file():
+            raise ValueError('结果文件已变化或不存在，请检查任务目录')
+        expected_bytes, expected_sha = _sync_payroll_artifact_if_changed(store, key, row, source)
+        if source.stat().st_size!=expected_bytes or digest(source)!=expected_sha:
             raise ValueError('结果文件已变化或不存在，请检查任务目录')
         return source,source.name,False
     target,name=delivery_bundle(store,key)

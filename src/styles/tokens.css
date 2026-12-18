@@ -197,7 +197,7 @@
   --wbx-rail-w: 320px;
   --wbx-drawer-w: 468px;
   --wbx-drawer-w-lg: 628px;
-  --wbx-main-max: 1640px;
+  --wbx-main-max: 100%;
 
   /* 命令轨兼容令牌 */
   --wbx-rail-bg: #12161F;

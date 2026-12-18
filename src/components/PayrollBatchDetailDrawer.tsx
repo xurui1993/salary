@@ -1,15 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Copy,
   Download,
   ExternalLink,
+  FileCheck2,
   FileSpreadsheet,
   FolderOpen,
+  Gauge,
   ListChecks,
   Loader2,
   Pencil,
@@ -21,10 +25,12 @@ import {
   Terminal,
   Trash2,
   X,
+  XCircle,
 } from 'lucide-react';
 import { WorkbenchDrawer } from './WorkbenchDrawer';
 import { PayrollReviewSummary } from './PayrollReviewSummary';
 import { businessLogEntries } from '../lib/payrollBusinessLogs';
+import { filterHighValueLogs, formatDurationCompact } from '../lib/logNoiseFilter';
 import {
   canPermanentlyDeletePayrollTask,
   copyTextToClipboard,
@@ -38,6 +44,7 @@ import {
   payrollQueueRunning,
   payrollQueueStatus,
   payrollTypeTone,
+  resolvePayrollApprovalCode,
   resolvePayrollGeneratedAt,
   type PayrollPostActionRun,
   type PayrollQueueTask,
@@ -117,11 +124,13 @@ export function PayrollBatchDetailDrawer({
   const [editingCode, setEditingCode] = useState(false);
   const [codeDraft, setCodeDraft] = useState('');
   const [savingCode, setSavingCode] = useState(false);
+  const [copiedPriceRunId, setCopiedPriceRunId] = useState<string | null>(null);
 
   useEffect(() => {
     setShowAllActivity(false);
     setShowTechnical(false);
     setCopiedTaskId(false);
+    setCopiedPriceRunId(null);
     setEditingCode(false);
     if (!task) return;
     setCodeDraft(task.approval_code || '');
@@ -172,8 +181,54 @@ export function PayrollBatchDetailDrawer({
   const cycleLabel = payrollCycleLabel(task.plan);
   const typeTone = payrollTypeTone(task.mode);
   const rawLogs = task.logs?.length ? task.logs : task.preparation?.execution_logs || [];
-  const { business, technical } = businessLogEntries(rawLogs);
+  const { business: rawBusiness, technical } = businessLogEntries(rawLogs);
+  const business = filterHighValueLogs(rawBusiness);
   const reviewSummary = task.preparation?.result?.review_summary;
+  const perf = task.preparation?.performance as (Record<string, any> | undefined);
+  const downloadRows = Array.isArray(task.preparation?.downloads) ? task.preparation!.downloads! : [];
+  const fallbackItems = !downloadRows.length && task.preparation?.items
+    ? Object.entries(task.preparation.items).map(([key, item]) => ({
+        key,
+        label: item.label || key,
+        status: item.status || 'pending',
+        detail: item.error || (item.status === 'ready' ? '已就绪' : item.status === 'omitted' ? '未参与本次核算' : '待准备'),
+        elapsed_seconds: null as number | null,
+        completed_groups: item.status === 'ready' ? 1 : 0,
+        total_groups: 1,
+        groups: [{ scope: 'all', label: '', status: item.status, detail: '', error: item.error || '', elapsed_seconds: null as number | null, files: [] as string[] }],
+      }))
+    : [];
+  const materialManifest = downloadRows.length ? downloadRows : fallbackItems;
+  const manifestSummary = materialManifest.reduce(
+    (acc, row) => {
+      if (row.status === 'ready' || row.status === 'success') acc.success += 1;
+      else if (row.status === 'failed' || row.status === 'error') acc.failed += 1;
+      else if (row.status === 'omitted' || row.status === 'cancelled') acc.skipped += 1;
+      else acc.active += 1;
+      return acc;
+    },
+    { success: 0, failed: 0, skipped: 0, active: 0 },
+  );
+  const downloadSecondsFromRows = materialManifest.reduce(
+    (sum, row) => (typeof row.elapsed_seconds === 'number' && Number.isFinite(row.elapsed_seconds) ? sum + row.elapsed_seconds : sum),
+    0,
+  );
+  const downloadSeconds: number | null =
+    typeof perf?.download_seconds === 'number' && Number.isFinite(perf.download_seconds)
+      ? perf.download_seconds
+      : downloadSecondsFromRows > 0
+        ? downloadSecondsFromRows
+        : null;
+  const calcSeconds: number | null =
+    typeof perf?.elapsed_seconds === 'number' && Number.isFinite(perf.elapsed_seconds)
+      ? perf.elapsed_seconds
+      : null;
+  const totalElapsedSeconds: number | null =
+    typeof task.elapsed_seconds === 'number' && task.elapsed_seconds > 0
+      ? task.elapsed_seconds
+      : downloadSeconds != null || calcSeconds != null
+        ? (downloadSeconds || 0) + (calcSeconds || 0)
+        : null;
   const priceAction = task.post_actions?.refresh_price;
   const excludeAction = task.post_actions?.exclude_problems;
   const priceRuns: PayrollPostActionRun[] = Array.isArray(priceAction?.runs) ? priceAction.runs : [];
@@ -183,8 +238,8 @@ export function PayrollBatchDetailDrawer({
   const isPriceBusy = priceRefreshing || priceAction?.status === 'running';
   const isExcludeBusy = problemExcluding || excludeAction?.status === 'running';
   const shortTaskId = task.id ? task.id.slice(0, 6).toUpperCase() : '';
-  const trimmedCode = (task.approval_code || '').trim();
-  const displayCode = trimmedCode || '待填写审批编号';
+  const trimmedCode = resolvePayrollApprovalCode(task);
+  const displayCode = trimmedCode || '—';
   const pct = Number.isFinite(task.progress) ? Math.max(0, Math.min(100, Math.round(task.progress))) : 0;
 
   const commitCode = async () => {
@@ -210,7 +265,7 @@ export function PayrollBatchDetailDrawer({
 
   return (
     <WorkbenchDrawer
-      title={`批次详情 · ${displayCode}`}
+      title={trimmedCode ? `批次详情 · ${trimmedCode}` : `批次详情 · ${task.plan?.city || shortTaskId || '核算批次'}`}
       wide
       bodyClassName="pq-drawer-body"
       onClose={onClose}
@@ -237,26 +292,28 @@ export function PayrollBatchDetailDrawer({
 
           <div className="pq-drawer__nav-actions">
             {done && task.batch_id && (
-              <>
-                <button
-                  type="button"
-                  className="wbx-btn wbx-btn--primary wbx-btn--sm"
-                  disabled={busy}
-                  onClick={() => onDownload(task)}
-                >
-                  <Download size={13} aria-hidden="true" />
-                  <span>下载成品包</span>
-                </button>
-                <button
-                  type="button"
-                  className="wbx-btn wbx-btn--sm"
-                  disabled={busy}
-                  onClick={() => onOpenDirectory(task)}
-                >
-                  <FolderOpen size={13} aria-hidden="true" />
-                  <span>结果目录</span>
-                </button>
-              </>
+              <button
+                type="button"
+                className="wbx-btn wbx-btn--sm"
+                disabled={busy}
+                onClick={() => onOpenDirectory(task)}
+              >
+                <FolderOpen size={13} aria-hidden="true" />
+                <span>结果目录</span>
+              </button>
+            )}
+            {onNavigateTaskCenter && (
+              <button
+                type="button"
+                className="wbx-btn wbx-btn--sm wbx-btn--ghost"
+                onClick={() => {
+                  onClose();
+                  onNavigateTaskCenter();
+                }}
+              >
+                <ExternalLink size={12.5} aria-hidden="true" />
+                <span>任务中心</span>
+              </button>
             )}
             {retryable && (
               <button
@@ -437,116 +494,21 @@ export function PayrollBatchDetailDrawer({
           </div>
         )}
 
-        {/* 4. 抽屉内审批编号直编栏 + 6 字段结构化业务摘要 */}
-        <div className="pq-drawer__approval-bar">
-          <span className="pq-drawer__approval-label">审批编号</span>
-          {editingCode && !task.legacy ? (
-            <div className="pq-drawer__approval-editor">
-              <input
-                autoFocus
-                value={codeDraft}
-                maxLength={64}
-                placeholder="输入核算审批编号（如 SP-20261121-005）"
-                aria-label="编辑批次审批编号"
-                onChange={e => setCodeDraft(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter') void commitCode();
-                  else if (e.key === 'Escape') {
-                    setCodeDraft(task.approval_code || '');
-                    setEditingCode(false);
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className="wbx-btn wbx-btn--primary wbx-btn--sm"
-                disabled={savingCode}
-                onClick={() => void commitCode()}
-              >
-                {savingCode ? '保存中…' : '保存'}
-              </button>
-              <button
-                type="button"
-                className="wbx-btn wbx-btn--sm wbx-btn--ghost"
-                disabled={savingCode}
-                onClick={() => {
-                  setCodeDraft(task.approval_code || '');
-                  setEditingCode(false);
-                }}
-              >
-                <X size={13} aria-hidden="true" />
-              </button>
-            </div>
-          ) : (
-            <div className="pq-drawer__approval-display">
-              <strong className={`tabular-nums${trimmedCode ? '' : ' is-empty'}`}>{displayCode}</strong>
-              {trimmedCode && onCopyApproval && (
-                <button
-                  type="button"
-                  className="wbx-btn wbx-btn--sm wbx-btn--ghost"
-                  title="复制审批编号"
-                  aria-label="复制审批编号"
-                  onClick={() => onCopyApproval(trimmedCode)}
-                >
-                  <Copy size={12.5} aria-hidden="true" />
-                  <span>复制</span>
-                </button>
-              )}
-              {!task.legacy && onSaveApproval && (
-                <button
-                  type="button"
-                  className="wbx-btn wbx-btn--sm wbx-btn--ghost"
-                  aria-label={trimmedCode ? '修改审批编号' : '填写审批编号'}
-                  onClick={() => {
-                    setCodeDraft(task.approval_code || '');
-                    setEditingCode(true);
-                  }}
-                >
-                  <Pencil size={12.5} aria-hidden="true" />
-                  <span>{trimmedCode ? '修改' : '立即填写'}</span>
-                </button>
-              )}
-              {onNavigateTaskCenter && (
-                <button
-                  type="button"
-                  className="wbx-btn wbx-btn--sm wbx-btn--ghost pq-drawer__approval-link"
-                  onClick={() => {
-                    onClose();
-                    onNavigateTaskCenter();
-                  }}
-                >
-                  <ExternalLink size={12.5} aria-hidden="true" />
-                  <span>关联任务中心</span>
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-
-        <dl className="pq-drawer__facts">
+        {/* 4. 精致 3×2 满排业务摘要网格（统一字号字重，审批编号已展示在标题中） */}
+        <dl className="pq-drawer__facts pq-drawer__facts--six">
           <div>
             <dt>城市</dt>
             <dd>{task.plan?.city || '待识别'}</dd>
           </div>
           <div>
             <dt>结算周期</dt>
-            <dd className="tabular-nums">
-              {periodRange || '—'}
-            </dd>
+            <dd className="tabular-nums">{periodRange || '—'}</dd>
           </div>
           <div>
             <dt>核算类型</dt>
             <dd>
-              <span className={`pq-type-text is-${typeTone}`}>
-                {payrollModeName(task)}
-                {task.legacy ? ' · 历史' : ''}
-              </span>
-            </dd>
-          </div>
-          <div>
-            <dt>匹配模式</dt>
-            <dd>
-              <span className={`pq-match-pill${task.match_mode === 'id_only' ? ' is-id-only' : ''}`}>
+              <span>{payrollModeName(task)}</span>
+              <span className={`pq-fact-chip${task.match_mode === 'id_only' ? ' is-id-only' : ''}`}>
                 {payrollMatchModeLabel(task.match_mode)}
               </span>
             </dd>
@@ -563,14 +525,14 @@ export function PayrollBatchDetailDrawer({
           </div>
           <div>
             <dt>任务编号</dt>
-            <dd className="tabular-nums flex items-center gap-1.5">
-              <span className="font-mono font-medium text-[var(--wbx-text)]" title={shortTaskId || ''}>
+            <dd className="tabular-nums">
+              <span className="font-mono" title={shortTaskId || ''}>
                 {shortTaskId || '—'}
               </span>
               {shortTaskId && (
                 <button
                   type="button"
-                  className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] text-[var(--wbx-text-muted)] hover:bg-[var(--wbx-surface-hover)] hover:text-[var(--wbx-text)] transition-colors"
+                  className="pq-mini-copy-btn"
                   title={`复制任务编号：${shortTaskId}`}
                   onClick={() => {
                     void copyTextToClipboard(shortTaskId).then(ok => {
@@ -581,17 +543,9 @@ export function PayrollBatchDetailDrawer({
                     });
                   }}
                 >
-                  {copiedTaskId ? <Check size={11} className="text-[var(--wbx-success)]" /> : <Copy size={11} />}
-                  <span>{copiedTaskId ? '已复制' : '复制'}</span>
+                  {copiedTaskId ? <Check size={11.5} className="text-[var(--wbx-success)]" /> : <Copy size={11.5} />}
                 </button>
               )}
-            </dd>
-          </div>
-          <div className="pq-drawer__fact-wide">
-            <dt>申请模板</dt>
-            <dd className="pq-drawer__template" title={task.template_name}>
-              <FileSpreadsheet size={13} aria-hidden="true" />
-              <span>{task.template_name || '—'}</span>
             </dd>
           </div>
         </dl>
@@ -649,9 +603,137 @@ export function PayrollBatchDetailDrawer({
         <div className="pq-drawer__panel" role="tabpanel">
           {activeTab === 'activity' && (
             <div className="pq-drawer__section">
+              {/* 1. 阶段性能总览 */}
+              <div className="pq-perf-strip">
+                <div className="pq-perf-metric">
+                  <span className="pq-perf-metric-label">
+                    <Clock size={12} aria-hidden="true" />
+                    总耗时
+                  </span>
+                  <strong className="pq-perf-metric-val tabular-nums">
+                    {formatDurationCompact(totalElapsedSeconds)}
+                  </strong>
+                </div>
+                <div className="pq-perf-metric">
+                  <span className="pq-perf-metric-label">
+                    <Download size={12} aria-hidden="true" />
+                    资料下载
+                  </span>
+                  <strong className="pq-perf-metric-val tabular-nums">
+                    {formatDurationCompact(downloadSeconds)}
+                  </strong>
+                </div>
+                <div className="pq-perf-metric">
+                  <span className="pq-perf-metric-label">
+                    <Gauge size={12} aria-hidden="true" />
+                    核算生成
+                  </span>
+                  <strong className="pq-perf-metric-val tabular-nums">
+                    {formatDurationCompact(calcSeconds)}
+                  </strong>
+                </div>
+                <div className="pq-perf-metric">
+                  <span className="pq-perf-metric-label">
+                    <FileCheck2 size={12} aria-hidden="true" />
+                    资料清单
+                  </span>
+                  <strong className="pq-perf-metric-val tabular-nums">
+                    {materialManifest.length > 0 ? (
+                      <>
+                        <span className="is-ok">{manifestSummary.success} 成功</span>
+                        {manifestSummary.failed > 0 && (
+                          <span className="is-fail"> · {manifestSummary.failed} 失败</span>
+                        )}
+                        {manifestSummary.skipped > 0 && (
+                          <span className="is-muted"> · {manifestSummary.skipped} 跳过</span>
+                        )}
+                      </>
+                    ) : (
+                      '—'
+                    )}
+                  </strong>
+                </div>
+              </div>
+
+              {/* 2. 资料下载清单表 */}
+              {materialManifest.length > 0 && (
+                <div className="pq-manifest-box">
+                  <div className="pq-manifest-head">
+                    <span className="pq-manifest-title">资料下载与准备清单（{materialManifest.length} 项）</span>
+                  </div>
+                  <div className="pq-manifest-scroll">
+                    <table className="pq-manifest-table">
+                      <thead>
+                        <tr>
+                          <th>资料项</th>
+                          <th>状态</th>
+                          <th>耗时</th>
+                          <th>文件 / 说明</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {materialManifest.map(row => {
+                          const files = Array.from(
+                            new Set((row.groups || []).flatMap(g => g.files || []).filter(Boolean)),
+                          );
+                          const errText =
+                            (row.groups || []).find(g => g.error)?.error ||
+                            (row.status === 'failed' || row.status === 'error' ? row.detail : '');
+                          const isOk = row.status === 'ready' || row.status === 'success';
+                          const isFail = row.status === 'failed' || row.status === 'error';
+                          const isSkip = row.status === 'omitted' || row.status === 'cancelled';
+                          const statusTone = isOk ? 'ok' : isFail ? 'fail' : isSkip ? 'skip' : 'run';
+                          const statusLabel = isOk
+                            ? '下载成功'
+                            : isFail
+                              ? '下载失败'
+                              : row.status === 'omitted'
+                                ? '已跳过'
+                                : row.status === 'cancelled'
+                                  ? '已停止'
+                                  : row.status === 'waiting_login'
+                                    ? '待登录'
+                                    : row.status === 'running' || row.status === 'validating'
+                                      ? '处理中'
+                                      : '待下载';
+                          return (
+                            <tr key={row.key}>
+                              <td className="pq-manifest-name">{row.label}</td>
+                              <td>
+                                <span className={`pq-manifest-pill is-${statusTone}`}>
+                                  {isOk && <CheckCircle2 size={11.5} aria-hidden="true" />}
+                                  {isFail && <XCircle size={11.5} aria-hidden="true" />}
+                                  {!isOk && !isFail && !isSkip && <Loader2 size={11} className="animate-spin" aria-hidden="true" />}
+                                  <span>{statusLabel}</span>
+                                </span>
+                              </td>
+                              <td className="pq-manifest-dur tabular-nums">
+                                {formatDurationCompact(row.elapsed_seconds)}
+                              </td>
+                              <td className="pq-manifest-detail">
+                                {isFail && errText ? (
+                                  <span className="pq-manifest-err" title={errText}>{errText}</span>
+                                ) : files.length > 0 ? (
+                                  <span className="pq-manifest-files" title={files.join('、')}>
+                                    {files.length === 1 ? files[0] : `${files.length} 个文件（${files[0]} 等）`}
+                                  </span>
+                                ) : (
+                                  <span className="pq-manifest-note">{row.detail || '—'}</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* 3. 精简关键节点与异常日志 */}
               <div className="tc-drawer__section-head">
                 <span className="tc-drawer__section-title">
-                  执行时间线与节点追踪（{business.length} 条）
+                  关键节点与异常日志（{business.length} 条）
                 </span>
                 {technical.length > 0 && (
                   <button
@@ -659,7 +741,7 @@ export function PayrollBatchDetailDrawer({
                     className="wbx-btn wbx-btn--sm wbx-btn--ghost"
                     onClick={() => setShowTechnical(prev => !prev)}
                   >
-                    {showTechnical ? '隐藏诊断' : `诊断（${technical.length}）`}
+                    {showTechnical ? '隐藏诊断' : `技术诊断（${technical.length}）`}
                   </button>
                 )}
               </div>
@@ -684,7 +766,7 @@ export function PayrollBatchDetailDrawer({
                   })}
                 </ol>
               ) : (
-                <p className="tc-drawer__empty">任务启动后，此处将实时记录资料拉取、扣款匹配与核算节点。</p>
+                <p className="tc-drawer__empty">暂无关键节点日志，资料下载明细见上方清单。</p>
               )}
 
               {showTechnical && technical.length > 0 && (
@@ -753,7 +835,24 @@ export function PayrollBatchDetailDrawer({
                           : run.status === 'error'
                             ? '失败'
                             : `执行中 ${run.progress ?? 0}%`;
-                      const runLogs = Array.isArray(run.logs) ? run.logs : [];
+                      const rawRunLogs = Array.isArray(run.logs) ? run.logs : [];
+                      const runLogs = filterHighValueLogs(rawRunLogs);
+                      const priceStats = isPrice ? run.stats : null;
+                      const changedRiders = Array.isArray(priceStats?.changed_riders) ? priceStats!.changed_riders! : [];
+                      const handleCopyChangedRiders = async () => {
+                        if (!changedRiders.length) return;
+                        const lines = [
+                          ['团队名称', '骑手ID', '骑手姓名', '变动类型', '原单价', '新单价'].join('\t'),
+                          ...changedRiders.map(r =>
+                            [r.team, r.rider_id, r.rider_name, r.change_type, r.old_price, r.new_price].join('\t'),
+                          ),
+                        ];
+                        const ok = await copyTextToClipboard(lines.join('\n'));
+                        if (ok) {
+                          setCopiedPriceRunId(run.id || String(runIndex));
+                          window.setTimeout(() => setCopiedPriceRunId(null), 1800);
+                        }
+                      };
                       return (
                         <section key={run.id || runIndex} className="pq-post-run-card">
                           <header className="pq-post-run-head">
@@ -780,7 +879,99 @@ export function PayrollBatchDetailDrawer({
                               )}
                             </div>
                           </header>
-                          {run.message && (
+
+                          {/* 价格重刷结构化结果概览与变动明细 */}
+                          {isPrice && priceStats && run.status === 'completed' && (
+                            <div className="pq-price-result">
+                              <div className="pq-price-kpis">
+                                <div className={`pq-price-kpi${(priceStats.riders_filled ?? 0) > 0 ? ' is-ok' : ''}`}>
+                                  <span>补齐无单价</span>
+                                  <strong className="tabular-nums">
+                                    {priceStats.riders_filled ?? 0} 人
+                                    <em> / {priceStats.daily_filled ?? 0} 条</em>
+                                  </strong>
+                                </div>
+                                <div className={`pq-price-kpi${(priceStats.riders_adjusted ?? 0) > 0 ? ' is-accent' : ''}`}>
+                                  <span>调价变更</span>
+                                  <strong className="tabular-nums">
+                                    {priceStats.riders_adjusted ?? 0} 人
+                                    <em> / {priceStats.daily_adjusted ?? 0} 条</em>
+                                  </strong>
+                                </div>
+                                <div className={`pq-price-kpi${(priceStats.remaining_no_price_riders ?? 0) > 0 ? ' is-warn' : ' is-ok'}`}>
+                                  <span>剩余无单价</span>
+                                  <strong className="tabular-nums">{priceStats.remaining_no_price_riders ?? 0} 人</strong>
+                                </div>
+                                <div className="pq-price-kpi">
+                                  <span>阶段耗时</span>
+                                  <strong className="tabular-nums">
+                                    拉取 {formatDurationCompact(priceStats.fetch_seconds)} · 写入 {formatDurationCompact(priceStats.write_seconds)}
+                                  </strong>
+                                </div>
+                              </div>
+
+                              {changedRiders.length > 0 ? (
+                                <div className="pq-price-changes">
+                                  <div className="pq-price-changes-head">
+                                    <span>
+                                      单价变动明细（共 {priceStats.changed_riders_total ?? changedRiders.length} 人
+                                      {(priceStats.changed_riders_total ?? 0) > changedRiders.length
+                                        ? `，展示前 ${changedRiders.length} 人`
+                                        : ''}
+                                      ）
+                                    </span>
+                                    <button
+                                      type="button"
+                                      className="pq-review-copy-mini"
+                                      onClick={() => void handleCopyChangedRiders()}
+                                    >
+                                      {copiedPriceRunId === (run.id || String(runIndex)) ? <Check size={11.5} /> : <Copy size={11.5} />}
+                                      <span>{copiedPriceRunId === (run.id || String(runIndex)) ? '已复制' : '复制明细'}</span>
+                                    </button>
+                                  </div>
+                                  <div className="pq-review-table-scroll">
+                                    <table className="pq-review-table">
+                                      <thead>
+                                        <tr>
+                                          <th>团队名称</th>
+                                          <th>骑手 ID</th>
+                                          <th>骑手姓名</th>
+                                          <th>类型</th>
+                                          <th>单价变化</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody>
+                                        {changedRiders.map((item, idx) => (
+                                          <tr key={`${item.rider_id}-${idx}`}>
+                                            <td className="pq-review-td-team" title={item.team}>{item.team || '—'}</td>
+                                            <td className="pq-review-td-mono tabular-nums">{item.rider_id || '—'}</td>
+                                            <td className="pq-review-td-name">{item.rider_name || '—'}</td>
+                                            <td>
+                                              <span className={`pq-review-tag ${item.change_type === '补齐' ? 'is-green' : 'is-blue'}`}>
+                                                {item.change_type}
+                                              </span>
+                                            </td>
+                                            <td className="pq-price-delta tabular-nums">
+                                              <span className="is-old">{item.old_price}</span>
+                                              <ArrowRight size={11} aria-hidden="true" />
+                                              <span className="is-new">{item.new_price}</span>
+                                            </td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="pq-price-unchanged">
+                                  <CheckCircle2 size={13.5} aria-hidden="true" />
+                                  <span>本次核对全部骑手单价无变化。</span>
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {run.message && (!isPrice || !priceStats || run.status !== 'completed') && (
                             <p className={`pq-post-run-summary is-${runTone}`}>{run.message}</p>
                           )}
                           {runLogs.length > 0 ? (
@@ -805,7 +996,7 @@ export function PayrollBatchDetailDrawer({
                               })}
                             </ol>
                           ) : (
-                            <p className="tc-drawer__empty">暂无详细节点日志。</p>
+                            !priceStats && <p className="tc-drawer__empty">暂无详细节点日志。</p>
                           )}
                         </section>
                       );
@@ -871,7 +1062,7 @@ export function PayrollBatchDetailDrawer({
                 onClick={() => onDownload(task)}
               >
                 <Download size={13} aria-hidden="true" />
-                <span>下载成品包</span>
+                <span>下载工资表</span>
               </button>
             )}
             {retryable && (
