@@ -17,6 +17,7 @@
 数值口径：源附件全部为文本；编号/单量/时长等数值列转为数值，NULL、是/否、不考核
 等保留原文本。
 """
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -267,9 +268,42 @@ def _download_attachment(url, target):
 def _load_table(path, spec, log=None):
     """读取附件为 (header, rows)，附件行数超保护上限时拒绝。
 
+    优先使用 python-calamine（Rust 引擎，比 openpyxl 快 10~20 倍）；不可用时回退 openpyxl。
     附件前可能新增标题/说明行，因此在前 HEADER_SCAN_ROWS 行内按
     日期列和骑手列自动定位表头，而不是固定认为第一行就是表头。
     """
+    path = Path(path)
+    raw_rows = None
+    try:
+        from python_calamine import CalamineWorkbook
+        wb = CalamineWorkbook.from_path(str(path))
+        if wb.sheet_names:
+            raw_rows = wb.get_sheet_by_index(0).to_python()
+    except Exception:
+        raw_rows = None
+
+    if raw_rows is not None:
+        if len(raw_rows) > FILE_ROW_GUARD + HEADER_SCAN_ROWS:
+            raise LighthouseError('附件行数超出保护上限：{}'.format(path.name))
+        prefix = [list(r) for r in raw_rows[:HEADER_SCAN_ROWS]]
+        header_index = None
+        for index, row in enumerate(prefix):
+            values = [str(value).strip() if value is not None else '' for value in row]
+            if spec['date_column'] in values and spec['rider_column'] in values:
+                header_index = index
+                break
+        if header_index is None:
+            header_index = 0
+        header = prefix[header_index] if prefix else []
+        if not header:
+            raise LighthouseError('附件没有数据表头：{}'.format(path.name))
+        if header_index and log:
+            log('[提示] 附件表头位于第 {} 行，已自动定位：{}'.format(header_index + 1, path.name))
+        rows = [list(r) for r in raw_rows[header_index + 1:]]
+        if len(rows) > FILE_ROW_GUARD:
+            raise LighthouseError('附件行数超出保护上限：{}'.format(path.name))
+        return header, rows
+
     book = load_workbook(path, read_only=True)
     try:
         sheet = book[book.sheetnames[0]]
@@ -362,22 +396,61 @@ def collect_notice_rows(session, spec, start, end,
     skipped_notices = 0
     with TemporaryDirectory(prefix='xiaoxiang_notice_') as owned_dir:
         temp_root = Path(temp_dir or owned_dir)
-        for notice in notices:
+        # 1. 并发查询发布窗口内通知详情，快速定位含目标附件的通知（保持原发布时间顺序）
+        def _fetch_detail(notice):
             if cancelled is not None and cancelled.is_set():
                 raise LighthouseError('{}已取消'.format(label))
             detail = xiaoxiang_lighthouse.notice_detail(session, notice['id'], supplier_id)
-            attachments = select_notice_attachments(detail, spec)
-            if not attachments:
-                skipped_notices += 1
-                continue
-            log('[进度] {}：下载 {} 个附件'.format(notice.get('title'), len(attachments)))
+            return notice, select_notice_attachments(detail, spec)
+
+        notice_attachments = []
+        if notices:
+            detail_workers = min(6, len(notices))
+            if detail_workers > 1:
+                with ThreadPoolExecutor(max_workers=detail_workers, thread_name_prefix='xx-notice-detail') as pool:
+                    detail_results = list(pool.map(_fetch_detail, notices))
+            else:
+                detail_results = [_fetch_detail(notices[0])]
+            for notice, attachments in detail_results:
+                if not attachments:
+                    skipped_notices += 1
+                    continue
+                notice_attachments.append((notice, attachments))
+
+        # 2. 并发下载并解析全部命中附件（公网 S3 直链 + calamine 解析），随后严格按通知发布顺序合并去重
+        flat_tasks = [
+            (n_idx, a_idx, notice, attachment)
+            for n_idx, (notice, attachments) in enumerate(notice_attachments)
+            for a_idx, attachment in enumerate(attachments)
+        ]
+
+        def _download_and_parse(task_item):
+            n_idx, a_idx, _notice, attachment = task_item
+            if cancelled is not None and cancelled.is_set():
+                raise LighthouseError('{}已取消'.format(label))
+            target = temp_root / (uuid.uuid4().hex + '.xlsx')
+            _download_attachment(attachment['fileUrl'], target)
+            rows_header, rows = _load_table(target, spec, log)
+            return n_idx, a_idx, attachment, rows_header, rows
+
+        parsed_by_notice = {}
+        if flat_tasks:
+            for notice, attachments in notice_attachments:
+                log('[进度] {}：下载 {} 个附件'.format(notice.get('title'), len(attachments)))
+            dl_workers = min(4, len(flat_tasks))
+            if dl_workers > 1:
+                with ThreadPoolExecutor(max_workers=dl_workers, thread_name_prefix='xx-notice-dl') as pool:
+                    parsed_items = list(pool.map(_download_and_parse, flat_tasks))
+            else:
+                parsed_items = [_download_and_parse(flat_tasks[0])]
+            for n_idx, a_idx, attachment, rows_header, rows in parsed_items:
+                parsed_by_notice.setdefault(n_idx, []).append((a_idx, attachment, rows_header, rows))
+
+        for n_idx, (notice, _attachments) in enumerate(notice_attachments):
+            if cancelled is not None and cancelled.is_set():
+                raise LighthouseError('{}已取消'.format(label))
             notice_rows = {}
-            for attachment in attachments:
-                if cancelled is not None and cancelled.is_set():
-                    raise LighthouseError('{}已取消'.format(label))
-                target = temp_root / (uuid.uuid4().hex + '.xlsx')
-                _download_attachment(attachment['fileUrl'], target)
-                rows_header, rows = _load_table(target, spec, log)
+            for _a_idx, attachment, rows_header, rows in sorted(parsed_by_notice.get(n_idx, []), key=lambda x: x[0]):
                 if spec['date_column'] not in rows_header or spec['rider_column'] not in rows_header:
                     log('[跳过] {}（附件缺少关键列）'.format(attachment['fileName']))
                     continue

@@ -163,6 +163,7 @@ export const DualRailSidebar = React.memo(function DualRailSidebar({
     if (id === 'rider_archive') return <UserSearch size={15.5} />;
     if (id === 'price_archive') return <Tag size={15.5} />;
     if (id === 'overdue_review') return <CalendarClock size={15.5} />;
+    if (id === 'price_task') return <FileSpreadsheet size={15.5} />;
     if (id === 'fengshen_waybill') return <FileSpreadsheet size={15.5} />;
     if (id === 'fengshen_detail') return <FolderKanban size={15.5} />;
     if (id === 'fengshen_violations') return <FileWarning size={15.5} />;

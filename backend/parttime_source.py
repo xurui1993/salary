@@ -123,6 +123,21 @@ class TemplatePlan:
     cycle: str
     template: str
     applicants: int
+    display_start: str = ""
+    display_end: str = ""
+
+
+def dominant_period(pairs):
+    """统计每条申请记录的 (开始日期, 结束日期) 频次，返回人数最多的周期；并列时取结束日期更晚、再取开始日期更晚者。"""
+    from collections import Counter
+    counts = Counter()
+    for s, e in pairs:
+        if s is None or e is None:
+            continue
+        counts[(s, e)] += 1
+    if not counts:
+        return None, None
+    return max(counts.items(), key=lambda kv: (kv[1], kv[0][1], kv[0][0]))[0]
 
 
 def read_template(path, cities=None, require_agency=True):
@@ -173,6 +188,9 @@ def _read_template_checked(path, cities, require_agency):
         if len({r[0] for r in records}) != 1 or len({r[1] for r in records}) != 1:
             raise SourceError("一个 template 只能包含一个业务城市和一个结算类型")
         start, end = min(r[2] for r in records), max(r[3] for r in records)
+        dom_start, dom_end = dominant_period((r[2], r[3]) for r in records)
+        disp_start = (dom_start or start).isoformat()
+        disp_end = (dom_end or end).isoformat()
         if start.strftime("%Y-%m") != end.strftime("%Y-%m"):
             raise SourceError("一个 template 的结算周期不能跨月")
         city = records[0][0]
@@ -180,7 +198,7 @@ def _read_template_checked(path, cities, require_agency):
         if require_agency and not re.fullmatch(r"\d{1,20}", agency):
             raise SourceError(f"业务城市 {city} 未配置固定物流合作商编号")
         return TemplatePlan(city, agency, start.isoformat(), end.isoformat(), start.strftime("%Y-%m"),
-                            records[0][1], Path(path).name, len(records))
+                            records[0][1], Path(path).name, len(records), disp_start, disp_end)
     finally:
         workbook.close()
 

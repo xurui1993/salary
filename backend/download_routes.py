@@ -310,3 +310,26 @@ def raw_bundle(run_id: str, request: Request):
         path.unlink(missing_ok=True);raise
     return FileResponse(path,filename=filename,media_type='application/zip',headers={'Cache-Control':'no-store'},
                         background=BackgroundTask(path.unlink,missing_ok=True))
+
+
+@router.get('/runs/{run_id}/raw-sources')
+def raw_sources(run_id: str, request: Request):
+    from download_records import list_run_raw_sources
+    user, owner = _authorized(request, run_id)
+    items = _call(lambda: list_run_raw_sources(get_manager(), owner, run_id))
+    return {
+        'run_id': run_id,
+        'sources': [
+            {k: item[k] for k in ('id', 'label', 'name', 'bytes', 'elapsed_seconds', 'status')}
+            for item in items
+        ],
+    }
+
+
+@router.get('/runs/{run_id}/raw-sources/{source_id}')
+def raw_source_file(run_id: str, source_id: str, request: Request):
+    from download_records import get_run_raw_source_file
+    user, owner = _authorized(request, run_id)
+    path, filename = _call(lambda: get_run_raw_source_file(get_manager(), owner, run_id, source_id))
+    audit_event(user, 'download.raw_source', run_id)
+    return FileResponse(path, filename=filename, media_type='application/octet-stream', headers={'Cache-Control': 'no-store'})

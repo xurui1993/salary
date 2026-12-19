@@ -53,14 +53,45 @@ def material_log_changes(materials, previous):
     return messages, current
 
 
+DATASET_TO_ITEM = {
+    'lcmdr_part_price': 'lanorange_part_price',
+    'rider_daily': 'delivery_fee',
+    'rider_order_detail': 'rider_orders',
+    'baize_employees': 'payment_binding',
+}
+
+
+def _item_recorded_files(value):
+    names = []
+    if not isinstance(value, dict):
+        return names
+    raw_files = value.get('files')
+    if isinstance(raw_files, list):
+        for entry in raw_files:
+            name = entry.get('file') if isinstance(entry, dict) else entry
+            if name:
+                names.append(str(name))
+    if value.get('file'):
+        names.append(str(value['file']))
+    return list(dict.fromkeys(names))
+
+
 def material_progress(state, runs):
     from download_service import GENERATOR_DEPENDENCIES
     latest = {}
+    grouped_pairs = {}
     for run in runs:
         scope = state.get('job_scopes', {}).get(run['id'], 'normal')
         for item in run['items']:
-            mapped = 'lanorange_part_price' if item['dataset'] == 'lcmdr_part_price' else item['dataset']
+            mapped = DATASET_TO_ITEM.get(item['dataset'], item['dataset'])
             latest[(scope, mapped)] = (run, item)
+            slice_key = (
+                item.get('dataset'),
+                item.get('city', ''),
+                item.get('start', ''),
+                item.get('end', ''),
+            )
+            grouped_pairs.setdefault((scope, mapped), {})[slice_key] = (run, item)
     result = []
     relaxed=state.get('input_policy')=='readable_delivery_v1'
     for kind, value in state['items'].items():
@@ -69,10 +100,23 @@ def material_progress(state, runs):
         elif state.get('include_separation') and kind != 'lanorange_part_price': scopes += state.get('separation_agencies', [])
         groups = []
         for scope in scopes:
-            pair = latest.get((scope, kind))
-            if not pair: continue
-            run, item = pair
-            status = item['status']
+            pair_map = grouped_pairs.get((scope, kind))
+            if not pair_map: continue
+            entries = list(pair_map.values())
+            run, item = entries[-1]
+            sub_statuses = [e_item['status'] for _, e_item in entries]
+            if any(s in ('error', 'interrupted') for s in sub_statuses):
+                status = next(s for s in sub_statuses if s in ('error', 'interrupted'))
+            elif any(s == 'waiting_login' for s in sub_statuses):
+                status = 'waiting_login'
+            elif any(s == 'running' for s in sub_statuses):
+                status = 'running'
+            elif all(s == 'success' for s in sub_statuses):
+                status = 'success'
+            elif any(s == 'cancelled' for s in sub_statuses):
+                status = 'cancelled'
+            else:
+                status = item['status']
             phase = 'queued' if status == 'queued' else item.get('phase') or run.get('phase') or status
             detail = PHASES.get(phase, '正在处理' if status=='running' else '待下载')
             sources = ('rider_detail','receive_account','rider_info','baize_employees') if kind=='payment_binding' else GENERATOR_DEPENDENCIES.get(kind, [])
@@ -84,13 +128,35 @@ def material_progress(state, runs):
                 detail = '等待来源平台登录' if waiting else '正在准备关联来源资料'
             if status=='queued' and run.get('status')=='waiting_login':
                 status='waiting_login';detail='等待来源平台登录'
-            item_elapsed = item.get('elapsed_seconds')
+            sub_elapsed = [e_item.get('elapsed_seconds') for _, e_item in entries if isinstance(e_item.get('elapsed_seconds'), (int, float))]
+            item_elapsed = round(sum(sub_elapsed), 2) if sub_elapsed else None
+            seen_runs = set()
+            group_files = []
+            for e_run, e_item in entries:
+                rid = e_run.get('id')
+                ds_candidates = {kind, e_item.get('dataset')}
+                if (rid, e_item.get('dataset')) in seen_runs:
+                    continue
+                seen_runs.add((rid, e_item.get('dataset')))
+                for f in e_run.get('files', []):
+                    if f.get('dataset') in ds_candidates and not f.get('artifact_role') and f.get('name'):
+                        group_files.append(f['name'])
+            group_files = list(dict.fromkeys(group_files))
+            group_err = next((e_item.get('error', '') for _, e_item in entries if e_item.get('error')), '')
             groups.append({'scope':scope,'label':'普通资料' if scope=='normal' else '取分离资料','status':status,'detail':detail,
-                           'error':item.get('error',''),'elapsed_seconds':item_elapsed,
-                           'files':[f['name'] for f in run.get('files',[]) if f['dataset'] in (kind, item.get('dataset')) and not f.get('artifact_role') and f.get('name')]})
+                           'error':group_err,'elapsed_seconds':item_elapsed,
+                           'files':group_files})
         statuses = [g['status'] for g in groups]
         elapsed_values = [g['elapsed_seconds'] for g in groups if isinstance(g.get('elapsed_seconds'), (int, float))]
         row_elapsed = round(sum(elapsed_values), 2) if elapsed_values else None
+        if not any(g.get('files') for g in groups):
+            recorded_files = _item_recorded_files(value)
+            if recorded_files:
+                if groups:
+                    groups[0]['files'] = recorded_files
+                else:
+                    groups = [{'scope':'normal','label':'普通资料','status':'success' if value.get('status')=='ready' else value.get('status','pending'),
+                               'detail':'','error':value.get('error',''),'elapsed_seconds':None,'files':recorded_files}]
         verified = value['status']=='ready'
         if verified: status='ready';detail='已下载并校验'
         elif value['status']=='omitted': status='omitted';detail=value.get('note') or '原批次未提供'

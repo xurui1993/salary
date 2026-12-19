@@ -321,7 +321,7 @@ warnings.filterwarnings("ignore", category=UserWarning)
 logger = logging.getLogger(__name__)
 
 class DataCleaner:
-    def __init__(self, waybill_path, bad_unit_path, issue_rules=None):
+    def __init__(self, waybill_path, bad_unit_path, issue_rules=None, city=None):
         # 处理逻辑：类实例对象的属性及配置初始化构建
         self.waybill_data = pd.read_excel(waybill_path,engine="openpyxl",converters={"运单id":str,"订单号":str})
         self.bad_unit_data = pd.read_excel(bad_unit_path,converters={"运单号":str})
@@ -330,10 +330,11 @@ class DataCleaner:
                             ( self.bad_unit_data["违规状态"]!="不成立") &
                             ( self.bad_unit_data["申诉状态"]!="申诉成功")]
         self.issue_rules = issue_rules
+        self.city = str(city or "").strip()
         self.rule_warnings = set()
 
     @classmethod
-    def from_frames(cls, waybills, violations, *, copy=True, issue_rules=None):
+    def from_frames(cls, waybills, violations, *, copy=True, issue_rules=None, city=None):
         cleaner = cls.__new__(cls)
         cleaner.waybill_data = waybills.copy() if copy else waybills
         cleaner.bad_unit_data = violations.copy() if copy else violations
@@ -342,6 +343,7 @@ class DataCleaner:
             (cleaner.bad_unit_data["违规状态"] != "不成立") &
             (cleaner.bad_unit_data["申诉状态"] != "申诉成功")]
         cleaner.issue_rules = issue_rules
+        cleaner.city = str(city or "").strip()
         cleaner.rule_warnings = set()
         return cleaner
 
@@ -472,9 +474,35 @@ class DataCleaner:
         return complaints_data
     
     def loginfo(self):#物流责
-        # 处理逻辑：日志输出及前端进度条回调事件生成
-        loginfo_data = self.bad_unit_data[self.bad_unit_data["违规分类"]=="取消"]
-        return loginfo_data   
+        # 处理逻辑：物流责筛选；三亚城市排除平台商家名称含肯德基或麦当劳的订单（不考核）
+        loginfo_data = self.bad_unit_data[self.bad_unit_data["违规分类"] == "取消"]
+        if self.city == "三亚" and not loginfo_data.empty:
+            if (
+                self.waybill_data is not None
+                and "平台商家名称" in self.waybill_data.columns
+                and "运单id" in self.waybill_data.columns
+                and "运单号" in loginfo_data.columns
+            ):
+                merchant_series = self.waybill_data["平台商家名称"].fillna("").astype(str)
+                excluded_waybill_ids = set(
+                    self.waybill_data.loc[
+                        merchant_series.str.contains("肯德基|麦当劳", regex=True, na=False),
+                        "运单id",
+                    ]
+                    .dropna()
+                    .astype(str)
+                    .str.strip()
+                )
+                if excluded_waybill_ids:
+                    before = len(loginfo_data)
+                    loginfo_data = loginfo_data.loc[
+                        ~loginfo_data["运单号"].fillna("").astype(str).str.strip().isin(excluded_waybill_ids)
+                    ]
+                    logger.info(
+                        "三亚物流责排除肯德基/麦当劳订单：%d -> %d（剔除 %d 条）",
+                        before, len(loginfo_data), before - len(loginfo_data),
+                    )
+        return loginfo_data
 
     def notpunctual(self):#不准时
         # 处理逻辑：基础筛选 + 用户配置的排除/计入条件（默认配置与原写死逻辑一致）

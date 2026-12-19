@@ -353,6 +353,7 @@ class ReportHttpCollector:
                     "snapshot_only": True, "status": "preparing", "files": []}
         path = raw / "manifest.json"
         atomic_json(path, manifest)
+        t0 = time.monotonic()
         phase, submission = "preparing", "not_submitted"
         try:
             # A scope mismatch right after a city switch is a transient
@@ -392,6 +393,7 @@ class ReportHttpCollector:
             if destination.exists():
                 raise BillCollectionError("本次月度账单文件已存在，未覆盖")
             temporary.rename(destination)
+            self._record_file_timing(raw, destination.name, t0)
             manifest.update(status="success", files=[{"path": destination.name, **proof}])
             atomic_json(path, manifest)
             self.log("[完成] 月度 UB 账单已通过接口下载并校验")
@@ -406,9 +408,22 @@ class ReportHttpCollector:
     def _count(self, request, created=False, product_id=None):
         if getattr(self.client, "current_agency", None) != request.agency_id:
             self.client.assert_city(request.agency_id)
-        return query_count(self.client.request_json("POST", QUERY_URL,
-                           body=order_body(request, created=created, product_id=product_id)),
-                           request.agency_id)
+        body = order_body(request, created=created, product_id=product_id)
+        # 风神切城后，运单查询微服务会话偶尔滞后于 INIT_URL 1~2 秒；QUERY_URL 为纯只读接口，
+        # 首次命中非目标城市时等待并重新确认城市后再试，持续不符仍严格报错。
+        max_attempts = 4
+        for attempt in range(max_attempts):
+            try:
+                return query_count(
+                    self.client.request_json("POST", QUERY_URL, body=body),
+                    request.agency_id,
+                )
+            except BillCollectionError as exc:
+                if "非目标城市" not in str(exc) or attempt >= max_attempts - 1:
+                    raise
+                self.client.cancelled.wait(1.0 + attempt * 0.5)
+                self.client.checkpoint()
+                self.client.select_city(request.agency_id)
 
     def _daily_counts(self, request, created=False, product_id=None):
         result = {}
@@ -523,7 +538,29 @@ class ReportHttpCollector:
             raise BillCollectionError("运单批次查询为空但逐日查询非空，已停止导出")
         return {"expected_waybills_by_date": counts, "expected_waybills": total}
 
+    @staticmethod
+    def _write_file_timing(raw, filename, elapsed_seconds):
+        elapsed = round(max(0.0, float(elapsed_seconds)), 2)
+        timing_path = Path(raw) / ".file_timings.json"
+        try:
+            existing = json.loads(timing_path.read_text(encoding="utf-8")) if timing_path.is_file() else {}
+            if not isinstance(existing, dict):
+                existing = {}
+        except (OSError, ValueError):
+            existing = {}
+        existing[str(filename)] = elapsed
+        try:
+            atomic_json(timing_path, existing)
+        except OSError:
+            pass
+        return elapsed
+
+    @classmethod
+    def _record_file_timing(cls, raw, filename, started_monotonic):
+        return cls._write_file_timing(raw, filename, time.monotonic() - started_monotonic)
+
     def _waybills(self, request, raw, state, created=False, time_basis=None, product_id=None, prepared=None):
+        t0 = time.monotonic()
         basis = time_basis or ("tracking_created" if created else "tracking_finish")
         dates_created = basis == "tracking_created"
         prepared = prepared or self._prepare_counts(request, dates_created, product_id)
@@ -535,8 +572,10 @@ class ReportHttpCollector:
                 from waybill_workbook import WAYBILL_TITLES
             else:
                 from order_sources import WAYBILL_COLUMNS
-            return self._empty(raw, "waybills_created_empty.csv" if created else "waybills_empty.csv",
-                               WAYBILL_TITLES if created else WAYBILL_COLUMNS)
+            empty_name = "waybills_created_empty.csv" if created else "waybills_empty.csv"
+            info = self._empty(raw, empty_name, WAYBILL_TITLES if created else WAYBILL_COLUMNS)
+            self._record_file_timing(raw, empty_name, t0)
+            return info
         baseline = self._tasks()
         atomic_json(raw / "http_baseline.json", {"task_ids": [str(row["id"]) for row in baseline]})
         self.client.assert_city(request.agency_id)
@@ -589,11 +628,13 @@ class ReportHttpCollector:
                         state["live_day_snapshot"] = snapshot
                         atomic_json(raw / "query_state.json", {"status": "success", "agency_id": request.agency_id,
                                     "start": request.start, "end": request.end, **state})
+                    self._record_file_timing(raw, Path(file).name, t0)
                     return file_info(file)
             self._wait(deadline, started)
         raise HttpTransportError("本批运单生成超时，已保留原任务编号", "waiting_export", "submitted")
 
     def _violations(self, request, raw, state):
+        t0 = time.monotonic()
         first, last = request.timestamps
         body = {"params": {"request": {"violationStartTime": first,
                                       "violationEndTime": last, "appealStatus": []}}}
@@ -610,10 +651,14 @@ class ReportHttpCollector:
         url = nested_value(payload, ["result", "data", "fileUrl"])
         if url == "":
             from order_sources import VIOLATION_COLUMNS
-            return self._empty(raw, "violations_empty.csv", VIOLATION_COLUMNS)
+            info = self._empty(raw, "violations_empty.csv", VIOLATION_COLUMNS)
+            self._record_file_timing(raw, "violations_empty.csv", t0)
+            return info
         state["failure_phase"] = "downloading"
         self.log("[下载] 正在获取本批服务奖惩原始文件")
-        return file_info(self._download_order_file(url, raw / "violations.csv"))
+        file = self._download_order_file(url, raw / "violations.csv")
+        self._record_file_timing(raw, Path(file).name, t0)
+        return file_info(file)
 
     @staticmethod
     def _order_manifest(request):
@@ -632,11 +677,29 @@ class ReportHttpCollector:
 
     def _success(self, item, files):
         manifest, state = item["manifest"], item["state"]
+        timings = item.get("timings", {})
+        file_timings = {}
+        if "waybills" in files:
+            wb_name = files["waybills"]["path"]
+            wb_secs = item.get("waybill_elapsed_seconds")
+            if wb_secs is None:
+                wb_secs = sum(
+                    float(timings.get(k, 0.0))
+                    for k in ("counts", "baseline", "submit", "poll", "download")
+                )
+            file_timings[wb_name] = self._write_file_timing(item["directory"], wb_name, wb_secs)
+        if "violations" in files:
+            vl_name = files["violations"]["path"]
+            vl_secs = timings.get("violations")
+            if vl_secs is not None:
+                file_timings[vl_name] = self._write_file_timing(item["directory"], vl_name, vl_secs)
         manifest.update(status="success", files={key: info["path"] for key, info in files.items()},
                         file_checks=files, task_id=state.get("task_id"),
                         expected_waybills=state.get("expected_waybills"),
                         expected_waybills_by_date=state.get("expected_waybills_by_date"),
-                        timings={key: round(value, 3) for key, value in item["timings"].items()})
+                        timings={key: round(value, 3) for key, value in timings.items()})
+        if file_timings:
+            manifest["file_timings"] = file_timings
         if "count_basis" in state:
             manifest["count_basis"] = state["count_basis"]
         if "live_day_snapshot" in state:
@@ -714,6 +777,7 @@ class ReportHttpCollector:
 
     def _prepare_batch(self, item, counts_info, include_violations):
         request, directory, state = item["request"], item["directory"], item["state"]
+        item.setdefault("waybill_started_at", time.monotonic())
         try:
             pending_days = list(counts_info.get("pending_days", ()))
             item["pending_days"] = pending_days
@@ -938,6 +1002,8 @@ class ReportHttpCollector:
                 state, directory / "waybills.xlsx", with_info=True, with_rows=True,
                 agency_id=request.agency_id)
             self._mark(item, "download", time.perf_counter() - started)
+            if "waybill_started_at" in item:
+                item["waybill_elapsed_seconds"] = round(max(0.0, time.monotonic() - item["waybill_started_at"]), 2)
             item["waybill_info"] = waybill_info
             self._apply_waybill_count_proof(item, xlsx_rows)
             self._finish_daily_counts(item)
@@ -1032,6 +1098,10 @@ class ReportHttpCollector:
                     downloading.pop(index)
                     self._record_source_download_seconds(dl_seconds)
                     self._mark(item, "download", total_dl_seconds)
+                    if "waybill_started_at" in item:
+                        item["waybill_elapsed_seconds"] = round(
+                            max(0.0, time.monotonic() - item["waybill_started_at"]), 2
+                        )
                     item["waybill_info"] = waybill_info
                     self._apply_waybill_count_proof(item, xlsx_rows)
                     progressed = True

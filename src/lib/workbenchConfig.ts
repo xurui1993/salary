@@ -143,6 +143,7 @@ export const SUBMODULE_CATALOG: SubmoduleCatalogItem[] = [
   { id: 'report:rider_archive', groupId: 'reports', defaultLabel: '骑手档案', hint: '查询通道 · 蓝橙查询' },
   { id: 'report:price_archive', groupId: 'reports', defaultLabel: '价格档案', hint: '查询通道 · 蓝橙查询' },
   { id: 'report:overdue_review', groupId: 'reports', defaultLabel: '超期提审', hint: '查询通道 · 蓝橙查询' },
+  { id: 'report:price_task', groupId: 'reports', defaultLabel: '任务价格', hint: '查询通道 · 蓝橙查询' },
   { id: 'report:fengshen_waybill', groupId: 'reports', defaultLabel: '运单数据（新）', hint: '查询通道 · 风神查询' },
   { id: 'report:fengshen_detail', groupId: 'reports', defaultLabel: '数据详情', hint: '查询通道 · 风神查询' },
   { id: 'report:fengshen_violations', groupId: 'reports', defaultLabel: '服务奖惩', hint: '查询通道 · 风神查询' },

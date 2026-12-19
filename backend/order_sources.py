@@ -22,7 +22,7 @@ WAYBILL_COLUMNS = {
     "订单来源", "超平台期望送达时长", "是否超骑手T", "骑手考核时间",
     "是否超用户T", "用户期望时间",
 }
-OPTIONAL_WAYBILL_COLUMNS = {"是否二呼单"}
+OPTIONAL_WAYBILL_COLUMNS = {"是否二呼单", "平台商家名称"}
 VIOLATION_COLUMNS = {
     "违规编号", "违规时间", "运单号", "团队名称", "骑手ID", "骑手名称",
     "违规分类", "违规类型", "违规原因", "违规状态", "申诉状态", "处罚",
@@ -400,7 +400,8 @@ def prepare_order_files(downloads, raw, inputs, plan, batches, selected_kinds=No
     if any(value not in ("是", "否") for value in orders["欺诈是否成立"]):
         raise BillCollectionError("欺诈是否成立出现未确认状态，核算已停止")
     cleaner = DataCleaner.from_frames(orders, penalties, copy=False,
-                                      issue_rules=(issue_rules or {}).get(plan.city))
+                                      issue_rules=(issue_rules or {}).get(plan.city),
+                                      city=plan.city)
     # 问题单汇总依然需要在内存识别欺诈运单，避免把同一运单重复列入问题单。
     kinds = cleaner.run(issue_types(plan.city) if include_violations else ["欺诈单"])
     service_excluded_rows = len(penalties) - len(cleaner.bad_unit_data)
@@ -514,8 +515,255 @@ def _prepare_xlsx_column(series):
     return converted
 
 
+def _xlsx_col_letter(col_idx):
+    """0-based column index -> Excel column letter (0->A, 25->Z, 26->AA)."""
+    result = []
+    n = col_idx + 1
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        result.append(chr(ord("A") + rem))
+    return "".join(reversed(result))
+
+
+_BOARD_SHORT_NAMES = {
+    "不准时单": "准时",
+    "准时单": "准时",
+    "物流责取消单": "物流责",
+    "物流责": "物流责",
+    "差评单": "差评",
+    "差评": "差评",
+    "投诉单": "投诉",
+    "投诉": "投诉",
+}
+
+
+def _board_short_label(sheet_name):
+    text = str(sheet_name or "").strip()
+    if text in _BOARD_SHORT_NAMES:
+        return _BOARD_SHORT_NAMES[text]
+    return text[:-1] if len(text) > 2 and text.endswith("单") else text
+
+
+def _append_exclusion_columns(details):
+    """为每个问题单明细子表末尾追加「是否剔除」「剔除原因」两列。"""
+    augmented = []
+    for name, frame in details:
+        df = frame.copy()
+        for col in ("是否剔除", "剔除原因"):
+            if col not in df.columns:
+                df[col] = None
+        augmented.append((name, df))
+    return augmented
+
+
+def _display_text_width(text):
+    """估算 Excel 列宽（中文/全角按 2.1 字符，ASCII 按 1.05 字符）。"""
+    width = 0.0
+    for ch in str(text or ""):
+        width += 2.1 if ord(ch) > 127 else 1.05
+    return width
+
+
+def _write_exclusion_board_sheet(workbook, details):
+    """在第 1 个子表写入带实时公式的「剔除看板」（严格按截图配色、边框与自适应列宽生成）。"""
+    ws = workbook.add_worksheet("剔除看板")
+    if not details:
+        return
+
+    sheet_metas = []
+    all_teams = set()
+    for sheet_name, frame in details:
+        headers = [str(c) for c in frame.columns]
+        site_col_idx = None
+        for candidate in ("团队名称", "站点名称"):
+            if candidate in headers:
+                site_col_idx = headers.index(candidate)
+                break
+        flag_col_idx = headers.index("是否剔除") if "是否剔除" in headers else len(headers) - 2
+        team_counts = {}
+        if site_col_idx is not None and not frame.empty:
+            col_series = frame.iloc[:, site_col_idx]
+            for val in col_series.tolist():
+                if val is None or val is pd.NA:
+                    continue
+                t = str(val).strip()
+                if not t or t.lower() == "nan":
+                    continue
+                all_teams.add(t)
+                team_counts[t] = team_counts.get(t, 0) + 1
+        sheet_metas.append({
+            "sheet_name": sheet_name,
+            "label": _board_short_label(sheet_name),
+            "site_col_letter": _xlsx_col_letter(site_col_idx if site_col_idx is not None else 0),
+            "flag_col_letter": _xlsx_col_letter(max(0, flag_col_idx)),
+            "team_counts": team_counts,
+            "total_rows": sum(team_counts.values()),
+        })
+
+    teams = sorted(all_teams)
+    n = len(sheet_metas)
+
+    base_font = {
+        "font_name": "微软雅黑",
+        "font_size": 10,
+        "font_color": "#000000",
+        "border": 1,
+        "border_color": "#000000",
+        "align": "center",
+        "valign": "vcenter",
+    }
+    fmt_team_hdr = workbook.add_format({**base_font, "bold": True, "bg_color": "#FFC000", "right": 2})
+    fmt_ratio_hdr = workbook.add_format({**base_font, "bold": True, "bg_color": "#FFFF00"})
+    fmt_total_hdr = workbook.add_format({**base_font, "bold": True, "bg_color": "#5B9BD5"})
+    fmt_excl_hdr = workbook.add_format({**base_font, "bold": True, "bg_color": "#9BC2E6"})
+
+    # 区块边界加粗竖线（与截图 3 一致：A|B..E|F..I|J..M）
+    def _cell_fmt(bg=None, bold=False, num_format=None, left_med=False, right_med=False, top_med=False):
+        props = {**base_font}
+        if bg:
+            props["bg_color"] = bg
+        if bold:
+            props["bold"] = True
+        if num_format:
+            props["num_format"] = num_format
+        if left_med:
+            props["left"] = 2
+        if right_med:
+            props["right"] = 2
+        if top_med:
+            props["top"] = 2
+        return workbook.add_format(props)
+
+    fmt_team_cell = _cell_fmt(right_med=True)
+    fmt_pct_cell = _cell_fmt(num_format="0.00%")
+    fmt_pct_cell_l = _cell_fmt(num_format="0.00%", left_med=True)
+    fmt_pct_cell_r = _cell_fmt(num_format="0.00%", right_med=True)
+    fmt_pct_cell_lr = _cell_fmt(num_format="0.00%", left_med=True, right_med=True)
+    fmt_int_cell = _cell_fmt(num_format="0")
+    fmt_int_cell_l = _cell_fmt(num_format="0", left_med=True)
+    fmt_int_cell_r = _cell_fmt(num_format="0", right_med=True)
+    fmt_int_cell_lr = _cell_fmt(num_format="0", left_med=True, right_med=True)
+
+    fmt_sum_label = _cell_fmt(bg="#00B0F0", bold=True, right_med=True, top_med=True)
+    fmt_sum_pct = _cell_fmt(bg="#00B0F0", bold=True, num_format="0.00%", top_med=True)
+    fmt_sum_pct_l = _cell_fmt(bg="#00B0F0", bold=True, num_format="0.00%", left_med=True, top_med=True)
+    fmt_sum_pct_r = _cell_fmt(bg="#00B0F0", bold=True, num_format="0.00%", right_med=True, top_med=True)
+    fmt_sum_pct_lr = _cell_fmt(bg="#00B0F0", bold=True, num_format="0.00%", left_med=True, right_med=True, top_med=True)
+    fmt_sum_int = _cell_fmt(bg="#00B0F0", bold=True, num_format="0", top_med=True)
+    fmt_sum_int_l = _cell_fmt(bg="#00B0F0", bold=True, num_format="0", left_med=True, top_med=True)
+    fmt_sum_int_r = _cell_fmt(bg="#00B0F0", bold=True, num_format="0", right_med=True, top_med=True)
+    fmt_sum_int_lr = _cell_fmt(bg="#00B0F0", bold=True, num_format="0", left_med=True, right_med=True, top_med=True)
+
+    def _pick_edge(i, normal, left, right, both):
+        if n == 1:
+            return both
+        if i == 0:
+            return left
+        if i == n - 1:
+            return right
+        return normal
+
+    # 1. 双行合并表头
+    ws.merge_range(0, 0, 1, 0, "团队名称", fmt_team_hdr)
+    if n == 1:
+        ws.write(0, 1, "剔除比例", _cell_fmt(bg="#FFFF00", bold=True, left_med=True, right_med=True))
+        ws.write(0, 1 + n, "问题单总数量", _cell_fmt(bg="#5B9BD5", bold=True, left_med=True, right_med=True))
+        ws.write(0, 1 + 2 * n, "剔除数量", _cell_fmt(bg="#9BC2E6", bold=True, left_med=True, right_med=True))
+    else:
+        ws.merge_range(0, 1, 0, n, "剔除比例", _cell_fmt(bg="#FFFF00", bold=True, left_med=True, right_med=True))
+        ws.merge_range(0, 1 + n, 0, 2 * n, "问题单总数量", _cell_fmt(bg="#5B9BD5", bold=True, left_med=True, right_med=True))
+        ws.merge_range(0, 1 + 2 * n, 0, 3 * n, "剔除数量", _cell_fmt(bg="#9BC2E6", bold=True, left_med=True, right_med=True))
+
+    for i, meta in enumerate(sheet_metas):
+        ws.write(1, 1 + i, meta["label"], _pick_edge(
+            i, fmt_ratio_hdr,
+            _cell_fmt(bg="#FFFF00", bold=True, left_med=True),
+            _cell_fmt(bg="#FFFF00", bold=True, right_med=True),
+            _cell_fmt(bg="#FFFF00", bold=True, left_med=True, right_med=True),
+        ))
+        ws.write(1, 1 + n + i, meta["label"], _pick_edge(
+            i, fmt_total_hdr,
+            _cell_fmt(bg="#5B9BD5", bold=True, left_med=True),
+            _cell_fmt(bg="#5B9BD5", bold=True, right_med=True),
+            _cell_fmt(bg="#5B9BD5", bold=True, left_med=True, right_med=True),
+        ))
+        ws.write(1, 1 + 2 * n + i, meta["label"], _pick_edge(
+            i, fmt_excl_hdr,
+            _cell_fmt(bg="#9BC2E6", bold=True, left_med=True),
+            _cell_fmt(bg="#9BC2E6", bold=True, right_med=True),
+            _cell_fmt(bg="#9BC2E6", bold=True, left_med=True, right_med=True),
+        ))
+
+    # 2. 各站点明细行（公式 + 缓存值）
+    for r_offset, team in enumerate(teams):
+        row_idx = 2 + r_offset
+        excel_row = row_idx + 1
+        ws.set_row(row_idx, 19)
+        ws.write(row_idx, 0, team, fmt_team_cell)
+        for i, meta in enumerate(sheet_metas):
+            quoted_sheet = "'" + meta["sheet_name"].replace("'", "''") + "'"
+            site_col = meta["site_col_letter"]
+            flag_col = meta["flag_col_letter"]
+            tot_col = _xlsx_col_letter(1 + n + i)
+            exc_col = _xlsx_col_letter(1 + 2 * n + i)
+            cached_tot = meta["team_counts"].get(team, 0)
+
+            ws.write_formula(
+                row_idx, 1 + i,
+                f"=IFERROR({exc_col}{excel_row}/{tot_col}{excel_row},0)",
+                _pick_edge(i, fmt_pct_cell, fmt_pct_cell_l, fmt_pct_cell_r, fmt_pct_cell_lr),
+                0.0,
+            )
+            ws.write_formula(
+                row_idx, 1 + n + i,
+                f"=COUNTIF({quoted_sheet}!${site_col}:${site_col},$A{excel_row})",
+                _pick_edge(i, fmt_int_cell, fmt_int_cell_l, fmt_int_cell_r, fmt_int_cell_lr),
+                cached_tot,
+            )
+            ws.write_formula(
+                row_idx, 1 + 2 * n + i,
+                f'=COUNTIFS({quoted_sheet}!${site_col}:${site_col},$A{excel_row},{quoted_sheet}!${flag_col}:${flag_col},"是")',
+                _pick_edge(i, fmt_int_cell, fmt_int_cell_l, fmt_int_cell_r, fmt_int_cell_lr),
+                0,
+            )
+
+    # 3. 底部合计行
+    sum_row_idx = 2 + len(teams)
+    sum_excel_row = sum_row_idx + 1
+    ws.set_row(sum_row_idx, 21)
+    ws.write(sum_row_idx, 0, "合计", fmt_sum_label)
+    for i, meta in enumerate(sheet_metas):
+        tot_col = _xlsx_col_letter(1 + n + i)
+        exc_col = _xlsx_col_letter(1 + 2 * n + i)
+        f_sp = _pick_edge(i, fmt_sum_pct, fmt_sum_pct_l, fmt_sum_pct_r, fmt_sum_pct_lr)
+        f_si = _pick_edge(i, fmt_sum_int, fmt_sum_int_l, fmt_sum_int_r, fmt_sum_int_lr)
+        if teams:
+            last_data_excel_row = 2 + len(teams)
+            ws.write_formula(sum_row_idx, 1 + i, f"=IFERROR({exc_col}{sum_excel_row}/{tot_col}{sum_excel_row},0)", f_sp, 0.0)
+            ws.write_formula(sum_row_idx, 1 + n + i, f"=SUM({tot_col}3:{tot_col}{last_data_excel_row})", f_si, meta["total_rows"])
+            ws.write_formula(sum_row_idx, 1 + 2 * n + i, f"=SUM({exc_col}3:{exc_col}{last_data_excel_row})", f_si, 0)
+        else:
+            ws.write(sum_row_idx, 1 + i, 0.0, f_sp)
+            ws.write(sum_row_idx, 1 + n + i, 0, f_si)
+            ws.write(sum_row_idx, 1 + 2 * n + i, 0, f_si)
+
+    # 4. 精准自适应列宽与冻结窗格
+    team_width = max([_display_text_width("团队名称")] + [_display_text_width(t) for t in teams]) + 4
+    ws.set_column(0, 0, min(max(team_width, 26), 48))
+    for i, meta in enumerate(sheet_metas):
+        label_w = _display_text_width(meta["label"]) + 3
+        tot_w = max(label_w, _display_text_width(str(meta["total_rows"])) + 4, 10.5)
+        ws.set_column(1 + i, 1 + i, max(label_w, 10.5))
+        ws.set_column(1 + n + i, 1 + n + i, tot_w)
+        ws.set_column(1 + 2 * n + i, 1 + 2 * n + i, max(label_w, 10.5))
+    ws.set_row(0, 22)
+    ws.set_row(1, 20)
+    ws.freeze_panes(2, 1)
+
+
 @measured("xlsx_write_seconds")
-def _write_xlsx_sheets(path, sheets):
+def _write_xlsx_sheets(path, sheets, *, include_exclusion_board=False, yellow_header_cols=()):
+    import datetime as _dt
     import xlsxwriter
     workbook = xlsxwriter.Workbook(str(path), {
         "default_date_format": "yyyy-mm-dd hh:mm:ss",
@@ -524,18 +772,127 @@ def _write_xlsx_sheets(path, sheets):
         "strings_to_formulas": False,
     })
     try:
-        header_fmt = workbook.add_format({"bold": True})
+        if include_exclusion_board and sheets:
+            _write_exclusion_board_sheet(workbook, sheets)
+        styled_detail = bool(include_exclusion_board or yellow_header_cols)
+        # 对齐全平台统一 Excel 排版：微软雅黑 10 号、居中对齐、表头底色 RGB(248,203,173) #F8CBAD、冻结首行、自适应列宽
+        header_fmt = workbook.add_format({
+            "font_name": "微软雅黑",
+            "font_size": 10,
+            "font_color": "#000000",
+            "bold": not styled_detail,
+            **({"bg_color": "#F8CBAD", "align": "center", "valign": "vcenter"} if styled_detail else {}),
+        })
+        yellow_hdr_set = set(yellow_header_cols or ())
+        yellow_header_fmt = (
+            workbook.add_format({
+                "font_name": "微软雅黑",
+                "font_size": 10,
+                "font_color": "#000000",
+                "bold": False,
+                "bg_color": "#FFFF00",
+                "align": "center",
+                "valign": "vcenter",
+            })
+            if yellow_hdr_set
+            else None
+        )
+        data_fmt = (
+            workbook.add_format({
+                "font_name": "微软雅黑",
+                "font_size": 10,
+                "font_color": "#000000",
+                "align": "center",
+                "valign": "vcenter",
+            })
+            if styled_detail
+            else None
+        )
+        date_fmt = (
+            workbook.add_format({
+                "font_name": "微软雅黑",
+                "font_size": 10,
+                "font_color": "#000000",
+                "align": "center",
+                "valign": "vcenter",
+                "num_format": "yyyy-mm-dd",
+            })
+            if styled_detail
+            else None
+        )
+        datetime_fmt = (
+            workbook.add_format({
+                "font_name": "微软雅黑",
+                "font_size": 10,
+                "font_color": "#000000",
+                "align": "center",
+                "valign": "vcenter",
+                "num_format": "yyyy-mm-dd hh:mm:ss",
+            })
+            if styled_detail
+            else None
+        )
         for name, frame in sheets:
             worksheet = workbook.add_worksheet(name)
             headers = [str(column) for column in frame.columns]
             if headers:
-                worksheet.write_row(0, 0, headers, header_fmt)
+                if yellow_header_fmt is not None and any(h in yellow_hdr_set for h in headers):
+                    for col_idx, h in enumerate(headers):
+                        worksheet.write(0, col_idx, h, yellow_header_fmt if h in yellow_hdr_set else header_fmt)
+                else:
+                    worksheet.write_row(0, 0, headers, header_fmt)
+                if styled_detail:
+                    worksheet.set_row(0, 20)
+                    worksheet.freeze_panes(1, 0)
             if frame.empty or not headers:
                 continue
             columns = [_prepare_xlsx_column(frame[column]) for column in frame.columns]
+            # 检测每列是否为日期/时间列（仅含日期且时分秒全为 0 时用 yyyy-mm-dd，否则用 yyyy-mm-dd hh:mm:ss）
+            col_formats = []
+            col_is_date = []
+            for col_vals in columns:
+                sample_dt = [v for v in col_vals[:500] if isinstance(v, (_dt.datetime, _dt.date))]
+                if styled_detail and sample_dt:
+                    has_time = any(
+                        isinstance(v, _dt.datetime) and (v.hour or v.minute or v.second)
+                        for v in sample_dt
+                    )
+                    col_formats.append(datetime_fmt if has_time else date_fmt)
+                    col_is_date.append("datetime" if has_time else "date")
+                else:
+                    col_formats.append(data_fmt)
+                    col_is_date.append(None)
+
             write_row = worksheet.write_row
-            for row_index, row in enumerate(zip(*columns), 1):
-                write_row(row_index, 0, row)
+            if styled_detail:
+                has_special_date = any(col_is_date)
+                if not has_special_date:
+                    for row_index, row in enumerate(zip(*columns), 1):
+                        write_row(row_index, 0, row, data_fmt)
+                else:
+                    write_cell = worksheet.write
+                    for row_index, row in enumerate(zip(*columns), 1):
+                        for col_idx, val in enumerate(row):
+                            write_cell(row_index, col_idx, val, col_formats[col_idx])
+                worksheet.autofilter(0, 0, len(frame), len(headers) - 1)
+                for col_idx, (h, col_vals, dt_kind) in enumerate(zip(headers, columns, col_is_date)):
+                    if h == "是否剔除":
+                        worksheet.set_column(col_idx, col_idx, 12, data_fmt)
+                    elif h == "剔除原因":
+                        worksheet.set_column(col_idx, col_idx, 24, data_fmt)
+                    elif dt_kind == "datetime":
+                        worksheet.set_column(col_idx, col_idx, 22, datetime_fmt)
+                    elif dt_kind == "date":
+                        worksheet.set_column(col_idx, col_idx, 14, date_fmt)
+                    else:
+                        sample_w = max(
+                            [_display_text_width(h)]
+                            + [_display_text_width(v) for v in col_vals[:500] if v is not None],
+                        ) + 4.0
+                        worksheet.set_column(col_idx, col_idx, round(min(max(sample_w, 10.0), 48.0), 1), data_fmt)
+            else:
+                for row_index, row in enumerate(zip(*columns), 1):
+                    write_row(row_index, 0, row)
     finally:
         workbook.close()
 
@@ -618,10 +975,16 @@ def _write_problem_deliverables(summary, details, targets, *, csv_only=False):
     try:
         write_order_csv(summary, temporary["csv"])
         if not csv_only:
+            augmented_details = _append_exclusion_columns(details) if details else []
             _write_xlsx_sheets(temporary["summary"], [("问题单汇总", summary)])
-            _write_xlsx_sheets(temporary["detail"], details if details else [("Sheet1", pd.DataFrame())])
+            _write_xlsx_sheets(
+                temporary["detail"],
+                augmented_details if augmented_details else [("Sheet1", pd.DataFrame())],
+                include_exclusion_board=bool(augmented_details),
+                yellow_header_cols=("是否剔除", "剔除原因"),
+            )
             _verify_workbook(temporary["summary"], [("问题单汇总", summary)])
-            _verify_workbook(temporary["detail"], details)
+            _verify_workbook(temporary["detail"], augmented_details)
         for key in temporary:
             os.replace(temporary[key], targets[key])
     except Exception:

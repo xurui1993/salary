@@ -54,6 +54,7 @@ export type QuickTargetId =
   | 'report:rider_archive'
   | 'report:price_archive'
   | 'report:overdue_review'
+  | 'report:price_task'
   | 'report:fengshen_waybill'
   | 'report:fengshen_detail'
   | 'report:fengshen_violations'
@@ -117,6 +118,7 @@ export type SpecialReportSubModuleId =
   | 'rider_archive'
   | 'price_archive'
   | 'overdue_review'
+  | 'price_task'
   | 'fengshen_waybill'
   | 'fengshen_detail'
   | 'fengshen_violations'
@@ -162,6 +164,15 @@ export const SPECIAL_REPORT_SUBMODULES: SpecialReportSubModuleMeta[] = [
     hint: '蓝橙超期提审日价查看与纵表导出',
     subtitle: '查看新蓝橙超期提审骑手日价，横向转纵向导出匹配公式',
     keywords: ['overdue', 'cqts', '超期', '提审', '日价', '单价', '新蓝橙', '查询通道'],
+  },
+  {
+    id: 'price_task',
+    platformGroup: 'lanorange',
+    label: '任务价格',
+    shortLabel: '任务价格',
+    hint: '蓝橙价格任务查询与 Excel 批量匹配创建各城市站点单价',
+    subtitle: '导出新蓝橙系统站点模板，通过 Excel 批量匹配创建各城市各站点兼职单价任务',
+    keywords: ['price', 'task', 'rwjg', '任务价格', '价格任务', '单价上限', '批量创建', '新蓝橙', '查询通道'],
   },
   {
     id: 'fengshen_waybill',

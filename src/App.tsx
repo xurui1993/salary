@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useState, useEffect, useLayoutEffect, useRef } from "react";
 import {createUploadArchive} from './lib/uploadArchive';
 import { uploadSource } from "./lib/uploadSource";
+import { readDownloadResponse, saveDownloadBlob } from "./lib/outputDownload";
 import {pendingQueueSubmission,prepareQueueSubmission,sendQueueSubmission} from './lib/payrollQueueSubmit';
 import {planPayrollUpload} from './lib/payrollUploadPlan';
 import { THEMES } from "./constants";
@@ -74,6 +75,7 @@ const FilePickup = lazy(() => import('./components/FilePickup').then(m => ({ def
 const StationDeductionManager = lazy(() => import('./components/StationDeductionManager').then(m => ({ default: m.StationDeductionManager })));
 const SystemTemplatesPanel = lazy(() => import('./components/SystemTemplatesPanel').then(m => ({ default: m.SystemTemplatesPanel })));
 const OverdueReviewPanel = lazy(() => import('./components/OverdueReviewPanel').then(m => ({ default: m.OverdueReviewPanel })));
+const PriceTaskPanel = lazy(() => import('./components/PriceTaskPanel').then(m => ({ default: m.PriceTaskPanel })));
 const PriceArchivePanel = lazy(() => import('./components/PriceArchivePanel').then(m => ({ default: m.PriceArchivePanel })));
 const RiderArchiveQueryPanel = lazy(() => import('./components/RiderArchiveQueryPanel').then(m => ({ default: m.RiderArchiveQueryPanel })));
 const FengshenQueryPanel = lazy(() => import('./components/FengshenQueryPanel').then(m => ({ default: m.FengshenQueryPanel })));
@@ -637,6 +639,7 @@ function AuthenticatedWorkbench({
     templates: false,
     riderArchive: false,
     overdue: false,
+    priceTask: false,
     priceArchive: false,
     pickup: false,
     scheduledTasks: false,
@@ -650,6 +653,7 @@ function AuthenticatedWorkbench({
   } else if (workspaceView === 'create' && taskKind === 'generate' && canReports) {
     if (activeReportId === 'price_archive') mountedPanelsRef.current.priceArchive = true;
     else if (activeReportId === 'overdue_review') mountedPanelsRef.current.overdue = true;
+    else if (activeReportId === 'price_task') mountedPanelsRef.current.priceTask = true;
     else mountedPanelsRef.current.riderArchive = true;
   } else if (workspaceView === 'pickup') {
     mountedPanelsRef.current.pickup = true;
@@ -1358,9 +1362,10 @@ function AuthenticatedWorkbench({
             const label = String((task.plan as Record<string, any> | undefined)?.city || fallbackName || '兼职核算');
             const failedTitle =
               status === 'interrupted' ? '兼职核算中断' : status === 'error' ? '兼职核算失败' : '兼职核算完成';
+            const batchId = String(task?.batch_id || '');
             alerts.push({
               key,
-              taskId: '',
+              taskId: batchId ? `payroll_${batchId}` : id,
               kind: status === 'completed' ? 'completed' : 'blocked',
               status,
               title: `${label} · ${failedTitle}`,
@@ -1369,7 +1374,7 @@ function AuthenticatedWorkbench({
                   ? '核算完成，可下载结果'
                   : String(task.current_action || '核算未完成，请查看执行日志'),
               primarySystem: 'payroll',
-              canOpenDir: false,
+              canOpenDir: status === 'completed' && Boolean(batchId),
               needsAuth: false,
               createdAt: Date.now(),
               payrollBatchId: id,
@@ -1580,12 +1585,54 @@ function AuthenticatedWorkbench({
     };
   };
 
+  const resolveAlertDownloadFilename = (response: Response, fallback: string) => {
+    const disposition = response.headers.get('content-disposition') || '';
+    const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+    if (utf8Match?.[1]) {
+      try {
+        return decodeURIComponent(utf8Match[1]);
+      } catch {
+        // ignore decode error
+      }
+    }
+    const plainMatch = disposition.match(/filename="?([^";]+)"?/i);
+    return plainMatch?.[1] || fallback;
+  };
+
+  const handleDownloadAlertResult = async (alert: TaskStatusAlert) => {
+    try {
+      const payrollBatchId = alert.taskId.startsWith('payroll_')
+        ? alert.taskId.slice('payroll_'.length)
+        : '';
+      const url = payrollBatchId
+        ? `/api/fengshen-downloads/delivery-download?batch_id=${encodeURIComponent(payrollBatchId)}`
+        : `/api/fengshen-downloads/records/${encodeURIComponent(alert.taskId)}/bundle`;
+      const fallbackName = payrollBatchId
+        ? `${(alert.title || '兼职核算').replace(/[\\/:*?"<>|\r\n]+/g, '_')}_核算结果.xlsx`
+        : `${(alert.title || '任务结果').replace(/[\\/:*?"<>|\r\n]+/g, '_')}.zip`;
+      const response = await fetchWithAuth(url, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(120000),
+      });
+      const filename = resolveAlertDownloadFilename(response, fallbackName);
+      saveDownloadBlob(await readDownloadResponse(response, filename), filename);
+      showToast(`已发起下载：${filename}`, 'success');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '下载失败，请稍后重试', 'error');
+    }
+  };
+
   const handleOpenAlertDirectory = async (alert: TaskStatusAlert) => {
+    const recordId = alert.taskId;
+    if (!recordId) {
+      showToast('当前任务暂无可用的本地结果目录', 'error');
+      return;
+    }
     try {
       const openRes = await fetchWithAuth('/api/workbench/task-center/directory/open', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ record_id: alert.taskId }),
+        body: JSON.stringify({ record_id: recordId }),
         signal: AbortSignal.timeout(15000),
       });
       if (openRes.ok) {
@@ -1593,21 +1640,34 @@ function AuthenticatedWorkbench({
         return;
       }
     } catch {
-      // Fallback to opening the task detail drawer in Task Center.
+      // Fallback to fetching directory path and copying.
     }
-    openTaskCenterFromCurrent({ focusId: alert.taskId });
+    try {
+      const dirRes = await fetchWithAuth(
+        `/api/workbench/task-center/directory?record_id=${encodeURIComponent(recordId)}`,
+        { signal: AbortSignal.timeout(10000) },
+      );
+      if (dirRes.ok) {
+        const info = await dirRes.json();
+        if (info?.path) {
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(info.path).catch(() => {});
+            showToast(`已复制结果目录路径：${info.path}`, 'info');
+            return;
+          }
+          showToast(`结果目录路径：${info.path}`, 'info');
+          return;
+        }
+      }
+    } catch {
+      // ignore fallback error
+    }
+    showToast('打开本地目录失败，请确认结果文件仍存在', 'error');
   };
 
   const handleTaskSubmitted = (info: { id: string; name: string; autoJump: boolean }) => {
-    if (info.autoJump) {
-      openTaskCenterFromCurrent({ highlightId: info.id });
-      showToast(`已提交「${info.name}」，已定位到任务中心`, 'success');
-      return;
-    }
-    showToast(`「${info.name}」已在后台开始执行`, 'success', {
-      actionLabel: '查看任务中心',
-      onAction: () => openTaskCenterFromCurrent({ highlightId: info.id }),
-    });
+    openTaskCenterFromCurrent({ focusId: info.id, highlightId: info.id });
+    showToast(`已提交「${info.name}」，已打开任务详情`, 'success');
   };
 
   const uploadExtractedFilesAndGetPath = async (
@@ -1719,6 +1779,7 @@ function AuthenticatedWorkbench({
     try {
       const groups = planPayrollUpload(files);
       let totalTasks = 0;
+      let firstSubmittedId = '';
       for (const group of groups) {
         const uploaded = await uploadExtractedFilesAndGetPath(group.files);
         if (!uploaded) continue;
@@ -1731,11 +1792,20 @@ function AuthenticatedWorkbench({
         }, safeSession);
         const submitted = await sendQueueSubmission(workspaceId, attempt, fetchWithAuth, safeSession);
         totalTasks += submitted.tasks.length;
-        window.dispatchEvent(new CustomEvent('payroll-queue:changed', { detail: { tasks: submitted.tasks } }));
+        const autoOpenTaskId = !firstSubmittedId && submitted.tasks[0]?.id ? submitted.tasks[0].id : undefined;
+        if (autoOpenTaskId) firstSubmittedId = autoOpenTaskId;
+        window.dispatchEvent(
+          new CustomEvent('payroll-queue:changed', {
+            detail: { tasks: submitted.tasks, autoOpenTaskId },
+          }),
+        );
       }
       setUploadStatus(null);
       appendLog(`已加入 ${totalTasks} 个核算任务，按提交顺序执行。`, 'INFO', 'core');
       window.dispatchEvent(new CustomEvent('payroll-queue:changed'));
+      if (firstSubmittedId && (workspaceView !== 'create' || taskKind !== 'payroll' || payrollSubView !== 'batches')) {
+        openPayrollBatch(firstSubmittedId);
+      }
     } catch (error) {
       setUploadStatus(null);
       const message = error instanceof Error ? error.message : '模板无法读取';
@@ -2441,6 +2511,22 @@ function AuthenticatedWorkbench({
                   </KeepAliveStage>
                 </div>
               )}
+              {mountedPanels.priceTask && (
+                <div
+                  className="wbx-route-stage"
+                  hidden={activeReportId !== 'price_task'}
+                  aria-hidden={activeReportId !== 'price_task' || undefined}
+                >
+                  <KeepAliveStage
+                    active={workspaceView === 'create' && taskKind === 'generate' && activeReportId === 'price_task'}
+                  >
+                    <PriceTaskPanel
+                      apiFetch={fetchWithAuth}
+                      active={workspaceView === 'create' && taskKind === 'generate' && activeReportId === 'price_task'}
+                    />
+                  </KeepAliveStage>
+                </div>
+              )}
               {(
                 [
                   'fengshen_waybill',
@@ -2747,6 +2833,7 @@ function AuthenticatedWorkbench({
             ? openPayrollBatch(alert.payrollBatchId)
             : openTaskCenterFromCurrent({ focusId: alert.taskId })
         }
+        onDownloadResult={alert => void handleDownloadAlertResult(alert)}
         onOpenDirectory={alert => void handleOpenAlertDirectory(alert)}
         onOpenAuth={system => {
           if (system === 'fengshen') {

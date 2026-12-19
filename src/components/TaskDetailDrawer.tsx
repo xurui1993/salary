@@ -4,8 +4,10 @@ import {
   Archive,
   ArchiveRestore,
   Calculator,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Clock,
   Download,
   ExternalLink,
@@ -130,8 +132,10 @@ export function TaskDetailDrawer({
   onReloadExecution,
 }: TaskDetailDrawerProps) {
   const [tab, setTab] = useState<TaskDetailTab>('history');
+  const [dlMenuOpen, setDlMenuOpen] = useState(false);
 
   useEffect(() => {
+    setDlMenuOpen(false);
     if (!task) return;
     const hasExec = Boolean(task.action_run_id && execution);
     if (initialTab && !(initialTab === 'files' && hasExec)) {
@@ -225,21 +229,10 @@ export function TaskDetailDrawer({
           </div>
 
           <div className="tc-drawer__actions">
-            {task.available_files > 0 && (
-              <button
-                type="button"
-                className="wbx-btn wbx-btn--primary wbx-btn--sm"
-                disabled={busy}
-                onClick={() => onDownloadResult(task)}
-              >
-                <Download size={13} aria-hidden="true" />
-                <span>{task.available_files > 1 ? `打包下载 (${task.available_files})` : '下载结果'}</span>
-              </button>
-            )}
             {retryable && (
               <button
                 type="button"
-                className={`wbx-btn wbx-btn--sm${task.available_files === 0 ? ' wbx-btn--primary' : ''}`}
+                className="wbx-btn wbx-btn--sm"
                 disabled={busy}
                 onClick={() => onRetryTask?.(task)}
               >
@@ -402,17 +395,6 @@ export function TaskDetailDrawer({
             <FolderOpen size={13} aria-hidden="true" />
             <span>任务目录</span>
           </button>
-          {canDownloadSources && (
-            <button
-              type="button"
-              className="wbx-btn wbx-btn--sm"
-              disabled={busy}
-              onClick={() => onDownloadSources(task)}
-            >
-              <Download size={13} aria-hidden="true" />
-              <span>下载复核资料包</span>
-            </button>
-          )}
           {task.status === 'success' && handoffs?.generate && onNavigateGenerate && (
             <button
               type="button"
@@ -560,14 +542,6 @@ export function TaskDetailDrawer({
                 <>
                   <div className="tc-drawer__section-head">
                     <span className="tc-drawer__section-title">关联来源原件（{sourceFiles.length} 个）</span>
-                    <button
-                      type="button"
-                      className="wb-link"
-                      disabled={busy}
-                      onClick={() => onDownloadSources(task)}
-                    >
-                      下载复核资料包
-                    </button>
                   </div>
                   <ul className="tc-drawer__file-list">
                     {sourceFiles.map(file => (
@@ -594,18 +568,7 @@ export function TaskDetailDrawer({
                 </>
               ) : (
                 <div className="tc-drawer__empty">
-                  <p className="tc-drawer__empty-text">来源原件已归档在服务端，可用于结果口径核对与复算。</p>
-                  {canDownloadSources && (
-                    <button
-                      type="button"
-                      className="wbx-btn wbx-btn--sm"
-                      disabled={busy}
-                      onClick={() => onDownloadSources(task)}
-                    >
-                      <Download size={13} aria-hidden="true" />
-                      <span>打包领取来源资料</span>
-                    </button>
-                  )}
+                  <p className="tc-drawer__empty-text">来源原件已归档在服务端，可在上方「资料下载与准备清单」按需下载。</p>
                 </div>
               )}
             </div>
@@ -657,6 +620,88 @@ export function TaskDetailDrawer({
             </div>
           )}
         </div>
+
+        {/* 底部固定操作栏（对齐兼职核算抽屉，右下角统一承接生成好的成品下载） */}
+        <footer className="pq-drawer__footer">
+          <div className="pq-drawer__footer-left">
+            <button type="button" className="wbx-btn wbx-btn--sm wbx-btn--ghost" onClick={onClose}>
+              关闭抽屉
+            </button>
+            <button
+              type="button"
+              className="wbx-btn wbx-btn--sm"
+              disabled={busy}
+              onClick={() => onShowDirectory(task)}
+            >
+              <FolderOpen size={13} aria-hidden="true" />
+              <span>任务目录</span>
+            </button>
+          </div>
+          <div className="pq-drawer__footer-right">
+            {task.available_files > 1 && task.files.length > 1 ? (
+              <div className="tc-footer-dl-wrap">
+                {dlMenuOpen && (
+                  <div className="tc-footer-dl-menu" role="menu" aria-label="选择单个成品文件下载">
+                    <div className="tc-footer-dl-menu__head">选择单个成品下载</div>
+                    <ul className="tc-footer-dl-menu__list">
+                      {task.files.map(file => (
+                        <li key={`${file.run_id || task.id}:${file.id}`}>
+                          <button
+                            type="button"
+                            className="tc-footer-dl-menu__item"
+                            disabled={busy || file.available === false}
+                            onClick={() => {
+                              setDlMenuOpen(false);
+                              onDownloadFile(task, file);
+                            }}
+                          >
+                            <FileSpreadsheet size={13} className="shrink-0" aria-hidden="true" />
+                            <span className="tc-footer-dl-menu__name" title={file.name}>{file.name}</span>
+                            {file.bytes > 0 && (
+                              <span className="tc-footer-dl-menu__size tabular-nums">{formatFileSize(file.bytes)}</span>
+                            )}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  className="wbx-btn wbx-btn--sm"
+                  disabled={busy}
+                  aria-expanded={dlMenuOpen}
+                  onClick={() => setDlMenuOpen(prev => !prev)}
+                >
+                  <span>单文件下载</span>
+                  {dlMenuOpen ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronUp size={13} aria-hidden="true" />}
+                </button>
+                <button
+                  type="button"
+                  className="wbx-btn wbx-btn--primary wbx-btn--sm"
+                  disabled={busy}
+                  onClick={() => {
+                    setDlMenuOpen(false);
+                    onDownloadResult(task);
+                  }}
+                >
+                  <Download size={13} aria-hidden="true" />
+                  <span>打包下载 ({task.available_files})</span>
+                </button>
+              </div>
+            ) : task.available_files > 0 ? (
+              <button
+                type="button"
+                className="wbx-btn wbx-btn--primary wbx-btn--sm"
+                disabled={busy}
+                onClick={() => onDownloadResult(task)}
+              >
+                <Download size={13} aria-hidden="true" />
+                <span>下载结果</span>
+              </button>
+            ) : null}
+          </div>
+        </footer>
       </div>
     </WorkbenchDrawer>
   );

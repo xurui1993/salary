@@ -53,6 +53,14 @@ import { toneClass } from '../lib/statusSemantics';
 
 export type PayrollDetailTab = 'activity' | 'review' | 'refresh-price' | 'exclude-problems';
 
+export interface MaterialFileEntry {
+  id: string;
+  name: string;
+  source: 'input' | 'origin' | string;
+  source_label: string;
+  size: number;
+}
+
 interface PayrollBatchDetailDrawerProps {
   task: PayrollQueueTask | null;
   tasks: PayrollQueueTask[];
@@ -65,6 +73,8 @@ interface PayrollBatchDetailDrawerProps {
   onClose: () => void;
   onSelectTask: (id: string) => void;
   onDownload: (task: PayrollQueueTask) => void;
+  onFetchMaterialFiles?: (task: PayrollQueueTask, kind: string) => Promise<MaterialFileEntry[]>;
+  onDownloadMaterial?: (task: PayrollQueueTask, kind: string, file?: MaterialFileEntry) => Promise<void>;
   onOpenDirectory: (task: PayrollQueueTask) => void;
   onStop: (task: PayrollQueueTask) => void;
   onRetry?: (task: PayrollQueueTask) => void;
@@ -105,6 +115,8 @@ export function PayrollBatchDetailDrawer({
   onClose,
   onSelectTask,
   onDownload,
+  onFetchMaterialFiles,
+  onDownloadMaterial,
   onOpenDirectory,
   onStop,
   onRetry,
@@ -125,6 +137,11 @@ export function PayrollBatchDetailDrawer({
   const [codeDraft, setCodeDraft] = useState('');
   const [savingCode, setSavingCode] = useState(false);
   const [copiedPriceRunId, setCopiedPriceRunId] = useState<string | null>(null);
+  const [expandedMaterialKey, setExpandedMaterialKey] = useState<string | null>(null);
+  const [materialFilesCache, setMaterialFilesCache] = useState<Record<string, MaterialFileEntry[]>>({});
+  const [materialLoadingKey, setMaterialLoadingKey] = useState<string | null>(null);
+  const [materialDownloadingId, setMaterialDownloadingId] = useState<string | null>(null);
+  const [materialErrorMap, setMaterialErrorMap] = useState<Record<string, string>>({});
 
   useEffect(() => {
     setShowAllActivity(false);
@@ -132,6 +149,11 @@ export function PayrollBatchDetailDrawer({
     setCopiedTaskId(false);
     setCopiedPriceRunId(null);
     setEditingCode(false);
+    setExpandedMaterialKey(null);
+    setMaterialFilesCache({});
+    setMaterialLoadingKey(null);
+    setMaterialDownloadingId(null);
+    setMaterialErrorMap({});
     if (!task) return;
     setCodeDraft(task.approval_code || '');
     if (initialTab) {
@@ -260,6 +282,76 @@ export function PayrollBatchDetailDrawer({
       // 保留编辑态以便用户修正
     } finally {
       setSavingCode(false);
+    }
+  };
+
+  const formatFileSize = (bytes: number): string => {
+    if (!Number.isFinite(bytes) || bytes <= 0) return '';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
+  const handleMaterialActionClick = async (kind: string) => {
+    if (!task?.batch_id || !onDownloadMaterial) return;
+    if (expandedMaterialKey === kind) {
+      setExpandedMaterialKey(null);
+      return;
+    }
+    setMaterialErrorMap(prev => {
+      if (!prev[kind]) return prev;
+      const next = { ...prev };
+      delete next[kind];
+      return next;
+    });
+    try {
+      let entries = materialFilesCache[kind];
+      if (!entries && onFetchMaterialFiles) {
+        setMaterialLoadingKey(kind);
+        entries = await onFetchMaterialFiles(task, kind);
+        setMaterialFilesCache(prev => ({ ...prev, [kind]: entries }));
+        setMaterialLoadingKey(null);
+      }
+      if (!entries || entries.length === 0) {
+        setMaterialErrorMap(prev => ({ ...prev, [kind]: '该资料项暂无可下载的源文件' }));
+        return;
+      }
+      if (entries.length === 1) {
+        setMaterialDownloadingId(`${kind}:${entries[0].id}`);
+        await onDownloadMaterial(task, kind, entries[0]);
+        return;
+      }
+      setExpandedMaterialKey(kind);
+    } catch (err) {
+      setMaterialErrorMap(prev => ({
+        ...prev,
+        [kind]: err instanceof Error ? err.message : '获取资料文件失败',
+      }));
+    } finally {
+      setMaterialLoadingKey(curr => (curr === kind ? null : curr));
+      setMaterialDownloadingId(null);
+    }
+  };
+
+  const handleMaterialSingleDownload = async (kind: string, file?: MaterialFileEntry) => {
+    if (!task?.batch_id || !onDownloadMaterial) return;
+    const token = file ? `${kind}:${file.id}` : `${kind}:__all__`;
+    setMaterialDownloadingId(token);
+    setMaterialErrorMap(prev => {
+      if (!prev[kind]) return prev;
+      const next = { ...prev };
+      delete next[kind];
+      return next;
+    });
+    try {
+      await onDownloadMaterial(task, kind, file);
+    } catch (err) {
+      setMaterialErrorMap(prev => ({
+        ...prev,
+        [kind]: err instanceof Error ? err.message : '下载资料失败',
+      }));
+    } finally {
+      setMaterialDownloadingId(curr => (curr === token ? null : curr));
     }
   };
 
@@ -669,13 +761,27 @@ export function PayrollBatchDetailDrawer({
                           <th>状态</th>
                           <th>耗时</th>
                           <th>文件 / 说明</th>
+                          {task.batch_id && onDownloadMaterial && (
+                            <th className="pq-manifest-action-col">操作</th>
+                          )}
                         </tr>
                       </thead>
                       <tbody>
                         {materialManifest.map(row => {
-                          const files = Array.from(
+                          const prepItem = task.preparation?.items?.[row.key] as any;
+                          const inputNames: string[] = [];
+                          if (Array.isArray(prepItem?.files)) {
+                            for (const f of prepItem.files) {
+                              const n = typeof f === 'string' ? f : f?.file;
+                              if (n) inputNames.push(String(n));
+                            }
+                          }
+                          if (prepItem?.file) inputNames.push(String(prepItem.file));
+                          const uniqueInputNames = Array.from(new Set(inputNames));
+                          const groupNames = Array.from(
                             new Set((row.groups || []).flatMap(g => g.files || []).filter(Boolean)),
                           );
+                          const files = uniqueInputNames.length > 0 ? uniqueInputNames : groupNames;
                           const errText =
                             (row.groups || []).find(g => g.error)?.error ||
                             (row.status === 'failed' || row.status === 'error' ? row.detail : '');
@@ -696,32 +802,130 @@ export function PayrollBatchDetailDrawer({
                                     : row.status === 'running' || row.status === 'validating'
                                       ? '处理中'
                                       : '待下载';
+                          const canDownloadRow =
+                            Boolean(task.batch_id && onDownloadMaterial) &&
+                            (isOk || files.length > 0);
+                          const isExpanded = expandedMaterialKey === row.key;
+                          const cachedFiles = materialFilesCache[row.key] || [];
+                          const isRowLoading = materialLoadingKey === row.key;
+                          const isRowDownloading =
+                            materialDownloadingId !== null &&
+                            materialDownloadingId.startsWith(`${row.key}:`);
+                          const rowDownloadErr = materialErrorMap[row.key];
+                          const colSpan = task.batch_id && onDownloadMaterial ? 5 : 4;
                           return (
-                            <tr key={row.key}>
-                              <td className="pq-manifest-name">{row.label}</td>
-                              <td>
-                                <span className={`pq-manifest-pill is-${statusTone}`}>
-                                  {isOk && <CheckCircle2 size={11.5} aria-hidden="true" />}
-                                  {isFail && <XCircle size={11.5} aria-hidden="true" />}
-                                  {!isOk && !isFail && !isSkip && <Loader2 size={11} className="animate-spin" aria-hidden="true" />}
-                                  <span>{statusLabel}</span>
-                                </span>
-                              </td>
-                              <td className="pq-manifest-dur tabular-nums">
-                                {formatDurationCompact(row.elapsed_seconds)}
-                              </td>
-                              <td className="pq-manifest-detail">
-                                {isFail && errText ? (
-                                  <span className="pq-manifest-err" title={errText}>{errText}</span>
-                                ) : files.length > 0 ? (
-                                  <span className="pq-manifest-files" title={files.join('、')}>
-                                    {files.length === 1 ? files[0] : `${files.length} 个文件（${files[0]} 等）`}
+                            <React.Fragment key={row.key}>
+                              <tr>
+                                <td className="pq-manifest-name">{row.label}</td>
+                                <td>
+                                  <span className={`pq-manifest-pill is-${statusTone}`}>
+                                    {isOk && <CheckCircle2 size={11.5} aria-hidden="true" />}
+                                    {isFail && <XCircle size={11.5} aria-hidden="true" />}
+                                    {!isOk && !isFail && !isSkip && <Loader2 size={11} className="animate-spin" aria-hidden="true" />}
+                                    <span>{statusLabel}</span>
                                   </span>
-                                ) : (
-                                  <span className="pq-manifest-note">{row.detail || '—'}</span>
+                                </td>
+                                <td className="pq-manifest-dur tabular-nums">
+                                  {formatDurationCompact(row.elapsed_seconds)}
+                                </td>
+                                <td className="pq-manifest-detail">
+                                  {isFail && errText ? (
+                                    <span className="pq-manifest-err" title={errText}>{errText}</span>
+                                  ) : files.length > 0 ? (
+                                    <span className="pq-manifest-files" title={files.join('、')}>
+                                      {files.length === 1 ? files[0] : `${files.length} 个文件（${files[0]} 等）`}
+                                    </span>
+                                  ) : (
+                                    <span className="pq-manifest-note">{row.detail || '—'}</span>
+                                  )}
+                                  {rowDownloadErr && (
+                                    <span className="pq-manifest-err">{rowDownloadErr}</span>
+                                  )}
+                                </td>
+                                {task.batch_id && onDownloadMaterial && (
+                                  <td className="pq-manifest-action-col">
+                                    {canDownloadRow ? (
+                                      <button
+                                        type="button"
+                                        className={`pq-manifest-dl-btn${isExpanded ? ' is-open' : ''}`}
+                                        disabled={isRowLoading || isRowDownloading}
+                                        onClick={() => void handleMaterialActionClick(row.key)}
+                                        title={isExpanded ? '收起文件列表' : `下载「${row.label}」源数据`}
+                                      >
+                                        {isRowLoading || isRowDownloading ? (
+                                          <Loader2 size={11.5} className="animate-spin" aria-hidden="true" />
+                                        ) : (
+                                          <Download size={11.5} aria-hidden="true" />
+                                        )}
+                                        <span>{isExpanded ? '收起' : '下载'}</span>
+                                      </button>
+                                    ) : (
+                                      <span className="pq-manifest-note">—</span>
+                                    )}
+                                  </td>
                                 )}
-                              </td>
-                            </tr>
+                              </tr>
+                              {isExpanded && cachedFiles.length > 1 && (
+                                <tr className="pq-manifest-subrow">
+                                  <td colSpan={colSpan}>
+                                    <div className="pq-manifest-subbox">
+                                      <div className="pq-manifest-subhead">
+                                        <span>共 {cachedFiles.length} 个源文件，可按需单文件下载</span>
+                                        <button
+                                          type="button"
+                                          className="pq-manifest-dl-btn"
+                                          disabled={materialDownloadingId === `${row.key}:__all__`}
+                                          onClick={() => void handleMaterialSingleDownload(row.key)}
+                                        >
+                                          {materialDownloadingId === `${row.key}:__all__` ? (
+                                            <Loader2 size={11} className="animate-spin" aria-hidden="true" />
+                                          ) : (
+                                            <Download size={11} aria-hidden="true" />
+                                          )}
+                                          <span>打包下载全部</span>
+                                        </button>
+                                      </div>
+                                      <ul className="pq-manifest-sublist">
+                                        {cachedFiles.map(file => {
+                                          const dlToken = `${row.key}:${file.id}`;
+                                          const isDownloadingThis = materialDownloadingId === dlToken;
+                                          return (
+                                            <li key={file.id} className="pq-manifest-subitem">
+                                              <span className="pq-manifest-subitem-main">
+                                                <span className={`pq-manifest-src-tag is-${file.source}`}>
+                                                  {file.source_label}
+                                                </span>
+                                                <span className="pq-manifest-subitem-name" title={file.name}>
+                                                  {file.name}
+                                                </span>
+                                                {file.size > 0 && (
+                                                  <span className="pq-manifest-subitem-size tabular-nums">
+                                                    {formatFileSize(file.size)}
+                                                  </span>
+                                                )}
+                                              </span>
+                                              <button
+                                                type="button"
+                                                className="pq-manifest-dl-btn"
+                                                disabled={isDownloadingThis}
+                                                onClick={() => void handleMaterialSingleDownload(row.key, file)}
+                                              >
+                                                {isDownloadingThis ? (
+                                                  <Loader2 size={11} className="animate-spin" aria-hidden="true" />
+                                                ) : (
+                                                  <Download size={11} aria-hidden="true" />
+                                                )}
+                                                <span>下载</span>
+                                              </button>
+                                            </li>
+                                          );
+                                        })}
+                                      </ul>
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
                           );
                         })}
                       </tbody>

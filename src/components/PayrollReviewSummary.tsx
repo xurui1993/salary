@@ -53,12 +53,25 @@ function isRedundantIssue(issue: PayrollReview['issues'][number]): boolean {
   return label.includes('无单价') || label.includes('未绑定');
 }
 
+export function isBoundStatus(status?: string | null): boolean {
+  const text = String(status ?? '').trim();
+  return text.includes('已绑定') || text.includes('已签约');
+}
+
+export function filterUnboundRows(rows?: string[][] | null): string[][] {
+  if (!Array.isArray(rows)) return [];
+  return rows.filter(row => !isBoundStatus(row?.[3]));
+}
+
 export function PayrollReviewSummary({ review }: { review?: PayrollReview }) {
   const [copiedScope, setCopiedScope] = useState<'all' | 'no_price' | 'unbound' | null>(null);
 
-  const noPriceRows = Array.isArray(review?.no_price_details) ? review.no_price_details : [];
-  const unboundRows = Array.isArray(review?.unbound_details) ? review.unbound_details : [];
-  const hasDetailArrays = Array.isArray(review?.no_price_details) || Array.isArray(review?.unbound_details);
+  const hasNoPriceArray = Array.isArray(review?.no_price_details);
+  const noPriceRows = hasNoPriceArray ? review!.no_price_details! : [];
+  const hasUnboundArray = Array.isArray(review?.unbound_details);
+  const rawUnboundRows = hasUnboundArray ? review!.unbound_details! : [];
+  const unboundRows = useMemo(() => filterUnboundRows(rawUnboundRows), [rawUnboundRows]);
+  const hasDetailArrays = hasNoPriceArray || hasUnboundArray;
 
   const allDetailText = useMemo(
     () => buildExceptionDetailText(noPriceRows, unboundRows),
@@ -88,9 +101,28 @@ export function PayrollReviewSummary({ review }: { review?: PayrollReview }) {
   }
 
   const primary = new Set(['applicants', 'no_price', 'unbound', 'intercepted']);
-  const primaryMetrics = review.metrics.filter(metric => primary.has(metric.key));
-  const noPriceMetric = review.metrics.find(m => m.key === 'no_price')?.value ?? 0;
-  const unboundMetric = review.metrics.find(m => m.key === 'unbound')?.value ?? 0;
+  const primaryMetrics = review.metrics
+    .filter(metric => primary.has(metric.key))
+    .map(metric => {
+      if (metric.key === 'no_price') {
+        return {
+          ...metric,
+          label: '无单价人数',
+          unit: '人',
+          value: hasNoPriceArray ? noPriceRows.length : metric.value,
+        };
+      }
+      if (metric.key === 'unbound' && hasUnboundArray) {
+        return { ...metric, value: unboundRows.length };
+      }
+      return metric;
+    });
+  const noPriceMetric = hasNoPriceArray
+    ? noPriceRows.length
+    : (review.metrics.find(m => m.key === 'no_price')?.value ?? 0);
+  const unboundMetric = hasUnboundArray
+    ? unboundRows.length
+    : (review.metrics.find(m => m.key === 'unbound')?.value ?? 0);
   const legacyMissingDetails = !hasDetailArrays && ((noPriceMetric ?? 0) > 0 || (unboundMetric ?? 0) > 0);
   const totalDetailRows = noPriceRows.length + unboundRows.length;
   const extraIssues = (review.issues || []).filter(issue => !isRedundantIssue(issue));

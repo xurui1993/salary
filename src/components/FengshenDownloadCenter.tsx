@@ -489,8 +489,9 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       }),
     );
     if (onTaskSubmitted) {
-      onTaskSubmitted({ id, name, autoJump: autoJumpTaskCenter });
-    } else if (autoJumpTaskCenter) {
+      onTaskSubmitted({ id, name, autoJump: true });
+    } else {
+      setHistoryFocusId(id);
       setView('history');
     }
   };
@@ -1874,13 +1875,51 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   };
 
   const [fileBusy, setFileBusy] = useState('');
+  const [rawSources, setRawSources] = useState<Array<{ id: string; label: string; name: string; bytes: number; elapsed_seconds?: number | null; status: string }>>([]);
   const fileBusyRef = useRef(false);
+  useEffect(() => {
+    const runId = selectedRun?.id;
+    const runStatus = selectedRun?.status;
+    if (!runId) {
+      setRawSources([]);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const resp = await apiRef.current(`${API_ROOT}/runs/${encodeURIComponent(runId)}/raw-sources`, {
+          cache: 'no-store',
+        });
+        if (!resp.ok || cancelled) return;
+        const data = await resp.json();
+        if (!cancelled && Array.isArray(data?.sources)) {
+          setRawSources(data.sources);
+        }
+      } catch {
+        if (!cancelled) setRawSources([]);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [selectedRun?.id, selectedRun?.status]);
   const downloadFile = async (id: string, name: string) => {
     if (!selectedRun || fileBusyRef.current) return;
     fileBusyRef.current = true; setFileBusy(id); setRequestError('');
     try { await downloadOutput(`${API_ROOT}/runs/${selectedRun.id}/files/${id}`, workspaceId, name, apiRef.current); }
     catch (error) { setRequestError(error instanceof Error ? error.message : '文件领取失败，请重试'); }
     finally { fileBusyRef.current = false; setFileBusy(''); }
+  };
+  const downloadRawSource = async (sourceId: string, name: string) => {
+    if (!selectedRun || fileBusyRef.current) return;
+    fileBusyRef.current = true; setFileBusy(`raw:${sourceId}`); setRequestError('');
+    try { await downloadOutput(`${API_ROOT}/runs/${selectedRun.id}/raw-sources/${encodeURIComponent(sourceId)}`, workspaceId, name, apiRef.current); }
+    catch (error) { setRequestError(error instanceof Error ? error.message : '原始资料下载失败，请重试'); }
+    finally { fileBusyRef.current = false; setFileBusy(''); }
+  };
+  const formatManifestBytes = (bytes?: number) => {
+    if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   };
   const panel = 'rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface)]';
   const smallButton = 'inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--wbx-border-strong)] bg-[var(--wbx-surface)] px-3 py-2 text-xs text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface-hover)] disabled:opacity-40 disabled:cursor-not-allowed';
@@ -3602,36 +3641,52 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     );
     return itemSum > 0 ? itemSum : null;
   })();
+  const perfStages: Record<string, { seconds?: number }> = (selectedRun as any).performance?.stages || {};
+  const sumStages = (keys: string[]): number | null => {
+    let total = 0;
+    let found = false;
+    for (const k of keys) {
+      const sec = perfStages[k]?.seconds;
+      if (typeof sec === 'number' && Number.isFinite(sec) && sec >= 0) {
+        total += sec;
+        found = true;
+      }
+    }
+    return found ? total : null;
+  };
+  const downloadStageSeconds = sumStages([
+    'phase:preparing',
+    'phase:submitting',
+    'phase:waiting_export',
+    'phase:downloading',
+  ]);
+  const execStageSeconds =
+    sumStages(['phase:validating', 'phase:generating', 'phase:publishing']) ??
+    sumStages(['orders:finalize_seconds']);
+  const manifestOkCount = rawSources.length > 0 ? rawSources.length : successItemsCount;
+  const manifestFailCount = failedItems.length;
   return <div className="min-w-0 space-y-3 text-xs">
-    {/* 性能与下载结果概览栏 */}
+    {/* 性能与下载结果概览栏（对齐兼职核算：总耗时 / 资料下载 / 文件执行 / 资料清单） */}
     <div className="pq-perf-strip">
-      <div className="pq-perf-metric">
-        <span className="pq-perf-metric-label">任务状态</span>
-        <strong className="pq-perf-metric-val">
-          <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${statusInfo(selectedRun.status).color}`}>
-            {activeRun ? phaseLabel(selectedRun.phase) : runStatusLabel}
-          </span>
-        </strong>
-      </div>
       <div className="pq-perf-metric">
         <span className="pq-perf-metric-label">总耗时</span>
         <strong className="pq-perf-metric-val tabular-nums">{formatDurationCompact(runElapsedSeconds)}</strong>
       </div>
       <div className="pq-perf-metric">
-        <span className="pq-perf-metric-label">下载成功</span>
-        <strong className="pq-perf-metric-val tabular-nums">
-          <span className="is-ok">{successItemsCount} / {totalItemsCount} 项</span>
-        </strong>
+        <span className="pq-perf-metric-label">资料下载</span>
+        <strong className="pq-perf-metric-val tabular-nums">{formatDurationCompact(downloadStageSeconds)}</strong>
       </div>
       <div className="pq-perf-metric">
-        <span className="pq-perf-metric-label">失败 / 文件</span>
+        <span className="pq-perf-metric-label">文件执行</span>
+        <strong className="pq-perf-metric-val tabular-nums">{formatDurationCompact(execStageSeconds)}</strong>
+      </div>
+      <div className="pq-perf-metric">
+        <span className="pq-perf-metric-label">资料清单</span>
         <strong className="pq-perf-metric-val tabular-nums">
-          {failedItems.length > 0 ? (
-            <span className="is-fail">{failedItems.length} 失败</span>
-          ) : (
-            <span className="is-ok">0 失败</span>
+          <span className="is-ok">{manifestOkCount} 成功</span>
+          {manifestFailCount > 0 && (
+            <span className="is-fail"> · {manifestFailCount} 失败</span>
           )}
-          <span className="is-muted"> · {selectedRun.files?.length || 0} 文件</span>
         </strong>
       </div>
     </div>
@@ -3743,26 +3798,22 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       </div>
     )}
 
-    {/* 文件下载清单表（含单文件下载与多城市汇总文件） */}
+    {/* 资料下载与准备清单（平铺展示原始下载数据，无折叠组件；成品下载统一收口在抽屉右下角） */}
     {(() => {
       const allRunFiles = (selectedRun.files || []).filter((f: any) => !f.record_hidden);
-      const matchedFileIds = new Set<string>();
       const itemRows = (selectedRun.items || []).map((item: any, index: number) => {
         const matchedFiles = allRunFiles.filter(
           (f: any) => f.city === item.city && f.dataset === item.dataset && f.start === item.start && f.end === item.end,
         );
-        matchedFiles.forEach((f: any) => {
-          if (f.id) matchedFileIds.add(String(f.id));
-        });
         return { kind: 'item' as const, key: `${itemKey(item)}-${index}`, item, matchedFiles };
       });
-      const extraFiles = allRunFiles.filter((f: any) => !f.id || !matchedFileIds.has(String(f.id)));
-      const totalManifestRows = itemRows.length + extraFiles.length;
+      const showRawSources = rawSources.length > 0;
+      const totalManifestRows = showRawSources ? rawSources.length : itemRows.length;
       if (totalManifestRows === 0) return null;
       return (
         <div className="pq-manifest-box">
           <div className="pq-manifest-head">
-            <span className="pq-manifest-title">文件下载清单（{totalManifestRows} 项）</span>
+            <span className="pq-manifest-title">资料下载与准备清单（{totalManifestRows} 项）</span>
             <div className="flex items-center gap-1.5">
               {activeRun ? (
                 <button type="button" className={smallButton} disabled={cancelling || ['cancelling', 'canceling'].includes(selectedRun.status)} onClick={() => void cancelDownload()}>
@@ -3779,91 +3830,97 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
             <table className="pq-manifest-table">
               <thead>
                 <tr>
-                  <th>城市 / 资料</th>
+                  <th>资料项</th>
                   <th>状态</th>
                   <th>耗时</th>
                   <th>文件 / 说明</th>
-                  <th style={{ textAlign: 'right' }}>操作</th>
+                  <th className="pq-manifest-action-col">操作</th>
                 </tr>
               </thead>
               <tbody>
-                {itemRows.map(({ key, item, matchedFiles }) => {
-                  const isOk = item.status === 'success';
-                  const isFail = item.status === 'error' || item.status === 'interrupted';
-                  const isSkip = item.status === 'cancelled';
-                  const statusTone = isOk ? 'ok' : isFail ? 'fail' : isSkip ? 'skip' : 'run';
-                  const primaryFile = matchedFiles[0];
-                  return (
-                    <tr key={key}>
-                      <td className="pq-manifest-name">{item.city} · {datasetLabel(item.dataset)}</td>
-                      <td>
-                        <span className={`pq-manifest-pill is-${statusTone}`}>
-                          <span>{statusInfo(item.status).label}</span>
-                        </span>
-                      </td>
-                      <td className="pq-manifest-dur tabular-nums">
-                        {formatDurationCompact(item.elapsed_seconds)}
-                      </td>
-                      <td className="pq-manifest-detail">
-                        {isFail && item.error ? (
-                          <span className="pq-manifest-err" title={item.error}>{item.error}</span>
-                        ) : matchedFiles.length > 0 ? (
-                          <span className="pq-manifest-files" title={matchedFiles.map((f: any) => f.name).join('、')}>
-                            {matchedFiles.length === 1 ? matchedFiles[0].name : `${matchedFiles.length} 个文件（${matchedFiles[0].name} 等）`}
+                {showRawSources ? (
+                  rawSources.map(src => {
+                    const dlToken = `raw:${src.id}`;
+                    return (
+                      <tr key={src.id}>
+                        <td className="pq-manifest-name">{src.label}</td>
+                        <td>
+                          <span className="pq-manifest-pill is-ok">
+                            <CheckCircle2 size={11.5} aria-hidden="true" />
+                            <span>下载成功</span>
                           </span>
-                        ) : (
-                          <span className="pq-manifest-note">{phaseLabel(item.phase)}</span>
-                        )}
-                      </td>
-                      <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                        {primaryFile?.id ? (
+                        </td>
+                        <td className="pq-manifest-dur tabular-nums">
+                          {formatDurationCompact(src.elapsed_seconds)}
+                        </td>
+                        <td className="pq-manifest-detail">
+                          <span className="pq-manifest-files" title={src.name}>{src.name}</span>
+                        </td>
+                        <td className="pq-manifest-action-col">
                           <button
                             type="button"
-                            className="tc-drawer__file-dl"
+                            className="pq-manifest-dl-btn"
                             disabled={!!fileBusy}
-                            title={`下载 ${primaryFile.name}`}
-                            onClick={() => void downloadFile(primaryFile.id, primaryFile.name)}
+                            title={`下载 ${src.name}`}
+                            onClick={() => void downloadRawSource(src.id, src.name)}
                           >
-                            {fileBusy === primaryFile.id ? <Loader2 size={11.5} className="animate-spin" /> : <Download size={11.5} />}
+                            {fileBusy === dlToken ? <Loader2 size={11.5} className="animate-spin" aria-hidden="true" /> : <Download size={11.5} aria-hidden="true" />}
                             <span>下载</span>
                           </button>
-                        ) : (
-                          <span className="pq-manifest-note">—</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-                {extraFiles.map((file: any, idx: number) => (
-                  <tr key={`extra-${file.id || file.name}-${idx}`}>
-                    <td className="pq-manifest-name">{file.city || '汇总'} · {datasetLabel(file.dataset)}</td>
-                    <td>
-                      <span className="pq-manifest-pill is-ok">
-                        <span>已生成</span>
-                      </span>
-                    </td>
-                    <td className="pq-manifest-dur tabular-nums">—</td>
-                    <td className="pq-manifest-detail">
-                      <span className="pq-manifest-files" title={file.name}>{file.name}</span>
-                    </td>
-                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                      {file.id ? (
-                        <button
-                          type="button"
-                          className="tc-drawer__file-dl"
-                          disabled={!!fileBusy}
-                          title={`下载 ${file.name}`}
-                          onClick={() => void downloadFile(file.id, file.name)}
-                        >
-                          {fileBusy === file.id ? <Loader2 size={11.5} className="animate-spin" /> : <Download size={11.5} />}
-                          <span>下载</span>
-                        </button>
-                      ) : (
-                        <span className="pq-manifest-note">—</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                        </td>
+                      </tr>
+                    );
+                  })
+                ) : (
+                  itemRows.map(({ key, item, matchedFiles }) => {
+                    const isOk = item.status === 'success';
+                    const isFail = item.status === 'error' || item.status === 'interrupted';
+                    const isSkip = item.status === 'cancelled';
+                    const statusTone = isOk ? 'ok' : isFail ? 'fail' : isSkip ? 'skip' : 'run';
+                    const primaryFile = matchedFiles[0];
+                    return (
+                      <tr key={key}>
+                        <td className="pq-manifest-name">{item.city} · {datasetLabel(item.dataset)}</td>
+                        <td>
+                          <span className={`pq-manifest-pill is-${statusTone}`}>
+                            {isOk && <CheckCircle2 size={11.5} aria-hidden="true" />}
+                            {isFail && <XCircle size={11.5} aria-hidden="true" />}
+                            {!isOk && !isFail && !isSkip && <Loader2 size={11} className="animate-spin" aria-hidden="true" />}
+                            <span>{isOk ? '下载成功' : statusInfo(item.status).label}</span>
+                          </span>
+                        </td>
+                        <td className="pq-manifest-dur tabular-nums">
+                          {formatDurationCompact(item.elapsed_seconds)}
+                        </td>
+                        <td className="pq-manifest-detail">
+                          {isFail && item.error ? (
+                            <span className="pq-manifest-err" title={item.error}>{item.error}</span>
+                          ) : primaryFile ? (
+                            <span className="pq-manifest-files" title={primaryFile.name}>{primaryFile.name}</span>
+                          ) : (
+                            <span className="pq-manifest-note">{phaseLabel(item.phase)}</span>
+                          )}
+                        </td>
+                        <td className="pq-manifest-action-col">
+                          {primaryFile?.id ? (
+                            <button
+                              type="button"
+                              className="pq-manifest-dl-btn"
+                              disabled={!!fileBusy}
+                              title={`下载 ${primaryFile.name}`}
+                              onClick={() => void downloadFile(primaryFile.id, primaryFile.name)}
+                            >
+                              {fileBusy === primaryFile.id ? <Loader2 size={11.5} className="animate-spin" aria-hidden="true" /> : <Download size={11.5} aria-hidden="true" />}
+                              <span>下载</span>
+                            </button>
+                          ) : (
+                            <span className="pq-manifest-note">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>

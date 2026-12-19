@@ -1462,7 +1462,11 @@ class DownloadManager:
             if change["status"] in FINAL_STATUSES and target.get("elapsed_seconds") is None:
                 started_clk = target.get("_started_clock")
                 target["finished_at"] = _now()
-                target["elapsed_seconds"] = round(max(0.0, time.time() - started_clk), 2) if isinstance(started_clk, (int, float)) else 0.0
+                reported = change.get("elapsed_seconds")
+                if isinstance(reported, (int, float)) and reported >= 0:
+                    target["elapsed_seconds"] = round(float(reported), 2)
+                else:
+                    target["elapsed_seconds"] = round(max(0.0, time.time() - started_clk), 2) if isinstance(started_clk, (int, float)) else 0.0
             target["error"] = _safe_text(change.get("error")) if change["status"] == "error" and change.get("error") else ""
             warning = change.get("warning")
             if isinstance(warning, str) and warning.strip():
@@ -1525,10 +1529,18 @@ class DownloadManager:
                         self._merge_files(run, [self._file_entry(run, info, config)])
                     except (OSError, ValueError, KeyError, TypeError, DownloadNotFound):
                         continue
+            checkpoint_elapsed = {
+                _key(ci): ci.get("elapsed_seconds")
+                for ci in checkpoint.get("items", [])
+                if isinstance(ci, dict) and isinstance(ci.get("elapsed_seconds"), (int, float))
+            }
             available = {_key(entry) for entry in run["files"]}
             for item in run["items"]:
-                if _key(item) in available:
+                k = _key(item)
+                if k in available:
                     item.update(status="success", phase="completed", error="")
+                    if item.get("elapsed_seconds") is None and k in checkpoint_elapsed:
+                        item["elapsed_seconds"] = round(float(checkpoint_elapsed[k]), 2)
         except (OSError, ValueError, KeyError, TypeError, DownloadNotFound):
             return
 

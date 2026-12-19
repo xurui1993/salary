@@ -8,7 +8,7 @@ from parttime_source import identifier
 METRICS = (
     ('riders', '引擎统计人数', '人', '沿用引擎原口径，不与申请行数直接相减'),
     ('orders', '配送记录数', '条', '沿用引擎导入统计，不代表去重完成单量'),
-    ('no_price', '无单价记录', '条', '请在下方无单价与未绑定明细文本框中查看'),
+    ('no_price', '无单价人数', '人', '请在下方无单价与未绑定明细文本框中查看'),
     ('unbound', '未绑定记录', '条', '请在下方无单价与未绑定明细文本框中查看'),
     ('intercepted', '拦截记录', '条', '请查看工作簿的拦截溯源及日维度单量拦截'),
 )
@@ -65,8 +65,17 @@ def detail_rows(stats, key):
 
 
 def build_review(state, stats, application=None):
+    no_price_rows = detail_rows(stats, 'no_price_details')
+    unbound_rows = detail_rows(stats, 'unbound_details')
+    has_no_price_details = isinstance(stats, dict) and (
+        'no_price_details' in stats
+        or (isinstance(stats.get('batch_stats'), dict)
+            and any(isinstance(b, dict) and 'no_price_details' in b for b in stats['batch_stats'].values()))
+    )
     metrics = [{'key': 'applicants', 'label': '申请记录数', 'value': state['plan'].get('applicants'), 'unit': '条', 'note': '预检通过的申请行数，同一骑手可能存在多行'}]
-    metrics.extend({'key': key, 'label': label, 'value': metric_value(stats, key), 'unit': unit, 'note': note} for key, label, unit, note in METRICS)
+    for key, label, unit, note in METRICS:
+        val = len(no_price_rows) if (key == 'no_price' and has_no_price_details) else metric_value(stats, key)
+        metrics.append({'key': key, 'label': label, 'value': val, 'unit': unit, 'note': note})
     issues = []
     zero_stations = state.get('automatic_deductions', {}).get('zero_stations', [])
     if zero_stations:
@@ -95,10 +104,11 @@ def build_review(state, stats, application=None):
             issues.append({'code': 'source_' + kind, 'label': '资料状态需核对：' + item['label']})
     return {'version': 2, 'status': 'pending_review', 'batch_id': state['id'],
             'created_at': dt.datetime.now(dt.timezone.utc).isoformat(), 'city': state['plan']['city'],
-            'start': state['plan']['start'], 'end': state['plan']['end'], 'metrics': metrics,
+            'start': state['plan'].get('display_start') or state['plan']['start'],
+            'end': state['plan'].get('display_end') or state['plan']['end'], 'metrics': metrics,
             'issues': issues, 'sources': sources, 'application': application,
-            'no_price_details': detail_rows(stats, 'no_price_details'),
-            'unbound_details': detail_rows(stats, 'unbound_details'),
+            'no_price_details': no_price_rows,
+            'unbound_details': unbound_rows,
             'template': {'name': state['plan']['template'], 'sha256': state.get('template_hash')},
             'deduction_version': state.get('deductions', {}).get('version'),
             'input_check': '按可读取资料执行；未进行站点归属、SHA256及跨来源一致性校验' if state.get('input_policy')=='readable_delivery_v1' else '运行前已按保存的SHA256校验输入；不代表业务数据本身准确完整',

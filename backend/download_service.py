@@ -415,17 +415,73 @@ def validate_request(payload, today=None):
             raise ValidationError(str(exc).replace("核算已停止", "下载未启动")) from None
     if any(key in payload and type(payload[key]) is not bool for key in ('include_separation', 'exclude_separation')):
         raise ValidationError("取分离站点选项必须为布尔值")
+    raw_mdr_projects = payload.get('mdr_projects')
+    mdr_projects = list(dict.fromkeys(
+        str(p).strip() for p in raw_mdr_projects if isinstance(p, str) and str(p).strip()
+    )) if isinstance(raw_mdr_projects, list) else []
     return {**task_intent, "cities": list(dict.fromkeys(selected_cities)),
             **({'merchant_by_city': True} if set(selected) & MERCHANT_DATASETS else {}),
             "datasets": [key for key in DATASETS if key in selected],
             "start": first.isoformat(), "end": last.isoformat(),
             "months": covered_months(first, last),
+            **({'mdr_projects': mdr_projects} if mdr_projects else {}),
             **({"exclude_separation": payload['exclude_separation']} if 'exclude_separation' in payload
                else {"include_separation": True} if payload.get("include_separation") else {}),
             **({"refresh_history": True} if payload.get("refresh_history") else {}),
             **({"order_export_concurrency": payload["order_export_concurrency"]}
                if "order_export_concurrency" in payload else {}),
             **({"waybill_all_city_send": True} if payload.get("waybill_all_city_send") else {})}
+
+
+def _log_order_business_summary(city, plan, result, pipeline, staged_files, log):
+    """输出问题单/欺诈单采集、缓存命中、分类统计与成品生成的高价值业务日志。"""
+    batches = result.get("order_batches") or []
+    waybills_total = sum(int((b or {}).get("waybills") or 0) for b in batches if isinstance(b, dict))
+    cached_days = int((pipeline.metrics or {}).get("cached_days") or 0) if pipeline is not None else 0
+    cache_note = f"（命中本地缓存 {cached_days} 天）" if cached_days > 0 else "（实时平台采集）"
+    prob = result.get("问题单") if isinstance(result.get("问题单"), dict) else None
+    svc_note = f"，服务奖惩 {int(prob.get('service_rows') or 0):,} 条" if prob and prob.get("service_rows") is not None else ""
+    log(f"【{city}】运单与奖惩数据就绪（{plan.start} 至 {plan.end}）：运单 {waybills_total:,} 条{svc_note}{cache_note}")
+
+    fraud = result.get("欺诈单") if isinstance(result.get("欺诈单"), dict) else None
+    if fraud is not None:
+        log(f"【{city}】欺诈单筛选完成：共 {int(fraud.get('rows') or 0):,} 条")
+
+    if prob is not None:
+        type_counts = prob.get("type_counts") or {}
+        parts = [f"{k} {int(v):,} 条" for k, v in type_counts.items() if int(v or 0) > 0]
+        detail_text = " · ".join(parts) if parts else "无命中明细"
+        log(f"【{city}】问题单分类统计（合计 {int(prob.get('rows') or 0):,} 条）：{detail_text}")
+        sep = prob.get("separation_filter") or {}
+        sep_sum = sep.get("summary") if isinstance(sep, dict) else None
+        if isinstance(sep_sum, dict) and sep_sum.get("rows_before") is not None:
+            direction_label = "仅保留取分离" if sep.get("direction") == "only" else "排除取分离"
+            log(f"【{city}】站点口径过滤（{direction_label}）：{int(sep_sum['rows_before']):,} → {int(sep_sum['rows_after']):,} 条")
+
+    visible_names = [f["name"] for f in (staged_files or []) if isinstance(f, dict) and not f.get("record_hidden") and f.get("name")]
+    if visible_names:
+        log(f"【{city}】成品生成完成（{len(visible_names)} 个）：{'、'.join(visible_names)}")
+
+
+def _problem_deliverable_filename(city, start, end, role):
+    """生成问题单交付文件名：深圳26年11月问题单.xlsx / 深圳26年11月问题单(汇总).xlsx。"""
+    s = str(start or "").strip()
+    e = str(end or "").strip()
+    period = ""
+    try:
+        sd = dt.date.fromisoformat(s[:10])
+        ed = dt.date.fromisoformat(e[:10]) if e else sd
+        sy, ey = sd.year % 100, ed.year % 100
+        if sd.year == ed.year and sd.month == ed.month:
+            period = f"{sy:02d}年{sd.month}月"
+        elif sd.year == ed.year:
+            period = f"{sy:02d}年{sd.month}-{ed.month}月"
+        else:
+            period = f"{sy:02d}年{sd.month}月-{ey:02d}年{ed.month}月"
+    except ValueError:
+        period = f"{s}至{e}" if (s and e) else (s or e)
+    suffix = "问题单(汇总)" if role == "problem_summary" else "问题单"
+    return f"{city}{period}{suffix}.xlsx"
 
 
 def _checkpoint(cancelled):
@@ -1146,6 +1202,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
         step_created.clear()
         context.clear()
         _checkpoint(cancelled)
+        step_started = time.time()
         set_phase("preparing")
         committed = False
         try:
@@ -1157,6 +1214,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             warning = next((info.get("warning") for info in staged
                             if isinstance(info, dict) and info.get("warning")), None)
             extra = {"submission_state": "submitted"} if context.get("resuming") else {}
+            extra["elapsed_seconds"] = round(max(0.0, time.time() - step_started), 2)
             if warning:
                 extra["warning"] = warning
             published_files = [info for info in staged if not (isinstance(info, dict) and info.get("empty_no_file"))]
@@ -1274,9 +1332,12 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
     if selected and selected <= {RIDER_DAILY_DATASET, *DETAIL_DATASETS, RIDER_ARCHIVE_DATASET,
                                  RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET,
                                  *XIAOXIANG_ACTIVITY_DATASETS}:
-        while not COLLECTION_LOCK.acquire(timeout=0.25):
-            _checkpoint(cancelled)
-            set_phase('waiting_collection')
+        # 通知附件类（骑手订单明细/出勤明细）走灯塔通知中心 + 公网 S3 直链，与知了看板互不冲突，无需抢全局 COLLECTION_LOCK。
+        needs_collection_lock = not (selected <= {RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET})
+        if needs_collection_lock:
+            while not COLLECTION_LOCK.acquire(timeout=0.25):
+                _checkpoint(cancelled)
+                set_phase('waiting_collection')
         try:
             all_dates = config.get('xiaoxiang_all_dates') is True
             for description in requested:
@@ -1325,7 +1386,8 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                     return [publish(workbook, root, description)]
                 run_step([description], rider_daily_download)
         finally:
-            COLLECTION_LOCK.release()
+            if needs_collection_lock:
+                COLLECTION_LOCK.release()
         return files
 
     blue_sources = []
@@ -1442,7 +1504,16 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             if city in mdr_city_cache:
                 continue
             if city in (ALL_CITIES, '全部城市'):
-                mdr_city_cache[city] = (None, None)
+                proj_code = None
+                if len(selected_project_names) == 1:
+                    only_name = next(iter(selected_project_names))
+                    proj_code = mdr_project_code_by_name.get(only_name)
+                    if not proj_code:
+                        for pname, pcode in mdr_project_code_by_name.items():
+                            if only_name in pname or pname in only_name:
+                                proj_code = pcode
+                                break
+                mdr_city_cache[city] = (None, proj_code)
                 continue
             if mdr_rows_error is not None:
                 mdr_city_cache[city] = mdr_rows_error
@@ -1855,18 +1926,20 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                         for kind in job['order_selected']:
                             if kind == 'problem':
                                 paths = problem_paths(job['generated'], job['city'])
-                                for role, label, key in (('problem_summary', '问题单汇总', 'summary'),
-                                                         ('problem_detail', '问题单明细', 'detail')):
+                                for role, key in (('problem_detail', 'detail'),
+                                                  ('problem_summary', 'summary')):
                                     staged.append(publish(
                                         paths[key], job['output'],
                                         {**item(job['city'], kind), 'artifact_role': role, 'pre_formatted': True,
-                                         'filename': f"{job['city']}_{label}_{job['plan'].start}至{job['plan'].end}.xlsx"}))
+                                         **({'skip_excel_format': True} if role == 'problem_detail' else {}),
+                                         'filename': _problem_deliverable_filename(job['city'], job['plan'].start, job['plan'].end, role)}))
                                 staged.append(publish(
                                     paths['csv'], job['output'],
                                     {**item(job['city'], kind), 'record_hidden': True, 'pre_formatted': True}))
                             else:
                                 source = job['generated'] / (job['city'] + '-' + DATASETS[kind] + '_auto.csv')
                                 staged.append(publish(source, job['output'], item(job['city'], kind)))
+                        _log_order_business_summary(job['city'], job['plan'], result, job.get('pipeline'), staged, progress_log)
                         return staged
                     run_step(job['items'], finalize)
             for city in config["cities"]:
@@ -2262,12 +2335,13 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                 if kind == "problem":
                                     paths = problem_paths(generated, city)
                                     if not config.get('_payroll_child_internal'):
-                                        for role, label, key in (("problem_summary", "问题单汇总", "summary"),
-                                                                 ("problem_detail", "问题单明细", "detail")):
+                                        for role, key in (("problem_detail", "detail"),
+                                                          ("problem_summary", "summary")):
                                             staged.append(publish(
                                                 paths[key], output,
                                                 {**item(city, kind), "artifact_role": role, "pre_formatted": True,
-                                                 "filename": f"{city}_{label}_{plan.start}至{plan.end}.xlsx"}))
+                                                 **({"skip_excel_format": True} if role == "problem_detail" else {}),
+                                                 "filename": _problem_deliverable_filename(city, plan.start, plan.end, role)}))
                                     # Payroll reads the original eight-column CSV; it is not a user deliverable.
                                     staged.append(publish(
                                         paths["csv"], output,
@@ -2275,6 +2349,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                 else:
                                     source = generated / (city + "-" + DATASETS[kind] + "_auto.csv")
                                     staged.append(publish(source, output, item(city, kind)))
+                            _log_order_business_summary(city, plan, result, pipeline, staged, progress_log)
                             return staged
                         run_step(order_items, orders)
                 if "delivery_waybill" in city_selected:

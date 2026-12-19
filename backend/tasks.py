@@ -1464,7 +1464,6 @@ async def run_main_calculation_gen(city, selected_option, source_folder, base_pa
         return
 
     from payroll_control import checkpoint, PayrollStopped
-    yield create_log_event('正在开始薪资核算…', 'INFO')
 
     use_subprocess = (
         getattr(process_rider_data, '__module__', '') in ('processor', 'fengshen_processor')

@@ -13,6 +13,10 @@ import time
 import weakref
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse, Response
+import io
+from urllib.parse import quote
+import zipfile
 from parttime_source import (ROOT, SourceError, inspect_source, owned_upload, source_files,
                              clean_rider_bill)
 from fengshen_bill import atomic_json, PLATFORM_SHEET_NAMES
@@ -117,13 +121,67 @@ def publish_result(wid, folder, state):
     return destination
 
 
+def _hydrate_downloads_from_jobs(state):
+    """历史批次若 downloads 缺失耗时或分组，按 jobs 从下载记录实时补算（只读，不修改磁盘）。"""
+    downloads = state.get('downloads')
+    jobs = state.get('jobs') or []
+    owner = state.get('download_owner')
+    if not isinstance(downloads, list) or not downloads or not jobs or not owner:
+        return downloads
+    needs_hydrate = any(
+        isinstance(row, dict)
+        and row.get('status') in ('ready', 'success')
+        and (row.get('elapsed_seconds') is None or not row.get('groups'))
+        for row in downloads
+    )
+    if not needs_hydrate:
+        return downloads
+    try:
+        from download_jobs import get_manager
+        from payroll_material_progress import material_progress
+        manager = get_manager()
+        runs = []
+        for job_id in jobs:
+            try:
+                run = manager.get_run(owner, job_id)
+                if run:
+                    runs.append(run)
+            except Exception:
+                continue
+        if not runs:
+            return downloads
+        refreshed = {row['key']: row for row in material_progress(state, runs) if isinstance(row, dict) and row.get('key')}
+        merged = []
+        for row in downloads:
+            if not isinstance(row, dict):
+                merged.append(row)
+                continue
+            cand = refreshed.get(row.get('key'))
+            if cand and (row.get('elapsed_seconds') is None or not row.get('groups')):
+                updated = dict(row)
+                if updated.get('elapsed_seconds') is None and cand.get('elapsed_seconds') is not None:
+                    updated['elapsed_seconds'] = cand['elapsed_seconds']
+                if not updated.get('groups') and cand.get('groups'):
+                    updated['groups'] = cand['groups']
+                    updated['completed_groups'] = cand.get('completed_groups', updated.get('completed_groups', 0))
+                    updated['total_groups'] = cand.get('total_groups', updated.get('total_groups', 1))
+                merged.append(updated)
+            else:
+                merged.append(row)
+        return merged
+    except Exception:
+        return downloads
+
+
 def public(state):
     result = {key: state[key] for key in ('id', 'mode', 'plan', 'status', 'items', 'jobs')}
     result.update({key: state[key] for key in ('created_at', 'result', 'performance', 'pause_reason', 'stop_requested', 'execution', 'downloads', 'execution_started_at', 'workflow', 'automatic_deductions', 'input_policy', 'material_note', 'only_separation', 'exclude_separation', 'download_scope', 'execution_logs', 'auth_required') if key in state})
+    if result.get('downloads'):
+        result['downloads'] = _hydrate_downloads_from_jobs(state)
     if state.get('deductions'):
         result['deductions'] = {key: value for key, value in state['deductions'].items() if key != 'rows'}
-    if state['status'] in ('cancelled', 'interrupted', 'stopping') and state.get('downloads'):
-        result['downloads'] = [{**row, 'status':'cancelled','detail':'任务已停止，已有文件保留'} if row['status'] not in ('ready','failed','omitted') else row for row in state['downloads']]
+    if state['status'] in ('cancelled', 'interrupted', 'stopping') and result.get('downloads'):
+        result['downloads'] = [{**row, 'status':'cancelled','detail':'任务已停止，已有文件保留'} if row['status'] not in ('ready','failed','omitted') else row for row in result['downloads']]
     return result
 
 
@@ -492,7 +550,8 @@ def start_xiaoxiang_download(folder, state, manager):
                                       'end': datetime.now(SHANGHAI).date().isoformat()}))
     configs.append(('lcmdr_part_price', {'cities': [ALL_CITIES], 'datasets': ['lcmdr_part_price'],
                                          'start': first.isoformat(), 'end': last.isoformat(),
-                                         'lanorange_months': months, 'task_kind': 'payroll_source'}))
+                                         'lanorange_months': months, 'mdr_projects': ['小象超市'],
+                                         'task_kind': 'payroll_source'}))
     configs.append(('baize_employees', {'cities': [ALL_CITIES], 'datasets': ['baize_employees'],
                                         'start': datetime.now(SHANGHAI).date().isoformat(),
                                         'end': datetime.now(SHANGHAI).date().isoformat()}))
@@ -1463,3 +1522,192 @@ def retry_preparation(key: str, request: Request):
             state['status'] = 'preparing'
             save(folder, state)
         return public(state)
+
+
+def _resolve_material_download_entries(folder, state, kind, owner):
+    """收集批次某个资料项可下载的真实文件（含批次 input/ 文件及平台原始导出文件）。"""
+    item = (state.get('items') or {}).get(kind)
+    if not isinstance(item, dict):
+        raise HTTPException(404, '未找到对应资料项')
+
+    input_root = (Path(folder) / 'input').resolve()
+    entries = []
+    seen_paths = set()
+    seen_names = set()
+
+    def _add_entry(path_obj, display_name, source, source_label):
+        try:
+            resolved = Path(path_obj).resolve()
+        except OSError:
+            return
+        if not resolved.is_file() or resolved.is_symlink():
+            return
+        key_str = str(resolved).lower()
+        if key_str in seen_paths:
+            return
+        seen_paths.add(key_str)
+        name = Path(display_name).name if display_name else resolved.name
+        try:
+            size = resolved.stat().st_size
+        except OSError:
+            size = 0
+        entries.append({
+            'id': f'{source}:{len(entries)}',
+            'name': name,
+            'source': source,
+            'source_label': source_label,
+            'size': size,
+            'path': resolved,
+        })
+        seen_names.add(name.lower())
+
+    def _safe_input_file(rel_name):
+        if not rel_name:
+            return None
+        candidate = (input_root / str(rel_name)).resolve()
+        try:
+            candidate.relative_to(input_root)
+        except ValueError:
+            return None
+        return candidate if candidate.is_file() and not candidate.is_symlink() else None
+
+    origins = []
+    raw_files = item.get('files')
+    if isinstance(raw_files, list):
+        for entry in raw_files:
+            if isinstance(entry, dict):
+                f_name = entry.get('file')
+                p = _safe_input_file(f_name)
+                if p:
+                    _add_entry(p, p.name, 'input', '核算资料')
+                if isinstance(entry.get('origin'), dict):
+                    origins.append(entry['origin'])
+            elif isinstance(entry, str):
+                p = _safe_input_file(entry)
+                if p:
+                    _add_entry(p, p.name, 'input', '核算资料')
+    if item.get('file'):
+        p = _safe_input_file(item['file'])
+        if p:
+            _add_entry(p, p.name, 'input', '核算资料')
+    if isinstance(item.get('origin'), dict):
+        origins.append(item['origin'])
+
+    download_owner = state.get('download_owner') or owner
+    manager = None
+    if not entries and (origins or state.get('jobs')):
+        try:
+            from download_jobs import get_manager
+            manager = get_manager()
+        except Exception:
+            manager = None
+
+    if manager is not None and not entries:
+        for origin in origins:
+            run_id = origin.get('run_id')
+            file_id = origin.get('file_id')
+            if not run_id or not file_id:
+                continue
+            try:
+                orig_path, meta = manager.get_file(download_owner, run_id, file_id)
+                orig_name = (meta or {}).get('name') or Path(orig_path).name
+                if orig_name.lower() not in seen_names:
+                    _add_entry(orig_path, orig_name, 'origin', '原始导出')
+            except Exception:
+                continue
+
+        if not entries and state.get('jobs'):
+            from payroll_material_progress import DATASET_TO_ITEM
+            for job_id in state.get('jobs') or []:
+                try:
+                    run = manager.get_run(download_owner, job_id)
+                except Exception:
+                    continue
+                for f in run.get('files') or []:
+                    if f.get('artifact_role'):
+                        continue
+                    mapped = DATASET_TO_ITEM.get(f.get('dataset'), f.get('dataset'))
+                    if mapped != kind:
+                        continue
+                    try:
+                        orig_path, meta = manager.get_file(download_owner, job_id, f['id'])
+                        orig_name = (meta or {}).get('name') or f.get('name') or Path(orig_path).name
+                        if orig_name.lower() not in seen_names:
+                            _add_entry(orig_path, orig_name, 'origin', '原始导出')
+                    except Exception:
+                        continue
+
+    return item, entries
+
+
+@router.get('/{key}/materials/{kind}/files')
+def list_material_files(key: str, kind: str, request: Request):
+    wid, owner = workspace(request), account(request)
+    folder, state = load(wid, key, owner)
+    item, entries = _resolve_material_download_entries(folder, state, kind, owner)
+    return {
+        'kind': kind,
+        'label': item.get('label') or LABELS.get(kind, kind),
+        'files': [
+            {
+                'id': e['id'],
+                'name': e['name'],
+                'source': e['source'],
+                'source_label': e['source_label'],
+                'size': e['size'],
+            }
+            for e in entries
+        ],
+    }
+
+
+@router.get('/{key}/materials/{kind}/download')
+def download_material_file(key: str, kind: str, request: Request, file_id: str | None = None):
+    wid, owner = workspace(request), account(request)
+    folder, state = load(wid, key, owner)
+    item, entries = _resolve_material_download_entries(folder, state, kind, owner)
+    if not entries:
+        raise HTTPException(404, '该资料项暂无可下载的源文件')
+
+    if file_id:
+        target = next((e for e in entries if e['id'] == file_id), None)
+        if target is None:
+            raise HTTPException(404, '未找到指定的资料文件')
+        encoded = quote(target['name'])
+        return FileResponse(
+            path=str(target['path']),
+            filename=target['name'],
+            headers={'Content-Disposition': f"attachment; filename*=UTF-8''{encoded}"},
+        )
+
+    if len(entries) == 1:
+        target = entries[0]
+        encoded = quote(target['name'])
+        return FileResponse(
+            path=str(target['path']),
+            filename=target['name'],
+            headers={'Content-Disposition': f"attachment; filename*=UTF-8''{encoded}"},
+        )
+
+    label = re.sub(r'[\\/:*?"<>|\r\n]+', '_', str(item.get('label') or LABELS.get(kind, kind)))
+    zip_name = f'{label}_源数据.zip'
+    buf = io.BytesIO()
+    used_arcnames = set()
+    with zipfile.ZipFile(buf, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
+        for e in entries:
+            arcname = e['name']
+            if arcname in used_arcnames:
+                stem = Path(arcname).stem
+                suffix = Path(arcname).suffix
+                idx = 2
+                while f'{stem}_{idx}{suffix}' in used_arcnames:
+                    idx += 1
+                arcname = f'{stem}_{idx}{suffix}'
+            used_arcnames.add(arcname)
+            zf.write(e['path'], arcname=arcname)
+    encoded = quote(zip_name)
+    return Response(
+        content=buf.getvalue(),
+        media_type='application/zip',
+        headers={'Content-Disposition': f"attachment; filename*=UTF-8''{encoded}"},
+    )

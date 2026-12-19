@@ -2,7 +2,7 @@
 from pathlib import Path
 import re
 
-from parttime_source import SourceError, TemplatePlan, inspect_source, source_files
+from parttime_source import SourceError, TemplatePlan, dominant_period, inspect_source, source_files
 
 DATE_FILE = re.compile(r'(\d{4}[-/]\d{1,2}[-/]\d{1,2}|(?<!\d)\d{8}(?!\d))(?=\D|$)')
 
@@ -20,10 +20,12 @@ def is_xiaoxiang_source(folder, template=None):
 
 
 def xiaoxiang_delivery_files(files, template):
-    # Same date filename recognition as the company's original processor. Do
-    # not rename date files, merchantFreelancer, or rider order detail exports.
+    # 小象超市支持标准「日维度骑手分析」与旧版按日期命名的配送单文件，
+    # 不覆盖 merchantFreelancer 或骑手订单明细导出文件。
     return [path for path in files if path != template and
-            'merchantfreelancer' not in path.name.lower() and DATE_FILE.search(path.name)]
+            'merchantfreelancer' not in path.name.lower() and
+            '骑手订单明细' not in path.name and '骑手档案' not in path.name and
+            ('日维度骑手分析' in path.name or DATE_FILE.search(path.name))]
 
 
 def company_plan(template, folder):
@@ -55,9 +57,15 @@ def _company_plan_checked(template, folder):
         if first_dates.isna().any() or last_dates.isna().any() or first_dates.gt(last_dates).any():
             raise SourceError('小象申请名单存在无效或倒置日期')
         start, end = first_dates.min(), last_dates.max()
+        dom_start, dom_end = dominant_period(
+            (s.date(), e.date()) for s, e in zip(first_dates, last_dates)
+            if pd.notna(s) and pd.notna(e)
+        )
+        disp_start = (dom_start or start.date()).isoformat()
+        disp_end = (dom_end or end.date()).isoformat()
         return TemplatePlan(first(column(['城市'], None), '小象超市'), '', start.date().isoformat(),
             end.date().isoformat(), end.strftime('%Y-%m'), first(column(['结算'], None), '半月结'),
-            template.relative_to(Path(folder)).as_posix(), len(frame))
+            template.relative_to(Path(folder)).as_posix(), len(frame), disp_start, disp_end)
     except SourceError:
         raise
     except Exception:

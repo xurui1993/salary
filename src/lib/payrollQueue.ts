@@ -107,8 +107,8 @@ export function payrollPeriodShort(value?: string) {
 
 export function payrollPeriodRange(plan?: PayrollQueueTask["plan"]) {
   if (!plan) return "";
-  const rawStart = (plan.start || "").trim();
-  const rawEnd = (plan.end || "").trim();
+  const rawStart = (plan.display_start || plan.start || "").trim();
+  const rawEnd = (plan.display_end || plan.end || "").trim();
   const startYear = /^(\d{4})-/.exec(rawStart)?.[1];
   const endYear = /^(\d{4})-/.exec(rawEnd)?.[1];
   const crossYear = Boolean(startYear && endYear && startYear !== endYear);
@@ -298,11 +298,30 @@ export function extractPayrollReviewAlert(task?: PayrollQueueTask | null): Payro
   const review = task.preparation?.result?.review_summary || task.review_summary;
   if (!review) return null;
 
+  const hasUnboundArray = Array.isArray(review.unbound_details);
+  const filteredUnboundCount = hasUnboundArray
+    ? review.unbound_details.filter((row: unknown) => {
+        const status = Array.isArray(row) ? String(row[3] ?? "").trim() : "";
+        return !status.includes("已绑定") && !status.includes("已签约");
+      }).length
+    : null;
+  const suppressUnboundAlert = filteredUnboundCount === 0;
+
   const listAlerts = [
     ...(Array.isArray(review.alerts) ? review.alerts : []),
     ...(Array.isArray(review.warnings) ? review.warnings : []),
     ...(Array.isArray(review.issues) ? review.issues : []),
-  ].filter(Boolean);
+  ].filter((item: any) => {
+    if (!item) return false;
+    if (suppressUnboundAlert) {
+      const code = String(item.code || "");
+      const label = String(item.label || "");
+      if (code === "unbound" || code === "unbound_records" || label.includes("未绑定")) {
+        return false;
+      }
+    }
+    return true;
+  });
   if (listAlerts.length > 0) {
     return { count: listAlerts.length, label: `${listAlerts.length} 项预警` };
   }
@@ -311,11 +330,19 @@ export function extractPayrollReviewAlert(task?: PayrollQueueTask | null): Payro
   let warningCount = 0;
   for (const m of metrics) {
     if (!m) continue;
+    if (suppressUnboundAlert && (m.key === "unbound" || /未绑定/.test(String(m.label || "")))) {
+      continue;
+    }
     const isWarnTone = m.tone === "warn" || m.tone === "warning" || m.tone === "error" || m.tone === "danger";
     const isRiskLabel = /缺单价|未绑定|拦截|缺失|异常|预警|未匹配|风险/.test(String(m.label || ""));
-    const num = typeof m.value === "number" ? m.value : Number(String(m.value ?? "").replace(/[^\d.-]/g, ""));
-    if ((isWarnTone || isRiskLabel) && Number.isFinite(num) && num > 0) {
-      warningCount += Math.round(num);
+    const rawNum =
+      m.key === "unbound" && filteredUnboundCount !== null
+        ? filteredUnboundCount
+        : typeof m.value === "number"
+          ? m.value
+          : Number(String(m.value ?? "").replace(/[^\d.-]/g, ""));
+    if ((isWarnTone || isRiskLabel) && Number.isFinite(rawNum) && rawNum > 0) {
+      warningCount += Math.round(rawNum);
     }
   }
   if (warningCount > 0) {

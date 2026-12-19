@@ -752,6 +752,13 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
         
         first_date = df_apply[col3].min()
         last_date = df_apply[col4].max()
+        from parttime_source import dominant_period
+        _dom_start, _dom_end = dominant_period(
+            (s, e) for s, e in zip(df_apply[col3], df_apply[col4])
+            if pd.notna(s) and pd.notna(e)
+        )
+        title_first_date = _dom_start if _dom_start is not None else first_date
+        title_last_date = _dom_end if _dom_end is not None else last_date
 
         archive_identity = rider_identity.load_archive(
             source_folder, lambda path: pd.read_excel(path, sheet_name=0, dtype=object)) if is_xiaoxiang else {}
@@ -820,7 +827,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
             _multi_site = sum(1 for s in apply_team_set.values() if len(s) > 1)
             log(f"-> 🎯 小象申请名单映射构建完成: {len(apply_team_map)} 个骑手→团队映射（多站点骑手 {_multi_site} 人）", "INFO")
 
-        # 申请名单「身份证号」列 → 骑手ID 映射（用户要求：小象蓝橙单价的身份证由此提取，骑手ID 对应匹配）
+        # 申请名单「身份证号」列 → 骑手ID 映射（仅小象超市需从申请名单提取身份证并提示回退；淘宝闪购静默兼容）
         apply_rider_idcard_map = {}
         _apply_idcard_idx = get_col_idx(df_apply, ["身份证号", "身份证", "证件号码", "证件"], -1)
         if _apply_idcard_idx >= 0:
@@ -832,8 +839,9 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                         apply_rider_idcard_map[_rid] = _idc
                 except:
                     continue
-            log(f"-> 🎯 申请名单身份证映射构建完成: {len(apply_rider_idcard_map)} 个骑手→身份证映射", "INFO")
-        else:
+            if is_xiaoxiang:
+                log(f"-> 🎯 申请名单身份证映射构建完成: {len(apply_rider_idcard_map)} 个骑手→身份证映射", "INFO")
+        elif is_xiaoxiang:
             log("-> ⚠️ 申请名单未检测到「身份证号」列，小象身份证将回退至骑手支付绑定/明细来源", "WARN")
         for _rid, _info in archive_identity.items():
             if _info.get('idcard'):
@@ -1194,52 +1202,83 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
         files_to_process = []
         
         if is_xiaoxiang:
+            # 小象超市独立数据源口径：
+            # 1) 核心配送数据：日维度骑手分析（优先；跨月多份自动合并）
+            # 2) 辅助资料：骑手订单明细、灯塔骑手档案（前序专用块读取）、价格档案、商翼/骑手支付绑定
+            # 3) 兼容旧版手工按日命名的两行表头配送单（仅在无日维度骑手分析时启用）
+            # 严禁混入淘宝闪购（风神）的欺诈单/问题单/违规/骑手账单等关键字扫描。
+            daily_analysis_files = []
             date_files = []
             scanned_files = []
             # 支持：YYYY-MM-DD / YYYY/MM/DD / YYYYMMDD，允许前后缀
             # 8 位纯日期（如 20260801）必须独立成段（前后非数字），避免把带 13 位时间戳的
             # 文件名（如 价格档案_1786697869223.xlsx）尾部 8 位数字误判为日期文件。
             date_re = re.compile(r'(\d{4}[-/]\d{1,2}[-/]\d{1,2}|(?<!\d)\d{8}(?!\d))(?=\D|$)')
+            xiaoxiang_aux_keywords = ("骑手支付绑定", "兼职价格档案", "价格档案")
             for root, dirs, files in os.walk(source_folder):
-                for file_name in files:
+                for file_name in sorted(files):
                     if file_name.lower().startswith('~$') or file_name.lower().startswith('.'):
                         continue
                     if not file_name.lower().endswith(('.xls', '.xlsx', '.csv')):
                         continue
                     scanned_files.append(file_name)
+                    full_path = os.path.join(root, file_name)
                     # 小象骑手支付绑定文件（merchantFreelancer）：独立识别并加入处理队列
                     if "merchantfreelancer" in file_name.lower():
-                        full_path = os.path.join(root, file_name)
                         if (full_path, "merchantFreelancer") not in files_to_process:
                             files_to_process.append((full_path, "merchantFreelancer"))
                         continue
-                    # 这些自动下载文件名称也带日期，但不是日维度配送单，必须按专用资料处理。
-                    if "骑手订单明细" in file_name or "骑手档案" in file_name:
+                    # 小象专用前置资料（已由专用块处理，不进入配送单日期识别）
+                    if "骑手订单明细" in file_name or "骑手档案" in file_name or "template" in file_name.lower():
                         continue
                     if "价格档案" in file_name:
-                        full_path = os.path.join(root, file_name)
                         if (full_path, "价格档案") not in files_to_process:
                             files_to_process.append((full_path, "价格档案"))
                         continue
-                    # 日维度骑手分析是单行表头的标准数据源，不能进入“两行标题”合并流程。
-                    if "日维度骑手分析" in file_name:
-                        full_path = os.path.join(root, file_name)
-                        if (full_path, "配送费") not in files_to_process:
-                            files_to_process.append((full_path, "配送费"))
+                    if "骑手支付绑定" in file_name:
+                        if (full_path, "骑手支付绑定") not in files_to_process:
+                            files_to_process.append((full_path, "骑手支付绑定"))
                         continue
-                    # 文件名中包含日期片段（允许前后缀）即视为小象配送单日期文件，
-                    # 如 配送费_2026-06-01.xlsx / 2026-06-01_配送单.xlsx / 20260601.xlsx
+                    # 日维度骑手分析是单行表头的标准小象数据源，不能进入旧版“两行标题”合并流程。
+                    if "日维度骑手分析" in file_name:
+                        daily_analysis_files.append(full_path)
+                        continue
+                    # 兼容旧版手工按日命名的小象配送单（仅在未提供日维度骑手分析时启用）
                     if date_re.search(file_name):
-                        date_files.append(os.path.join(root, file_name))
+                        date_files.append(full_path)
                     else:
-                        for kw in keywords:
-                            if kw in file_name and kw != '配送费':
-                                full_path = os.path.join(root, file_name)
+                        for kw in xiaoxiang_aux_keywords:
+                            if kw in file_name:
                                 if (full_path, kw) not in files_to_process:
                                     files_to_process.append((full_path, kw))
                                 break
 
-            if date_files:
+            if daily_analysis_files:
+                if len(daily_analysis_files) == 1:
+                    files_to_process.append((daily_analysis_files[0], "配送费"))
+                    log(f"已识别小象超市【日维度骑手分析】数据源：{os.path.basename(daily_analysis_files[0])}", "INFO")
+                else:
+                    merged_daily_frames = []
+                    for d_file in daily_analysis_files:
+                        try:
+                            if d_file.lower().endswith('.csv'):
+                                d_df = pd.read_csv(d_file, encoding='utf-8-sig', dtype=object)
+                            else:
+                                d_df = pd.read_excel(d_file, dtype=object)
+                            if not d_df.empty:
+                                merged_daily_frames.append(d_df)
+                        except Exception as e_daily:
+                            log(f"读取小象【日维度骑手分析】文件 {os.path.basename(d_file)} 失败: {e_daily}", "WARN")
+                    if merged_daily_frames:
+                        merged_daily_df = pd.concat(merged_daily_frames, ignore_index=True)
+                        merged_daily_path = os.path.join(source_folder, "日维度骑手分析_小象合并.xlsx")
+                        merged_daily_df.to_excel(merged_daily_path, index=False)
+                        files_to_process.append((merged_daily_path, "配送费"))
+                        log(
+                            f"小象超市【日维度骑手分析】合并完成（共 {len(merged_daily_frames)} 个文件，合计 {len(merged_daily_df)} 行）",
+                            "INFO",
+                        )
+            elif date_files:
                 log(f">>> 发现 {len(date_files)} 个小象超市配送单日期文件，准备提取并合并...", "SYSTEM")
 
                 def _is_blank_cell(v):
@@ -1320,26 +1359,10 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
             else:
                 examples = scanned_files[:5]
                 log(
-                    "未找到符合日期命名规则的小象配送单文件"
-                    "（期望如 2026-06-01.xlsx、配送费_2026-06-01.xlsx、20260601_配送单.xlsx）。"
+                    "未找到小象超市【日维度骑手分析】数据源（或旧版按日期命名的配送单文件）。"
                     f"扫描到的文件示例：{', '.join(examples) if examples else '无'}",
                     "WARN",
                 )
-                for root, dirs, files in os.walk(source_folder):
-                    for file_name in files:
-                        if file_name.lower().startswith('~$') or file_name.lower().startswith('.'):
-                            continue
-                        if "merchantfreelancer" in file_name.lower():
-                            full_path = os.path.join(root, file_name)
-                            if (full_path, "merchantFreelancer") not in files_to_process:
-                                files_to_process.append((full_path, "merchantFreelancer"))
-                            continue
-                        for kw in keywords:
-                            if kw in file_name and file_name.lower().endswith(('.xls', '.xlsx', '.csv')):
-                                full_path = os.path.join(root, file_name)
-                                if (full_path, kw) not in files_to_process:
-                                    files_to_process.append((full_path, kw))
-                                break
         else:
             # 普通城市：按关键字扫描全部 Excel/CSV 文件
             for root, dirs, files in os.walk(source_folder):
@@ -1361,9 +1384,8 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
         if not has_delivery_fee:
             if is_xiaoxiang:
                 raise FileNotFoundError(
-                    "当前数据目录下未检测到符合日期命名规则的小象配送单文件"
-                    "（期望如 2026-06-01.xlsx、配送费_2026-06-01.xlsx、20260601_配送单.xlsx）。"
-                    "请确保上传目录中包含日期命名的配送单明细表后再执行核算。"
+                    "当前数据目录下未检测到小象超市【日维度骑手分析】数据源（或旧版按日期命名的配送单文件）。"
+                    "请确保目录中包含【日维度骑手分析】后再执行小象超市核算。"
                 )
             raise FileNotFoundError("当前数据目录下未检测到包含【配送费】的数据表！请确保目录中含有配送单表后再执行核算。")
             
@@ -4072,7 +4094,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
 
         ws_income = _resolve_delivery_sheet(wb1)
 
-        date_str = f"{first_date.strftime('%m.%d')}-{last_date.strftime('%m.%d')}"
+        date_str = f"{title_first_date.strftime('%m.%d')}-{title_last_date.strftime('%m.%d')}"
         opt_str = str(selected_option).replace(' 00:00:00', '')
         file_prefix_base = f"{city}{date_str}{opt_str}兼职"
             
@@ -4303,7 +4325,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
         unbound_records = []
         if is_xiaoxiang:
             # 小象口径：直接取「配送所得表」商翼绑定列（上文三列联动块已填充），
-            # 筛商翼绑定值不含「已签约」的行入未绑名单；绑定情况列=商翼绑定列实际值。
+            # 筛商翼绑定值既不含「已签约」也不含「已绑定」的行入未绑名单；绑定情况列=商翼绑定列实际值。
             _ws_ub = _resolve_delivery_sheet(wb1)
             _ub_col = None
             if _ws_ub is not None:
@@ -4328,7 +4350,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                     if _proxy_covered(_ub_id, _ub_idc):
                         _proxy_hits += 1
                         continue
-                    if "已签约" not in _ub_status:
+                    if "已签约" not in _ub_status and "已绑定" not in _ub_status:
                         unbound_records.append([_ub_team, _ub_id, _ub_name, _ub_status or "未绑定"])
             else:
                 log("⚠ 配送所得表未定位到「商翼绑定」列，发薪工具未绑名单输出为空", "WARN")
@@ -4392,7 +4414,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
 
         task_name = kwargs.get('task_name', '')
         # Get file prefix early or construct it here
-        date_str = f"{first_date.strftime('%m.%d')}-{last_date.strftime('%m.%d')}"
+        date_str = f"{title_first_date.strftime('%m.%d')}-{title_last_date.strftime('%m.%d')}"
         opt_str = str(selected_option).replace(' 00:00:00', '')
         file_prefix_base = f"{city}{date_str}{opt_str}兼职"
         import re

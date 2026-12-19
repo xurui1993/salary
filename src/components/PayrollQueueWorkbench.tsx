@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import type { CorePageProps } from './CorePage';
 import { ControlPanel } from './ControlPanel';
-import { PayrollBatchDetailDrawer, type PayrollDetailTab } from './PayrollBatchDetailDrawer';
+import { PayrollBatchDetailDrawer, type MaterialFileEntry, type PayrollDetailTab } from './PayrollBatchDetailDrawer';
 import { WorkbenchDrawer } from './WorkbenchDrawer';
 import { StatusHoverPopover } from './StatusHoverPopover';
 import { SkeletonRows } from './SkeletonRows';
@@ -871,7 +871,7 @@ export function FlashPayrollWorkbench({
 
   useEffect(() => {
     const changed = (event: Event) => {
-      const detail = (event as CustomEvent<{ tasks?: PayrollQueueTask[] }>).detail;
+      const detail = (event as CustomEvent<{ tasks?: PayrollQueueTask[]; autoOpenTaskId?: string }>).detail;
       const incoming = Array.isArray(detail?.tasks) ? detail.tasks : [];
       if (incoming.length) {
         setTasks(previous => {
@@ -880,7 +880,14 @@ export function FlashPayrollWorkbench({
           return Array.from(merged.values());
         });
         setLoading(false);
-        setSelectedId(previous => previous || incoming[0].id);
+        const autoOpenId = detail?.autoOpenTaskId;
+        if (autoOpenId) {
+          setSelectedId(autoOpenId);
+          setDetailTab('activity');
+          setDetailTaskId(autoOpenId);
+        } else {
+          setSelectedId(previous => previous || incoming[0].id);
+        }
         pushToast(`已提交 ${incoming.length} 个核算任务，正在同步队列…`, 'info');
       }
       void refresh(true);
@@ -1166,6 +1173,27 @@ export function FlashPayrollWorkbench({
       pushToast('已发起成品下载');
     });
 
+  const fetchMaterialFiles = async (task: PayrollQueueTask, kind: string): Promise<MaterialFileEntry[]> => {
+    if (!task.batch_id) return [];
+    const response = await request(
+      `/api/parttime/preparations/${encodeURIComponent(task.batch_id)}/materials/${encodeURIComponent(kind)}/files`,
+    );
+    const data = await response.json();
+    return Array.isArray(data?.files) ? data.files : [];
+  };
+
+  const downloadMaterial = async (task: PayrollQueueTask, kind: string, file?: MaterialFileEntry) => {
+    if (!task.batch_id) return;
+    const query = file?.id ? `?file_id=${encodeURIComponent(file.id)}` : '';
+    const response = await request(
+      `/api/parttime/preparations/${encodeURIComponent(task.batch_id)}/materials/${encodeURIComponent(kind)}/download${query}`,
+    );
+    const fallbackName = file?.name || `${kind}_源数据.zip`;
+    const filename = resolveDownloadFilename(response, fallbackName);
+    saveDownloadBlob(await readDownloadResponse(response, filename), filename);
+    pushToast(`已发起下载：${filename}`);
+  };
+
   const directory = (task: PayrollQueueTask) =>
     void act(async () => {
       const recordKey = 'payroll_' + task.batch_id;
@@ -1272,6 +1300,9 @@ export function FlashPayrollWorkbench({
         ...prev,
         [task.id]: { status: 'running', createdAt: startedAtIso },
       }));
+      setSelectedId(task.id);
+      setDetailTab('refresh-price');
+      setDetailTaskId(task.id);
       const cityLabel = task.plan?.city || taskLabel(task);
       const alertTitle = `${cityLabel} · 兼职价格重刷`;
       try {
@@ -1369,6 +1400,9 @@ export function FlashPayrollWorkbench({
         ...prev,
         [task.id]: { status: 'running', createdAt: startedAtIso, attachmentName: file.name },
       }));
+      setSelectedId(task.id);
+      setDetailTab('exclude-problems');
+      setDetailTaskId(task.id);
       const cityLabel = task.plan?.city || taskLabel(task);
       const alertTitle = `${cityLabel} · 问题单剔除`;
       try {
@@ -2053,6 +2087,8 @@ export function FlashPayrollWorkbench({
           setDetailTaskId(id);
         }}
         onDownload={download}
+        onFetchMaterialFiles={fetchMaterialFiles}
+        onDownloadMaterial={downloadMaterial}
         onOpenDirectory={directory}
         onStop={stop}
         onRetry={retryTask}

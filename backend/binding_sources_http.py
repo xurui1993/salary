@@ -196,33 +196,34 @@ class BindingSources:
                 )
             except AccountSwitchError as exc:
                 raise BillCollectionError(str(exc)) from None
-        region = '小象超市'
+        is_xiaoxiang_account = self.required_account_type == 'xiaoxiang'
+        region = '小象超市' if is_xiaoxiang_account else None
         with authenticated('baize', self.log, self.cancelled) as session:
             user = identity('baize', session).get('user', {})
             merchant = user.get('userRelateId')
             if not isinstance(merchant, (str, int)) or not str(merchant).isdigit():
                 raise BillCollectionError('白泽企业身份未确认，不能导出员工资料')
-            groups = query(session, 'baize', 'web/merchantGroup/queryList',
-                           {'pageNum': 1, 'pageSize': 500}).get('data')
-            if not isinstance(groups, list):
-                raise BillCollectionError('白泽区域目录未确认，未提交导出')
-            matches = [row for row in groups
-                       if isinstance(row, dict) and str(row.get('groupName') or '').strip() == region]
             params = {'merId': str(merchant), 'pageNum': 1, 'pageSize': 10}
             scope, group_id = 'all', None
-            if len(matches) == 1:
-                group_id = str(matches[0].get('id') or '').strip()
-                if not group_id.isdigit():
-                    raise BillCollectionError('白泽小象超市区域编号无效，未提交导出')
-                params = {**params, 'groupId': group_id}
-                scope = region
-                label = f'区域“{region}”员工资料，其他筛选为空'
-            elif matches:
-                self.log(f'[提示] 白泽有 {len(matches)} 个“{region}”区域，无法唯一确定范围，按全量员工导出')
-                label = '最新全量员工资料'
-            else:
-                self.log(f'[提示] 当前白泽账号无“{region}”区域，按全量员工导出')
-                label = '最新全量员工资料'
+            label = '最新全量员工资料'
+            if region:
+                groups = query(session, 'baize', 'web/merchantGroup/queryList',
+                               {'pageNum': 1, 'pageSize': 500}).get('data')
+                if not isinstance(groups, list):
+                    raise BillCollectionError('白泽区域目录未确认，未提交导出')
+                matches = [row for row in groups
+                           if isinstance(row, dict) and str(row.get('groupName') or '').strip() == region]
+                if len(matches) == 1:
+                    group_id = str(matches[0].get('id') or '').strip()
+                    if not group_id.isdigit():
+                        raise BillCollectionError('白泽小象超市区域编号无效，未提交导出')
+                    params = {**params, 'groupId': group_id}
+                    scope = region
+                    label = f'区域“{region}”员工资料，其他筛选为空'
+                elif matches:
+                    self.log(f'[提示] 白泽有 {len(matches)} 个“{region}”区域，无法唯一确定范围，按全量员工导出')
+                else:
+                    self.log(f'[提示] 当前白泽账号无“{region}”区域，按全量员工导出')
             file = self.root / 'baize' / 'merchantFreelancer_白泽全量.xlsx'
             if retained_employee_export(file, params):
                 self.log('[恢复] 白泽已保留原表与回执哈希一致，继续使用，不重复导出')

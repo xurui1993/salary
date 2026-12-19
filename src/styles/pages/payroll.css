@@ -8032,6 +8032,199 @@
   color: var(--wbx-text-muted);
 }
 
+.pq-manifest-action-col {
+  text-align: right !important;
+  white-space: nowrap;
+  width: 72px;
+}
+
+.pq-manifest-dl-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--wbx-border);
+  background: var(--wbx-surface);
+  color: var(--wbx-text);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.pq-manifest-dl-btn:hover:not(:disabled) {
+  border-color: var(--wbx-accent);
+  color: var(--wbx-accent);
+  background: color-mix(in srgb, var(--wbx-accent) 6%, var(--wbx-surface));
+}
+
+.pq-manifest-dl-btn.is-open {
+  border-color: var(--wbx-accent);
+  color: var(--wbx-accent);
+  background: color-mix(in srgb, var(--wbx-accent) 8%, var(--wbx-surface));
+}
+
+.pq-manifest-dl-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.pq-manifest-subrow td {
+  padding: 0 !important;
+  background: var(--wbx-surface-subtle, #f8fafc);
+}
+
+.pq-manifest-subbox {
+  padding: 8px 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pq-manifest-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--wbx-text-muted);
+}
+
+.pq-manifest-sublist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pq-manifest-subitem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--wbx-border) 75%, transparent);
+  background: var(--wbx-surface);
+}
+
+.pq-manifest-subitem-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.pq-manifest-src-tag {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgba(15, 118, 110, 0.1);
+  color: #0f766e;
+}
+
+.pq-manifest-src-tag.is-origin {
+  background: rgba(37, 99, 235, 0.1);
+  color: #1d4ed8;
+}
+
+.pq-manifest-subitem-name {
+  font-size: 11.5px;
+  color: var(--wbx-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pq-manifest-subitem-size {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--wbx-text-muted);
+}
+
+.tc-footer-dl-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tc-footer-dl-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  min-width: 280px;
+  max-width: 380px;
+  background: var(--wbx-surface);
+  border: 1px solid var(--wbx-border-strong, var(--wbx-border));
+  border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+  z-index: 40;
+  overflow: hidden;
+}
+
+.tc-footer-dl-menu__head {
+  padding: 8px 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--wbx-text-muted);
+  background: var(--wbx-surface-subtle, #f8fafc);
+  border-bottom: 1px solid var(--wbx-border);
+}
+
+.tc-footer-dl-menu__list {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.tc-footer-dl-menu__item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--wbx-text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tc-footer-dl-menu__item:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--wbx-accent) 8%, transparent);
+  color: var(--wbx-accent);
+}
+
+.tc-footer-dl-menu__item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.tc-footer-dl-menu__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tc-footer-dl-menu__size {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--wbx-text-muted);
+}
+
 /* ==========================================================================
    价格重刷：结构化结果概览与单价变动明细表
    ========================================================================== */

@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
+  Download,
   FolderOpen,
   KeyRound,
   Loader2,
@@ -22,6 +23,7 @@ interface TaskStatusNotifierProps {
   alerts: TaskStatusAlert[];
   onDismiss: (key: string) => void;
   onOpenTask: (alert: TaskStatusAlert) => void;
+  onDownloadResult?: (alert: TaskStatusAlert) => void;
   onOpenDirectory: (alert: TaskStatusAlert) => void;
   onOpenAuth: (system: string) => void;
   onVerifyInlineAuth?: (alert: TaskStatusAlert, code: string) => Promise<InlineAuthActionResult>;
@@ -32,6 +34,7 @@ function TaskAlertCard({
   alert,
   onDismiss,
   onOpenTask,
+  onDownloadResult,
   onOpenDirectory,
   onOpenAuth,
   onVerifyInlineAuth,
@@ -40,6 +43,7 @@ function TaskAlertCard({
   alert: TaskStatusAlert;
   onDismiss: (key: string) => void;
   onOpenTask: (alert: TaskStatusAlert) => void;
+  onDownloadResult?: (alert: TaskStatusAlert) => void;
   onOpenDirectory: (alert: TaskStatusAlert) => void;
   onOpenAuth: (system: string) => void;
   onVerifyInlineAuth?: (alert: TaskStatusAlert, code: string) => Promise<InlineAuthActionResult>;
@@ -279,6 +283,33 @@ function TaskAlertCard({
             </button>
           </div>
         </form>
+      ) : isCompleted ? (
+        <div className="wbx-task-alert__actions">
+          {onDownloadResult && (
+            <button
+              type="button"
+              className="wbx-task-alert__btn is-primary"
+              onClick={() => {
+                onDismiss(alert.key);
+                onDownloadResult(alert);
+              }}
+            >
+              <Download size={12.5} aria-hidden="true" />
+              <span>下载</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="wbx-task-alert__btn"
+            onClick={() => {
+              onDismiss(alert.key);
+              onOpenDirectory(alert);
+            }}
+          >
+            <FolderOpen size={12.5} aria-hidden="true" />
+            <span>打开目录</span>
+          </button>
+        </div>
       ) : (
         <div className="wbx-task-alert__actions">
           {alert.needsAuth && (
@@ -315,7 +346,7 @@ function TaskAlertCard({
               onOpenTask(alert);
             }}
           >
-            <span>{isCompleted ? '查看任务' : '查看处理'}</span>
+            <span>查看处理</span>
             <ArrowUpRight size={12.5} aria-hidden="true" />
           </button>
         </div>
@@ -328,6 +359,7 @@ export function TaskStatusNotifier({
   alerts,
   onDismiss,
   onOpenTask,
+  onDownloadResult,
   onOpenDirectory,
   onOpenAuth,
   onVerifyInlineAuth,
@@ -347,6 +379,7 @@ export function TaskStatusNotifier({
           alert={alert}
           onDismiss={onDismiss}
           onOpenTask={onOpenTask}
+          onDownloadResult={onDownloadResult}
           onOpenDirectory={onOpenDirectory}
           onOpenAuth={onOpenAuth}
           onVerifyInlineAuth={onVerifyInlineAuth}

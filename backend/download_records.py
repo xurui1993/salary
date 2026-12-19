@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import zipfile
 
@@ -218,11 +219,93 @@ def record_bundle(manager, owner, record_id, city=None, purpose='results'):
         raise
 
 
+def _humanize_review_source_path(relative, suffix):
+    """将 原始资料/ 下的内部路径映射为直观中文分层路径（平台原始文件/ 或 系统处理产物/），去除随机哈希与英文内部名。"""
+    from download_archive import archive_component
+
+    parts = list(relative.parts)
+    stem = relative.stem
+    lower_parts = [p.lower() for p in parts]
+
+    is_processed = any(p in ('order_processed', 'processed', 'derived') for p in lower_parts)
+    folder = '系统处理产物' if is_processed else '平台原始文件'
+
+    city = ''
+    if len(parts) > 1 and parts[0] not in ('支付绑定公共来源', '蓝橙', '商翼', '原始资料', '小象灯塔来源', 'order_processed'):
+        city = parts[0]
+
+    joined = '_'.join(parts[:-1]) + '_' + stem
+    date_range_match = re.search(r'(\d{4}-\d{2}-\d{2})[_至~-](\d{4}-\d{2}-\d{2})', joined)
+    date_single_match = re.search(r'(\d{4}-\d{2}(?:-\d{2})?)', joined)
+    date_tag = (
+        f'{date_range_match.group(1)}至{date_range_match.group(2)}'
+        if date_range_match
+        else (date_single_match.group(1) if date_single_match else '')
+    )
+
+    stem_lower = stem.lower()
+    if 'violations' in stem_lower:
+        doc_label = '服务奖惩原始数据'
+    elif 'waybills' in stem_lower:
+        doc_label = '运单原始数据'
+    elif 'merchantfreelancer' in stem_lower:
+        doc_label = '白泽员工原始数据'
+    elif 'receive_account' in joined.lower():
+        doc_label = '收薪账户原始数据'
+    elif 'rider_detail' in joined.lower():
+        doc_label = '骑手数据明细原始数据'
+    elif 'rider_info' in joined.lower():
+        doc_label = '骑手信息原始数据'
+    elif 'delivery_fee' in joined.lower():
+        doc_label = '配送费原始数据'
+    elif 'penalty' in joined.lower():
+        doc_label = '违规扣款原始数据'
+    elif 'rider_monthly' in joined.lower():
+        doc_label = '骑手月度账单原始数据'
+    else:
+        cleaned = re.sub(r'_auto$', '', stem, flags=re.IGNORECASE)
+        cleaned = cleaned.replace('payment_binding', '支付绑定').replace('issue_orders', '问题单')
+        cleaned = cleaned.replace('order_processed', '').strip('_- ')
+        if city and cleaned.startswith(city + '-'):
+            cleaned = cleaned[len(city) + 1:]
+        elif city and cleaned.startswith(city + '_'):
+            cleaned = cleaned[len(city) + 1:]
+        doc_label = cleaned or '原始资料'
+
+    name_parts = []
+    if city and not doc_label.startswith(city):
+        name_parts.append(city)
+    name_parts.append(doc_label)
+    if date_tag and date_tag not in doc_label and (date_range_match is None or date_range_match.group(1) not in doc_label):
+        name_parts.append(date_tag)
+    base_name = archive_component('_'.join(p for p in name_parts if p))[:80]
+    return f'{folder}/{base_name}{suffix.lower()}'
+
+
+def _review_bundle_filename(record, city=None):
+    from download_archive import archive_component
+    from download_service import DATASETS
+
+    cities = [city] if city else list(record.get('cities') or [])
+    city_label = cities[0] if len(cities) == 1 else ('多城市' if len(cities) > 1 else '')
+    raw_datasets = list(record.get('datasets') or [])
+    if len(raw_datasets) == 1:
+        task_label = str(DATASETS.get(raw_datasets[0], raw_datasets[0])).replace('（生成表）', '').strip()
+    elif record.get('title'):
+        task_label = str(record['title']).strip()
+    else:
+        task_label = '任务'
+    start = str(record.get('start') or '').strip()
+    end = str(record.get('end') or '').strip()
+    date_label = f'{start}至{end}' if (start and end and start != end) else (start or end)
+    parts = [p for p in (city_label, task_label, '复核资料', date_label) if p]
+    return archive_component('_'.join(parts))[:90] + '.zip'
+
+
 def review_bundle(manager,owner,record_id,city=None):
     """Business source files only, with provenance; excludes diagnostics and generated copies."""
     import csv
     import io
-    from download_archive import archive_component
     from download_jobs import DownloadNotFound, DownloadSummaryPending
     record=get_record(manager,owner,record_id)
     if record['status'] in ACTIVE:
@@ -230,7 +313,7 @@ def review_bundle(manager,owner,record_id,city=None):
     base=manager.db_path.parent/'bundles';base.mkdir(parents=True,exist_ok=True)
     handle,name=tempfile.mkstemp(suffix='.zip',dir=base);os.close(handle);target=Path(name)
     try:
-        count=0;used={};table=io.StringIO(newline='');writer=csv.writer(table)
+        count=0;used={};used_names=set();table=io.StringIO(newline='');writer=csv.writer(table)
         writer.writerow(['来源任务','来源相对位置','领取文件','字节数','SHA256','说明'])
         with zipfile.ZipFile(target,'w',zipfile.ZIP_DEFLATED,allowZip64=True) as archive:
             for run_id in record['member_ids']:
@@ -251,9 +334,18 @@ def review_bundle(manager,owner,record_id,city=None):
                     # Identical source bytes are exported once; every original
                     # location is still represented in the provenance table.
                     if checksum not in used:
-                        context='_'.join(relative.parts[:-1])
-                        context=context.replace('payment_binding','支付绑定').replace('rider_detail','骑手明细').replace('receive_account','收薪账户').replace('rider_info','骑手信息')
-                        export=archive_component((context+'_'+source.stem)[:65])+'_'+checksum[:8]+source.suffix.lower()
+                        candidate = _humanize_review_source_path(relative, source.suffix)
+                        export = candidate
+                        if export.lower() in used_names:
+                            p_obj = Path(candidate)
+                            idx = 2
+                            while True:
+                                alt = f'{p_obj.parent.as_posix()}/{p_obj.stem}_{idx}{p_obj.suffix}'
+                                if alt.lower() not in used_names:
+                                    export = alt
+                                    break
+                                idx += 1
+                        used_names.add(export.lower())
                         actual=hashlib.sha256()
                         with source.open('rb') as original,archive.open(export,'w',force_zip64=True) as output:
                             while chunk:=original.read(1024*1024):
@@ -264,7 +356,117 @@ def review_bundle(manager,owner,record_id,city=None):
             if not count:
                 raise DownloadNotFound('本任务暂无可领取的来源原件')
             archive.writestr('来源清单.csv',table.getvalue().encode('utf-8-sig'))
-        return target,'复核资料_'+record['id'][:8].upper()+'.zip'
+        return target, _review_bundle_filename(record, city=city)
     except BaseException:
         target.unlink(missing_ok=True)
         raise
+
+
+def list_run_raw_sources(manager, owner, run_id):
+    """列出任务 原始资料/ 目录下的平台原始文件（排除 order_processed 等二次加工产物），供资料下载与准备清单直接展示与单文件下载。"""
+    run_owner = manager.run_owner(run_id) if owner is None else owner
+    folder = manager._run_directory(run_owner, run_id)
+    raw = folder / '原始资料'
+    if not raw.is_dir():
+        return []
+    entries = []
+    seen_rel = set()
+    timings_cache = {}
+
+    def _lookup_elapsed(source_path):
+        parent = source_path.parent
+        key = str(parent)
+        if key not in timings_cache:
+            t_map = {}
+            t_file = parent / '.file_timings.json'
+            if t_file.is_file() and not t_file.is_symlink():
+                try:
+                    raw_t = json.loads(t_file.read_text(encoding='utf-8'))
+                    if isinstance(raw_t, dict):
+                        t_map.update(raw_t)
+                except (OSError, ValueError):
+                    pass
+            m_file = parent / 'manifest.json'
+            if m_file.is_file() and not m_file.is_symlink():
+                try:
+                    raw_m = json.loads(m_file.read_text(encoding='utf-8'))
+                    if isinstance(raw_m, dict):
+                        if isinstance(raw_m.get('file_timings'), dict):
+                            for k, v in raw_m['file_timings'].items():
+                                t_map.setdefault(k, v)
+                        if isinstance(raw_m.get('timings'), dict):
+                            m_timings = raw_m['timings']
+                            m_files = raw_m.get('files') if isinstance(raw_m.get('files'), dict) else {}
+                            wb_name = m_files.get('waybills')
+                            if isinstance(wb_name, str) and wb_name not in t_map:
+                                wb_parts = [
+                                    float(m_timings[k])
+                                    for k in ('counts', 'baseline', 'submit', 'poll', 'download')
+                                    if isinstance(m_timings.get(k), (int, float))
+                                ]
+                                if wb_parts:
+                                    t_map[wb_name] = round(sum(wb_parts), 2)
+                            vl_name = m_files.get('violations')
+                            if isinstance(vl_name, str) and vl_name not in t_map:
+                                vl_val = m_timings.get('violations')
+                                if isinstance(vl_val, (int, float)):
+                                    t_map[vl_name] = round(float(vl_val), 2)
+                        if isinstance(raw_m.get('elapsed_seconds'), (int, float)):
+                            t_map.setdefault('__dir__', raw_m['elapsed_seconds'])
+                except (OSError, ValueError):
+                    pass
+            timings_cache[key] = t_map
+        t_map = timings_cache[key]
+        val = t_map.get(source_path.name)
+        if val is None:
+            val = t_map.get('__dir__')
+        return round(float(val), 2) if isinstance(val, (int, float)) and val >= 0 else None
+
+    for source in sorted(raw.rglob('*')):
+        if source.is_symlink() or not source.resolve().is_relative_to(raw.resolve()):
+            continue
+        relative = source.relative_to(raw)
+        lower_parts = [p.lower() for p in relative.parts]
+        if (
+            not source.is_file()
+            or source.name.startswith('.')
+            or any(p in ('generated', 'inputs', 'order_processed', 'processed', 'derived') for p in lower_parts)
+            or source.suffix.lower() not in ('.xlsx', '.xls', '.csv', '.zip')
+        ):
+            continue
+        rel_posix = relative.as_posix()
+        if rel_posix in seen_rel:
+            continue
+        seen_rel.add(rel_posix)
+        human_rel = _humanize_review_source_path(relative, source.suffix)
+        display_name = Path(human_rel).name
+        # 提取简洁资料项标签（去掉城市前缀与日期后缀）
+        label = Path(display_name).stem
+        label = re.sub(r'_\d{4}-\d{2}-\d{2}(?:至\d{4}-\d{2}-\d{2})?$', '', label)
+        label = re.sub(r'_\d{4}-\d{2}$', '', label)
+        if '_' in label:
+            label = label.split('_', 1)[1]
+        source_id = hashlib.sha256(rel_posix.encode('utf-8')).hexdigest()[:16]
+        try:
+            size = source.stat().st_size
+        except OSError:
+            size = 0
+        entries.append({
+            'id': source_id,
+            'label': label or '原始资料',
+            'name': display_name,
+            'relative_path': rel_posix,
+            'bytes': size,
+            'elapsed_seconds': _lookup_elapsed(source),
+            'status': 'success',
+            'path': source,
+        })
+    return entries
+
+
+def get_run_raw_source_file(manager, owner, run_id, source_id):
+    from download_jobs import DownloadNotFound
+    for entry in list_run_raw_sources(manager, owner, run_id):
+        if entry['id'] == source_id:
+            return entry['path'], entry['name']
+    raise DownloadNotFound('未找到指定的原始资料文件')
