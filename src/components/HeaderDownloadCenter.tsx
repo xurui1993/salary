@@ -78,7 +78,7 @@ const KINDS: Record<string, string> = {
 
 const DATASET_NAMES: Record<string, string> = {
   rider_info: '骑手信息',
-  attendance_detail: '骑手出勤明细',
+  attendance_detail: '骑手出勤',
   fraud: '欺诈单',
   problem: '问题单',
   delivery_waybill: '配送运单',

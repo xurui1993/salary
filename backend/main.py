@@ -144,8 +144,8 @@ from lanorange_price_task import router as price_task_router
 app.include_router(price_task_router)
 from payroll_post_actions import router as payroll_post_actions_router
 app.include_router(payroll_post_actions_router)
-from fengshen_query_routes import router as fengshen_query_router
-app.include_router(fengshen_query_router)
+from fulltime_routes import router as fulltime_router
+app.include_router(fulltime_router)
 
 
 class ConfigRequest(BaseModel):

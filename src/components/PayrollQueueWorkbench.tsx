@@ -218,7 +218,7 @@ export function PayrollQueueTable({
               />
             </th>
             <th className="pq-col-approval">审批编号</th>
-            <th className="pq-col-match">匹配模式</th>
+            <th className="pq-col-match">核算模式</th>
             <th className="pq-col-city">城市</th>
             <th className="pq-col-period">周期</th>
             <th className="pq-col-type">类型</th>
@@ -284,7 +284,13 @@ export function PayrollQueueTable({
                 </td>
                 <td className="pq-col-match">
                   <span
-                    className={`pq-fact-chip${normalizePayrollMatchMode(task.match_mode) === 'id_only' ? ' is-id-only' : ''}`}
+                    className={`pq-fact-chip${
+                      normalizePayrollMatchMode(task.match_mode) === 'id_only'
+                        ? ' is-id-only'
+                        : normalizePayrollMatchMode(task.match_mode) === 'cross_station'
+                          ? ' is-cross-station'
+                          : ''
+                    }`}
                   >
                     {payrollMatchModeLabel(task.match_mode)}
                   </span>
@@ -738,7 +744,6 @@ export function FlashPayrollWorkbench({
   const focusBatchRef = useRef('');
   const excludeSeparation = config.payrollExcludeSeparation ?? true;
   const enableInterceptor = Boolean(config.enableInterceptor);
-  const enableCrossStationMerge = Boolean(config.enableCrossStationMerge);
   const matchMode = normalizePayrollMatchModePreference(config.payrollMatchMode);
 
   const pushToast = useCallback((text: string, tone: ToastNotice['tone'] = 'success') => {
@@ -1563,24 +1568,20 @@ export function FlashPayrollWorkbench({
                 <div
                   className="pq-match-segment"
                   role="group"
-                  aria-label="申请名单匹配模式"
-                  title="默认「自动」：小象业务自动按「团队名称+骑手ID」，淘宝闪购业务自动按「骑手ID」；也可手动强制覆盖。"
+                  aria-label="核算模式"
+                  title={'默认自动：小象按团队+ID，闪购按骑手ID\n点击手动指定，再次点击恢复自动'}
                 >
-                  <button
-                    type="button"
-                    className={`pq-match-segment__btn${matchMode === 'auto' ? ' is-active' : ''}`}
-                    aria-pressed={matchMode === 'auto'}
-                    disabled={uploading}
-                    onClick={() => onConfigChange({ payrollMatchMode: 'auto' })}
-                  >
-                    自动
-                  </button>
                   <button
                     type="button"
                     className={`pq-match-segment__btn${matchMode === 'station_id' ? ' is-active' : ''}`}
                     aria-pressed={matchMode === 'station_id'}
                     disabled={uploading}
-                    onClick={() => onConfigChange({ payrollMatchMode: 'station_id' })}
+                    onClick={() =>
+                      onConfigChange({
+                        payrollMatchMode: matchMode === 'station_id' ? 'auto' : 'station_id',
+                        enableCrossStationMerge: false,
+                      })
+                    }
                   >
                     团队名称+骑手ID
                   </button>
@@ -1589,9 +1590,29 @@ export function FlashPayrollWorkbench({
                     className={`pq-match-segment__btn${matchMode === 'id_only' ? ' is-active' : ''}`}
                     aria-pressed={matchMode === 'id_only'}
                     disabled={uploading}
-                    onClick={() => onConfigChange({ payrollMatchMode: 'id_only' })}
+                    onClick={() =>
+                      onConfigChange({
+                        payrollMatchMode: matchMode === 'id_only' ? 'auto' : 'id_only',
+                        enableCrossStationMerge: false,
+                      })
+                    }
                   >
                     骑手ID
+                  </button>
+                  <button
+                    type="button"
+                    className={`pq-match-segment__btn${matchMode === 'cross_station' ? ' is-active' : ''}`}
+                    aria-pressed={matchMode === 'cross_station'}
+                    disabled={uploading}
+                    onClick={() => {
+                      const nextMode = matchMode === 'cross_station' ? 'auto' : 'cross_station';
+                      onConfigChange({
+                        payrollMatchMode: nextMode,
+                        enableCrossStationMerge: nextMode === 'cross_station',
+                      });
+                    }}
+                  >
+                    跨站合并
                   </button>
                 </div>
               }
@@ -1612,7 +1633,7 @@ export function FlashPayrollWorkbench({
                   </label>
                   <label
                     className="pq-intake-option"
-                    title="开启后扫描历史输出目录拦截重复核算运单（默认关闭）。"
+                    title="开启后扫描同项目/同城市/同年月归类目录拦截重复核算运单（默认关闭）。"
                   >
                     <input
                       type="checkbox"
@@ -1622,19 +1643,6 @@ export function FlashPayrollWorkbench({
                       onChange={event => onConfigChange({ enableInterceptor: event.target.checked })}
                     />
                     <span>防重拦截</span>
-                  </label>
-                  <label
-                    className="pq-intake-option"
-                    title="开启后跨站骑手单量合并至主站（默认关闭）。"
-                  >
-                    <input
-                      type="checkbox"
-                      aria-label="跨站合并"
-                      checked={enableCrossStationMerge}
-                      disabled={uploading}
-                      onChange={event => onConfigChange({ enableCrossStationMerge: event.target.checked })}
-                    />
-                    <span>跨站合并</span>
                   </label>
                 </div>
               }

@@ -1,3 +1,21 @@
+export interface FulltimeTemplateRecord {
+  filename: string;
+  city: string;
+  scope?: string;
+  business_line?: string;
+  payroll_kind?: string;
+  size: number;
+  mtime?: number;
+  sheet_count?: number;
+  uses_all_city_send?: boolean;
+  required_datasets?: string[];
+  source_sheets?: { name: string; role: string; role_label?: string }[];
+  summary_sheets?: { name: string; role: string }[];
+  manual_sheets?: string[];
+  available?: boolean;
+  error?: string;
+}
+
 export interface TemplateRecord {
   filename: string;
   business_line?: string;
@@ -33,7 +51,7 @@ export interface TemplateTableRowModel {
 export const TEMPLATE_REGION_GROUPS: { id: string; label: string; cities: string[] }[] = [
   { id: 'all', label: '全部地区', cities: [] },
   { id: 'south', label: '华南', cities: ['广州', '深圳', '东莞', '韶关', '三亚'] },
-  { id: 'east', label: '华东', cities: ['上海', '宁波', '泉州', '杭州', '苏州', '南京'] },
+  { id: 'east', label: '华东', cities: ['上海', '宁波', '台州', '泉州', '杭州', '苏州', '南京'] },
   { id: 'north', label: '华北与东北', cities: ['北京', '天津', '保定', '大连'] },
 ];
 

@@ -168,7 +168,7 @@ export const PLATFORM_AUTH_REGISTRY: PlatformRegistryEntry[] = [
     scopeLabel: '个人独立',
     authMethodLabel: '账号密码 / 钉钉扫码',
     accent: 'cyan',
-    usedByModules: ['蓝橙数据', '查询通道', '兼职核算', '佣金代领'],
+    usedByModules: ['蓝橙数据', '蓝橙查询', '兼职核算', '佣金代领'],
     description: '蓝橙系统骑手档案、离职请假、兼全职变更、佣金代领与兼职价格档案采集通道。',
     probeDefs: [
       { id: 'session', label: '系统会话', description: '蓝橙后台登录凭证与会话有效性' },

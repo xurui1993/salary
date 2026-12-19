@@ -45,33 +45,6 @@ DEFAULT_MODULE_PERMISSIONS = {
     "payroll": True,
 }
 
-DEFAULT_GROUP_NAMES = {
-    "collection": "数据采集",
-    "reports": "业务报表",
-    "payroll": "薪资核算",
-    "admin": "平台管理",
-}
-
-DEFAULT_ITEM_NAMES = {
-    "platform:fengshen": "风神数据",
-    "platform:lanorange_mdr": "新蓝橙数据",
-    "platform:payout": "发薪平台",
-    "platform:xiaoxiang": "小象灯塔",
-    "workspace:history": "任务下载",
-    "report:payment_binding": "支付绑定",
-    "report:abnormal_followup": "异常跟进",
-    "report:abnormal_riders": "异常名单",
-    "report:problem": "问题单",
-    "payroll:batches": "兼职核算",
-    "payroll:deductions": "扣款配置",
-    "payroll:templates": "模板中心",
-    "workspace:pickup": "组内共享",
-    "workspace:platform-auth": "授权管理",
-    "workspace:accounts": "用户权限分配",
-    "workspace:global-config": "全局配置",
-}
-
-_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _CONFIG_LOCK = threading.RLock()
 _CONFIG_PATH: Path | None = None
 _CACHE: dict | None = None
@@ -133,44 +106,6 @@ def _normalize_config(raw: dict | None) -> dict:
         for key in BUSINESS_MODULE_KEYS:
             if isinstance(raw_modules.get(key), bool):
                 base["module_permissions"][key] = raw_modules[key]
-
-    raw_names = raw.get("module_names")
-    if isinstance(raw_names, dict):
-        raw_groups = raw_names.get("groups")
-        if isinstance(raw_groups, dict):
-            for key, default_val in DEFAULT_GROUP_NAMES.items():
-                val = raw_groups.get(key)
-                if isinstance(val, str):
-                    cleaned = _CTRL_RE.sub("", val).strip()[:40]
-                    if cleaned and cleaned != default_val:
-                        base["module_names"]["groups"][key] = cleaned
-        raw_items = raw_names.get("items")
-        if isinstance(raw_items, dict):
-            for key, default_val in DEFAULT_ITEM_NAMES.items():
-                val = raw_items.get(key)
-                if isinstance(val, str):
-                    cleaned = _CTRL_RE.sub("", val).strip()[:40]
-                    if cleaned and cleaned != default_val:
-                        base["module_names"]["items"][key] = cleaned
-
-    raw_datasets = raw.get("dataset_overrides")
-    if isinstance(raw_datasets, dict):
-        for ds_id, entry in raw_datasets.items():
-            if not isinstance(ds_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", ds_id):
-                continue
-            if not isinstance(entry, dict):
-                continue
-            cleaned_entry = {}
-            if isinstance(entry.get("title"), str):
-                title = _CTRL_RE.sub("", entry["title"]).strip()[:40]
-                if title:
-                    cleaned_entry["title"] = title
-            if isinstance(entry.get("desc"), str):
-                desc = _CTRL_RE.sub("", entry["desc"]).strip()[:160]
-                if desc:
-                    cleaned_entry["desc"] = desc
-            if cleaned_entry:
-                base["dataset_overrides"][ds_id] = cleaned_entry
 
     return base
 
@@ -265,91 +200,17 @@ def update_global_config(patch: dict) -> dict:
                     raise HTTPException(400, f"模块开关 {key} 必须为布尔值")
                 next_cfg["module_permissions"][key] = flag
 
-        if "module_names" in patch:
-            raw_names = patch.get("module_names")
-            if not isinstance(raw_names, dict):
-                raise HTTPException(400, "模块名称配置格式无效")
-            if "groups" in raw_names:
-                raw_groups = raw_names.get("groups")
-                if not isinstance(raw_groups, dict):
-                    raise HTTPException(400, "一级模块名称格式无效")
-                merged_groups = dict(next_cfg["module_names"]["groups"])
-                for key, val in raw_groups.items():
-                    if key not in DEFAULT_GROUP_NAMES:
-                        raise HTTPException(400, f"未知一级模块：{key}")
-                    cleaned = _clean_str(val, 40, "一级模块名称")
-                    if cleaned and cleaned != DEFAULT_GROUP_NAMES[key]:
-                        merged_groups[key] = cleaned
-                    else:
-                        merged_groups.pop(key, None)
-                next_cfg["module_names"]["groups"] = merged_groups
-            if "items" in raw_names:
-                raw_items = raw_names.get("items")
-                if not isinstance(raw_items, dict):
-                    raise HTTPException(400, "子模块名称格式无效")
-                merged_items = dict(next_cfg["module_names"]["items"])
-                for key, val in raw_items.items():
-                    if key not in DEFAULT_ITEM_NAMES:
-                        raise HTTPException(400, f"未知子模块：{key}")
-                    cleaned = _clean_str(val, 40, "子模块名称")
-                    if cleaned and cleaned != DEFAULT_ITEM_NAMES[key]:
-                        merged_items[key] = cleaned
-                    else:
-                        merged_items.pop(key, None)
-                next_cfg["module_names"]["items"] = merged_items
-
-        if "dataset_overrides" in patch:
-            raw_datasets = patch.get("dataset_overrides")
-            if not isinstance(raw_datasets, dict):
-                raise HTTPException(400, "资料名称配置格式无效")
-            merged_datasets = {k: dict(v) for k, v in next_cfg["dataset_overrides"].items()}
-            for ds_id, entry in raw_datasets.items():
-                if not isinstance(ds_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", ds_id):
-                    raise HTTPException(400, f"资料标识无效：{ds_id}")
-                if entry is None:
-                    merged_datasets.pop(ds_id, None)
-                    continue
-                if not isinstance(entry, dict):
-                    raise HTTPException(400, f"资料 {ds_id} 配置格式无效")
-                title = _clean_str(entry.get("title"), 40, "资料名称") if "title" in entry else merged_datasets.get(ds_id, {}).get("title", "")
-                desc = _clean_str(entry.get("desc"), 160, "资料副标题") if "desc" in entry else merged_datasets.get(ds_id, {}).get("desc", "")
-                cleaned_entry = {}
-                if title:
-                    cleaned_entry["title"] = title
-                if desc:
-                    cleaned_entry["desc"] = desc
-                if cleaned_entry:
-                    merged_datasets[ds_id] = cleaned_entry
-                else:
-                    merged_datasets.pop(ds_id, None)
-            next_cfg["dataset_overrides"] = merged_datasets
-
         next_cfg["version"] = current["version"] + 1
         next_cfg["updated_at"] = time.time()
         return _persist_locked(next_cfg)
 
 
 def reset_global_config(section: str = "all") -> dict:
-    if section not in ("all", "channels", "module_names", "datasets", "naming"):
+    if section not in ("all", "channels"):
         raise HTTPException(400, "不支持的还原范围")
     with _CONFIG_LOCK:
         current = get_global_config()
-        next_cfg = _clone(current)
-        if section == "all":
-            next_cfg = default_global_config(version=current["version"] + 1, updated_at=time.time())
-            return _persist_locked(next_cfg)
-        if section == "channels":
-            next_cfg["channel_modes"] = dict(DEFAULT_CHANNEL_MODES)
-            next_cfg["module_permissions"] = dict(DEFAULT_MODULE_PERMISSIONS)
-        elif section == "module_names":
-            next_cfg["module_names"] = {"groups": {}, "items": {}}
-        elif section == "datasets":
-            next_cfg["dataset_overrides"] = {}
-        elif section == "naming":
-            next_cfg["module_names"] = {"groups": {}, "items": {}}
-            next_cfg["dataset_overrides"] = {}
-        next_cfg["version"] = current["version"] + 1
-        next_cfg["updated_at"] = time.time()
+        next_cfg = default_global_config(version=current["version"] + 1, updated_at=time.time())
         return _persist_locked(next_cfg)
 
 

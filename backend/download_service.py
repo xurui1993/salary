@@ -2365,8 +2365,10 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                 raise BillCollectionError("原运单恢复目录无效")
                             progress_log("[恢复] 复用已下载的运单原始文件，不重新提交导出")
                             sources = []
+                            wb_span = 7 if config.get("waybill_all_city_send") else 5
                             for first, last in date_batches(plan.start, plan.end,
-                                                            today=dt.date.fromisoformat(plan.end)):
+                                                            today=dt.date.fromisoformat(plan.end),
+                                                            span=wb_span):
                                 batch_dir = source_dir / (first + "_" + last)
                                 manifest = json.loads((batch_dir / "manifest.json").read_text(encoding="utf-8"))
                                 for entry in manifest["files"]:

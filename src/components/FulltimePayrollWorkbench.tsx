@@ -1,0 +1,1811 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  AlertCircle,
+  AlertTriangle,
+  Archive,
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock3,
+  Copy,
+  Download,
+  FileSpreadsheet,
+  FolderOpen,
+  ListChecks,
+  Loader2,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  RotateCw,
+  Scissors,
+  Search,
+  Square,
+  Terminal,
+  Trash2,
+  Upload,
+  Users,
+  X,
+} from 'lucide-react';
+import { buildRecentMonths } from '../lib/workbench';
+import { copyTextToClipboard } from '../lib/payrollQueue';
+import { saveDownloadBlob } from '../lib/outputDownload';
+import { useStationDirectory } from '../lib/useStationDirectory';
+import { WorkbenchDrawer } from './WorkbenchDrawer';
+
+function todayShanghai(): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const get = (t: string) => parts.find(p => p.type === t)?.value || '';
+  return `${get('year')}-${get('month')}-${get('day')}`;
+}
+
+export interface FulltimeTemplateItem {
+  filename: string;
+  city: string;
+  scope: string;
+  business_line: string;
+  size: number;
+  mtime?: number;
+  sheet_count?: number;
+  uses_all_city_send?: boolean;
+  required_datasets?: string[];
+  available: boolean;
+  error?: string;
+}
+
+export interface FulltimeMaterialItem {
+  key: string;
+  label: string;
+  status: 'pending' | 'running' | 'ready' | 'skipped' | 'error';
+  elapsed_seconds?: number | null;
+  detail?: string;
+  filename?: string;
+  run_id?: string;
+  file_id?: string;
+}
+
+export interface FulltimeTaskItem {
+  id: string;
+  project: string;
+  city: string;
+  month: string;
+  start: string;
+  end: string;
+  template: string;
+  uses_all_city_send?: boolean;
+  required_datasets?: string[];
+  exclude_separation: boolean;
+  skip_payment_binding?: boolean;
+  hidden?: boolean;
+  warnings?: string[];
+  materials?: FulltimeMaterialItem[];
+  timing?: {
+    download_seconds?: number | null;
+    calc_seconds?: number | null;
+    total_seconds?: number | null;
+  } | null;
+  problem_exclude_history?: Array<{
+    time: string;
+    summary: string;
+    logs?: Array<{ text?: string; msg?: string; level?: string }>;
+  }>;
+  status: 'queued' | 'preparing' | 'calculating' | 'completed' | 'error' | 'interrupted';
+  progress: number;
+  current_action: string;
+  created_at: string;
+  finished_at?: string | null;
+  stats?: {
+    riders?: number;
+    roster_rows?: number;
+    excluded_zero_bill_riders?: number;
+    cross_riders?: number;
+    merged_cross_days?: number;
+    orders?: number;
+    distance_matched?: number;
+    written_sheets?: Record<string, number>;
+  } | null;
+  output_dir?: string;
+  output_file?: string;
+  output_filename?: string;
+  logs?: Array<{ time: string; level: string; text: string }>;
+}
+
+interface FulltimePayrollWorkbenchProps {
+  apiFetch: (url: string, init?: RequestInit) => Promise<Response>;
+  active?: boolean;
+}
+
+const DATASET_CN: Record<string, string> = {
+  rider_monthly: '风神账单',
+  delivery_fee: '配送费',
+  fraud: '欺诈单',
+  delivery_waybill: '运单数据（全城送）',
+  penalty: '违规扣款',
+  problem: '问题单',
+  rider_detail: '当月骑手详情',
+  rider_detail_next: '次月骑手详情',
+  attendance_detail: '骑手出勤',
+  payment_binding: '骑手支付绑定',
+  invitation_records: '线上拉新',
+  material_rental: '物资租用登记',
+  lcmdr_archive: '蓝橙骑手档案',
+  lcmdr_exit: '蓝橙骑手离职',
+  lcmdr_leave: '蓝橙骑手请假',
+  lcmdr_type_change: '蓝橙兼全职变更',
+  lcmdr_rider_archive: '蓝橙骑手档案',
+  lcmdr_resign_leave: '蓝橙离职请假',
+  lcmdr_employment_change: '蓝橙兼全职变更',
+};
+
+function formatDateTime(iso?: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function formatDuration(sec?: number | null): string {
+  if (sec == null || !Number.isFinite(sec)) return '—';
+  if (sec < 1) return sec <= 0 ? '<1秒' : `${sec.toFixed(1)}秒`;
+  const s = Math.round(sec);
+  if (s < 60) return `${s}秒`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  if (m < 60) return rem > 0 ? `${m}分${rem}秒` : `${m}分`;
+  const h = Math.floor(m / 60);
+  return `${h}时${m % 60}分`;
+}
+
+function shortTaskCode(id: string): string {
+  return id.replace(/^ft_/i, '').slice(0, 6).toUpperCase();
+}
+
+function isTaskRunning(task: FulltimeTaskItem): boolean {
+  return task.status === 'queued' || task.status === 'preparing' || task.status === 'calculating';
+}
+
+function statusMeta(status: FulltimeTaskItem['status']): { label: string; cls: string } {
+  switch (status) {
+    case 'completed':
+      return { label: '已完成', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+    case 'preparing':
+      return { label: '齐套资料中', cls: 'bg-sky-50 text-sky-700 border-sky-200' };
+    case 'calculating':
+      return { label: '核算生成中', cls: 'bg-indigo-50 text-indigo-700 border-indigo-200' };
+    case 'queued':
+      return { label: '排队中', cls: 'bg-amber-50 text-amber-700 border-amber-200' };
+    case 'interrupted':
+      return { label: '已中断', cls: 'bg-amber-50 text-amber-700 border-amber-200' };
+    default:
+      return { label: '异常', cls: 'bg-rose-50 text-rose-700 border-rose-200' };
+  }
+}
+
+function materialStatusMeta(status: FulltimeMaterialItem['status']): { label: string; cls: string } {
+  switch (status) {
+    case 'ready':
+      return { label: '已就绪', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+    case 'running':
+      return { label: '拉取中', cls: 'bg-sky-50 text-sky-700 border-sky-200' };
+    case 'skipped':
+      return { label: '已跳过', cls: 'bg-slate-50 text-slate-500 border-slate-200' };
+    case 'error':
+      return { label: '异常', cls: 'bg-rose-50 text-rose-700 border-rose-200' };
+    default:
+      return { label: '等待中', cls: 'bg-amber-50 text-amber-700 border-amber-200' };
+  }
+}
+
+export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePayrollWorkbenchProps) {
+  const apiRef = useRef(apiFetch);
+  apiRef.current = apiFetch;
+
+  const recentMonths = useMemo(() => buildRecentMonths(todayShanghai(), 12), []);
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => recentMonths[1] || recentMonths[0] || '');
+  const [selectedCities, setSelectedCities] = useState<string[]>([]);
+  const [excludeSeparation, setExcludeSeparation] = useState(true);
+  const [skipPaymentBinding, setSkipPaymentBinding] = useState(true);
+
+  const [templates, setTemplates] = useState<FulltimeTemplateItem[]>([]);
+  const [tasks, setTasks] = useState<FulltimeTaskItem[]>([]);
+  const [hiddenCount, setHiddenCount] = useState(0);
+  const [showTrash, setShowTrash] = useState(false);
+  const [checkedIds, setCheckedIds] = useState<string[]>([]);
+
+  const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'running' | 'completed' | 'error'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [cityFilter, setCityFilter] = useState('all');
+  const [toast, setToast] = useState<{ text: string; tone: 'success' | 'error' | 'info' } | null>(null);
+
+  const [detailTask, setDetailTask] = useState<FulltimeTaskItem | null>(null);
+  const [detailTab, setDetailTab] = useState<'activity' | 'review' | 'exclude'>('activity');
+  const [copiedId, setCopiedId] = useState(false);
+  const [copiedLogs, setCopiedLogs] = useState(false);
+  const [excluding, setExcluding] = useState(false);
+  const excludeFileRef = useRef<HTMLInputElement | null>(null);
+
+  const [deleteTargets, setDeleteTargets] = useState<FulltimeTaskItem[]>([]);
+  const [deleteFilesFlag, setDeleteFilesFlag] = useState(true);
+
+  const [templateModalOpen, setTemplateModalOpen] = useState(false);
+  const [uploadCity, setUploadCity] = useState('');
+  const [uploadingTpl, setUploadingTpl] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const stationDir = useStationDirectory('fengshen', apiFetch, active);
+
+  const showToast = useCallback((text: string, tone: 'success' | 'error' | 'info' = 'success') => {
+    setToast({ text, tone });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 3800);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  const loadTemplates = useCallback(async () => {
+    try {
+      const res = await apiRef.current('/api/fulltime/templates', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      setTemplates(Array.isArray(data.templates) ? data.templates : []);
+    } catch {
+      // ignore transient error
+    }
+  }, []);
+
+  const loadTasks = useCallback(async (silent = false, trashMode = showTrash) => {
+    if (!silent) setLoading(true);
+    try {
+      const res = await apiRef.current(`/api/fulltime/queue?hidden=${trashMode ? 1 : 0}`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      const list: FulltimeTaskItem[] = Array.isArray(data.tasks) ? data.tasks : [];
+      setTasks(list);
+      setHiddenCount(Number(data.hidden_count || 0));
+      setDetailTask(prev => (prev ? list.find(t => t.id === prev.id) || prev : null));
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  }, [showTrash]);
+
+  useEffect(() => {
+    if (!active) return;
+    void loadTemplates();
+    void loadTasks(false, showTrash);
+  }, [active, showTrash, loadTemplates, loadTasks]);
+
+  const hasRunning = useMemo(() => tasks.some(isTaskRunning), [tasks]);
+  useEffect(() => {
+    if (!active || !hasRunning || showTrash) return;
+    const timer = setInterval(() => void loadTasks(true, false), 1000);
+    return () => clearInterval(timer);
+  }, [active, hasRunning, showTrash, loadTasks]);
+
+  const templateMap = useMemo(() => {
+    const map = new Map<string, FulltimeTemplateItem>();
+    for (const tpl of templates) {
+      if (tpl.available) map.set(tpl.city, tpl);
+    }
+    return map;
+  }, [templates]);
+
+  const cityList = useMemo(() => {
+    const set = new Set<string>();
+    const ordered: string[] = [];
+    for (const tpl of templates) {
+      if (tpl.available && !set.has(tpl.city)) {
+        set.add(tpl.city);
+        ordered.push(tpl.city);
+      }
+    }
+    for (const c of stationDir.data?.cities || []) {
+      const name = String(c?.name || '').trim();
+      if (name && !set.has(name)) {
+        set.add(name);
+        ordered.push(name);
+      }
+    }
+    return ordered;
+  }, [templates, stationDir.data?.cities]);
+
+  const readyCities = useMemo(() => cityList.filter(c => templateMap.has(c)), [cityList, templateMap]);
+
+  const toggleCity = (city: string) => {
+    if (!templateMap.has(city)) return;
+    setSelectedCities(prev => (prev.includes(city) ? prev.filter(c => c !== city) : [...prev, city]));
+  };
+
+  const handleSubmit = async () => {
+    if (!selectedCities.length) {
+      showToast('请先选择至少一个已配置全职模板的城市', 'error');
+      return;
+    }
+    if (!selectedMonth) {
+      showToast('请选择结算月份', 'error');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await apiRef.current('/api/fulltime/queue/submit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cities: selectedCities,
+          month: selectedMonth,
+          exclude_separation: excludeSeparation,
+          skip_payment_binding: skipPaymentBinding,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : '提交全职核算任务失败');
+      showToast(`已提交 ${selectedCities.length} 个城市的全职核算任务（${selectedMonth}）`, 'success');
+      setSelectedCities([]);
+      if (showTrash) setShowTrash(false);
+      await loadTasks(true, false);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '提交失败', 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleStop = async (taskId: string) => {
+    try {
+      const res = await apiRef.current(`/api/fulltime/queue/${encodeURIComponent(taskId)}/stop`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '暂停失败');
+      showToast('已暂停/停止该全职核算任务', 'success');
+      await loadTasks(true);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '暂停失败', 'error');
+    }
+  };
+
+  const handleRetry = async (taskId: string) => {
+    try {
+      const res = await apiRef.current(`/api/fulltime/queue/${encodeURIComponent(taskId)}/retry`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '重试失败');
+      showToast('已重新加入全职核算队列', 'success');
+      await loadTasks(true);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '重试失败', 'error');
+    }
+  };
+
+  const handleVisibility = async (ids: string[], restore: boolean) => {
+    if (!ids.length) return;
+    try {
+      const res = await apiRef.current('/api/fulltime/queue/visibility', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids, restore }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '操作失败');
+      setCheckedIds(prev => prev.filter(id => !ids.includes(id)));
+      if (detailTask && ids.includes(detailTask.id)) setDetailTask(null);
+      showToast(restore ? `已恢复 ${ids.length} 条全职任务` : `已移入回收站（${ids.length} 条）`, 'success');
+      await loadTasks(true);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '操作失败', 'error');
+    }
+  };
+
+  const confirmPermanentDelete = async () => {
+    const ids = deleteTargets.map(t => t.id);
+    if (!ids.length) return;
+    try {
+      const res = await apiRef.current('/api/fulltime/queue/permanent-delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids, delete_files: deleteFilesFlag }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '彻底删除失败');
+      setDeleteTargets([]);
+      setCheckedIds(prev => prev.filter(id => !ids.includes(id)));
+      if (detailTask && ids.includes(detailTask.id)) setDetailTask(null);
+      showToast(`已彻底删除 ${ids.length} 条全职任务`, 'success');
+      await loadTasks(true);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '彻底删除失败', 'error');
+    }
+  };
+
+  const handleOpenDir = async (task: FulltimeTaskItem) => {
+    try {
+      const res = await apiRef.current(`/api/fulltime/queue/${encodeURIComponent(task.id)}/open-dir`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '结果目录尚未生成');
+      if (data.opened) {
+        showToast('已打开本地结果目录', 'success');
+      } else if (data.path) {
+        const ok = await copyTextToClipboard(data.path);
+        showToast(ok ? `已复制结果目录路径：${data.path}` : `结果目录：${data.path}`, 'info');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '无法打开目录', 'error');
+    }
+  };
+
+  const handleDownload = async (task: FulltimeTaskItem) => {
+    try {
+      const res = await apiRef.current(`/api/fulltime/queue/${encodeURIComponent(task.id)}/download`);
+      if (!res.ok) throw new Error('下载失败，文件可能已移除');
+      const blob = await res.blob();
+      saveDownloadBlob(blob, task.output_filename || `${task.city}_${task.month}_全职薪资表.xlsx`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '下载失败', 'error');
+    }
+  };
+
+  const handleBatchDownload = async (targetTasks: FulltimeTaskItem[]) => {
+    const completedIds = targetTasks.filter(t => t.status === 'completed').map(t => t.id);
+    if (!completedIds.length) {
+      showToast('没有可下载的已完成全职任务', 'error');
+      return;
+    }
+    try {
+      const res = await apiRef.current('/api/fulltime/queue/batch-download', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: completedIds }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.detail || '批量下载失败');
+      }
+      const blob = await res.blob();
+      const fname =
+        completedIds.length === 1
+          ? targetTasks.find(t => t.id === completedIds[0])?.output_filename || '全职薪资表.xlsx'
+          : `全职薪资表批量打包_${completedIds.length}份.zip`;
+      saveDownloadBlob(blob, fname);
+      showToast(`已开始下载 ${completedIds.length} 份全职工资表`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '批量下载失败', 'error');
+    }
+  };
+
+  const handleDownloadMaterial = async (task: FulltimeTaskItem, mat: FulltimeMaterialItem) => {
+    try {
+      const res = await apiRef.current(
+        `/api/fulltime/queue/${encodeURIComponent(task.id)}/materials/${encodeURIComponent(mat.key)}/download`,
+      );
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.detail || '原始资料文件不可用');
+      }
+      const blob = await res.blob();
+      saveDownloadBlob(blob, mat.filename?.split('、')[0] || `${task.city}_${mat.label}.xlsx`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '下载原始资料失败', 'error');
+    }
+  };
+
+  const handleExcludeProblems = async (task: FulltimeTaskItem, file: File) => {
+    setExcluding(true);
+    try {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      }
+      const res = await apiRef.current(`/api/fulltime/queue/${encodeURIComponent(task.id)}/exclude-problem-orders`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: file.name, file_base64: btoa(binary) }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '问题单剔除失败');
+      showToast(data.message || '问题单剔除完成', 'success');
+      if (data.task) setDetailTask(data.task);
+      await loadTasks(true);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '问题单剔除失败', 'error');
+    } finally {
+      setExcluding(false);
+      if (excludeFileRef.current) excludeFileRef.current.value = '';
+    }
+  };
+
+  const handleUploadTemplate = async (file: File) => {
+    const targetCity = uploadCity.trim() || file.name.replace(/-全职template\.xlsx$|-template\.xlsx$|\.xlsx$/i, '').trim();
+    if (!targetCity) {
+      showToast('请先输入该全职模板对应的城市名称', 'error');
+      return;
+    }
+    setUploadingTpl(true);
+    try {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      }
+      const res = await apiRef.current('/api/fulltime/templates', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ city: targetCity, file_base64: btoa(binary) }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '上传全职模板失败');
+      showToast(`已保存「${targetCity}」全职模板`, 'success');
+      setUploadCity('');
+      await loadTemplates();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '上传失败', 'error');
+    } finally {
+      setUploadingTpl(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleDeleteTemplate = async (filename: string) => {
+    try {
+      const res = await apiRef.current(`/api/fulltime/templates/${encodeURIComponent(filename)}`, { method: 'DELETE' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '删除模板失败');
+      showToast(`已删除全职模板 ${filename}`, 'success');
+      await loadTemplates();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '删除失败', 'error');
+    }
+  };
+
+  const taskCities = useMemo(() => Array.from(new Set(tasks.map(t => t.city).filter(Boolean))), [tasks]);
+  const completedTasks = useMemo(() => tasks.filter(t => t.status === 'completed'), [tasks]);
+
+  const filteredTasks = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return tasks.filter(t => {
+      if (statusFilter === 'running' && !isTaskRunning(t)) return false;
+      if (statusFilter === 'completed' && t.status !== 'completed') return false;
+      if (statusFilter === 'error' && t.status !== 'error' && t.status !== 'interrupted') return false;
+      if (cityFilter !== 'all' && t.city !== cityFilter) return false;
+      if (q) {
+        const hay = `${t.city} ${t.month} ${t.template} ${shortTaskCode(t.id)}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [tasks, statusFilter, cityFilter, searchQuery]);
+
+  const allChecked = filteredTasks.length > 0 && filteredTasks.every(t => checkedIds.includes(t.id));
+  const chosenTasks = useMemo(() => tasks.filter(t => checkedIds.includes(t.id)), [tasks, checkedIds]);
+
+  return (
+    <div className="w-full space-y-4 pb-6">
+      {toast && createPortal(
+        <div
+          className={`fixed top-16 right-6 z-[1100] px-4 py-2.5 rounded-xl border shadow-lg text-xs font-medium flex items-center gap-2 ${
+            toast.tone === 'error'
+              ? 'bg-rose-50 border-rose-200 text-rose-700'
+              : toast.tone === 'info'
+                ? 'bg-sky-50 border-sky-200 text-sky-700'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+          }`}
+        >
+          {toast.tone === 'error' ? <AlertCircle size={14} /> : <CheckCircle2 size={14} />}
+          <span>{toast.text}</span>
+        </div>,
+        document.body,
+      )}
+
+      {/* 顶部发起全职核算卡片 */}
+      <section className="wbx-card p-4 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)]">
+              <Users size={15} />
+            </span>
+            <div>
+              <h2 className="text-[14.5px] font-semibold text-[var(--wbx-text)] leading-tight">
+                全职薪资自动核算
+              </h2>
+              <p className="text-[11.5px] text-[var(--wbx-text-muted)] mt-0.5">
+                淘宝闪购全员账单自动齐套（风神账单 + 配送费 + 新蓝橙档案/离职请假/兼全职变更），保留模板内置公式，排除风神账单 0 单骑手
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <label className="inline-flex items-center gap-1.5 text-xs text-[var(--wbx-text-secondary)] cursor-pointer select-none px-2.5 py-1.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]">
+              <input
+                type="checkbox"
+                checked={excludeSeparation}
+                onChange={e => setExcludeSeparation(e.target.checked)}
+                className="accent-[var(--wbx-primary)] h-3.5 w-3.5"
+              />
+              <span>排除取分离</span>
+            </label>
+            <label
+              className="inline-flex items-center gap-1.5 text-xs text-[var(--wbx-text-secondary)] cursor-pointer select-none px-2.5 py-1.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]"
+              title="勾选后跳过骑手支付绑定（无需商翼认证）"
+            >
+              <input
+                type="checkbox"
+                checked={skipPaymentBinding}
+                onChange={e => setSkipPaymentBinding(e.target.checked)}
+                className="accent-[var(--wbx-primary)] h-3.5 w-3.5"
+              />
+              <span>跳过支付绑定</span>
+            </label>
+            <button
+              type="button"
+              onClick={() => setTemplateModalOpen(true)}
+              className="h-8 px-3 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-subtle)] text-xs font-medium text-[var(--wbx-text-secondary)] inline-flex items-center gap-1.5"
+            >
+              <FileSpreadsheet size={13.5} />
+              <span>全职模板（{readyCities.length}）</span>
+            </button>
+            <button
+              type="button"
+              disabled={submitting || !selectedCities.length}
+              onClick={handleSubmit}
+              className="h-8 px-3.5 rounded-lg bg-[var(--wbx-primary)] hover:opacity-95 disabled:opacity-45 text-white text-xs font-medium inline-flex items-center gap-1.5"
+            >
+              {submitting ? <Loader2 size={13.5} className="animate-spin" /> : <Play size={13.5} />}
+              <span>开始全职核算{selectedCities.length ? `（${selectedCities.length}城）` : ''}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 pt-2 border-t border-[var(--wbx-border)]">
+          <div className="lg:col-span-4 space-y-1.5">
+            <div className="text-[11.5px] font-medium text-[var(--wbx-text-muted)]">结算月份（自然月）</div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {recentMonths.slice(0, 8).map(m => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setSelectedMonth(m)}
+                  className={`h-7 rounded-lg border text-xs tabular-nums transition ${
+                    selectedMonth === m
+                      ? 'border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] font-semibold'
+                      : 'border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface)]'
+                  }`}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="lg:col-span-8 space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[11.5px] font-medium text-[var(--wbx-text-muted)]">
+                核算城市（已配置全职模板 {readyCities.length} 城）
+              </span>
+              <button
+                type="button"
+                disabled={!readyCities.length}
+                onClick={() =>
+                  setSelectedCities(selectedCities.length === readyCities.length ? [] : [...readyCities])
+                }
+                className="text-[11.5px] text-[var(--wbx-primary)] hover:underline disabled:opacity-40"
+              >
+                {selectedCities.length === readyCities.length && readyCities.length > 0 ? '清空选择' : '全选已配模板城市'}
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {cityList.map(city => {
+                const tpl = templateMap.get(city);
+                const selected = selectedCities.includes(city);
+                return (
+                  <button
+                    key={city}
+                    type="button"
+                    disabled={!tpl}
+                    onClick={() => toggleCity(city)}
+                    title={
+                      tpl
+                        ? `模板：${tpl.filename}${tpl.uses_all_city_send ? '（含全城送订单优化）' : ''}`
+                        : '该城市尚未配置全职模板，请点击右上角「全职模板」上传'
+                    }
+                    className={`h-8 px-3 rounded-lg border text-xs inline-flex items-center gap-1.5 transition ${
+                      !tpl
+                        ? 'border-dashed border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] text-[var(--wbx-text-subtle)] opacity-60 cursor-not-allowed'
+                        : selected
+                          ? 'border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] font-semibold'
+                          : 'border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text)] hover:border-[var(--wbx-border-strong)]'
+                    }`}
+                  >
+                    <span>{city}</span>
+                    {tpl?.uses_all_city_send && (
+                      <span className="text-[10px] px-1 py-0.5 rounded bg-sky-100 text-sky-700 font-normal">全城送</span>
+                    )}
+                    {!tpl && <span className="text-[10px]">未配模板</span>}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 全职核算队列列表（1:1 复刻兼职操作栏、筛选、回收站与多选） */}
+      <section className="wbx-card p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2">
+            <h3 className="text-[14.5px] font-semibold text-[var(--wbx-text)]">
+              {showTrash ? '已移除的全职任务' : '全职核算队列'}
+            </h3>
+            <span className="text-xs px-2 py-0.5 rounded-full bg-[var(--wbx-surface-subtle)] text-[var(--wbx-text-muted)] tabular-nums">
+              {tasks.length}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            {!showTrash && (
+              <button
+                type="button"
+                disabled={!completedTasks.length}
+                onClick={() => void handleBatchDownload(completedTasks)}
+                className="h-8 px-3 rounded-lg bg-[var(--wbx-primary)] text-white text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-40"
+              >
+                <Download size={13} />
+                <span>下载已完成</span>
+                <span className="px-1.5 py-0.2 rounded-full bg-white/20 text-[11px] tabular-nums">
+                  {completedTasks.length}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setShowTrash(prev => !prev);
+                setCheckedIds([]);
+              }}
+              className={`h-8 px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition ${
+                showTrash
+                  ? 'border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)]'
+                  : 'border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface-subtle)]'
+              }`}
+            >
+              <Archive size={13} />
+              <span>{showTrash ? '返回队列' : `已移除${hiddenCount > 0 ? ` (${hiddenCount})` : ''}`}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* 状态筛选 + 搜索 + 城市筛选 */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--wbx-border)]">
+          <div className="flex items-center gap-1">
+            {([
+              ['all', `全部 ${tasks.length}`],
+              ['running', `执行中 ${tasks.filter(isTaskRunning).length}`],
+              ['completed', `已完成 ${completedTasks.length}`],
+              ['error', `异常/中断 ${tasks.filter(t => t.status === 'error' || t.status === 'interrupted').length}`],
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setStatusFilter(key)}
+                className={`px-2.5 py-1 rounded-lg text-xs transition ${
+                  statusFilter === key
+                    ? 'bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] font-semibold'
+                    : 'text-[var(--wbx-text-muted)] hover:bg-[var(--wbx-surface-subtle)]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <div className="relative">
+              <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--wbx-text-subtle)]" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                placeholder="搜索城市、月份、编号..."
+                className="h-7 pl-7 pr-2.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-xs w-44 focus:outline-none focus:border-[var(--wbx-primary)]"
+              />
+            </div>
+            <select
+              value={cityFilter}
+              onChange={e => setCityFilter(e.target.value)}
+              className="h-7 px-2 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-xs text-[var(--wbx-text-secondary)] focus:outline-none"
+            >
+              <option value="all">全部城市</option>
+              {taskCities.map(c => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => void loadTasks(false, showTrash)}
+              className="h-7 px-2.5 rounded-lg border border-[var(--wbx-border)] text-xs text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface-subtle)] inline-flex items-center gap-1"
+            >
+              <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
+              <span>刷新</span>
+            </button>
+          </div>
+        </div>
+
+        {/* 勾选后的批量操作条 */}
+        {chosenTasks.length > 0 && (
+          <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-[var(--wbx-primary-soft)]/70 border border-[var(--wbx-primary-border)] text-xs">
+            <span className="font-medium text-[var(--wbx-primary)]">
+              已选择 {chosenTasks.length} 条全职任务
+            </span>
+            <div className="flex items-center gap-2">
+              {!showTrash && chosenTasks.some(t => t.status === 'completed') && (
+                <button
+                  type="button"
+                  onClick={() => void handleBatchDownload(chosenTasks)}
+                  className="h-7 px-2.5 rounded-md bg-[var(--wbx-primary)] text-white inline-flex items-center gap-1"
+                >
+                  <Download size={12} />
+                  <span>批量下载</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleVisibility(chosenTasks.filter(t => !isTaskRunning(t)).map(t => t.id), showTrash)}
+                className="h-7 px-2.5 rounded-md border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text-secondary)] inline-flex items-center gap-1"
+              >
+                <Archive size={12} />
+                <span>{showTrash ? '批量恢复' : '移入已移除'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const deletable = chosenTasks.filter(t => !isTaskRunning(t));
+                  if (!deletable.length) {
+                    showToast('执行中任务请先暂停后再彻底删除', 'error');
+                    return;
+                  }
+                  setDeleteFilesFlag(true);
+                  setDeleteTargets(deletable);
+                }}
+                className="h-7 px-2.5 rounded-md border border-rose-200 bg-rose-50 text-rose-700 inline-flex items-center gap-1"
+              >
+                <Trash2 size={12} />
+                <span>彻底删除</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-[var(--wbx-border)] text-[var(--wbx-text-muted)]">
+                <th className="py-2.5 px-2.5 w-8">
+                  <input
+                    type="checkbox"
+                    checked={allChecked}
+                    disabled={!filteredTasks.length}
+                    onChange={() =>
+                      setCheckedIds(allChecked ? [] : filteredTasks.map(t => t.id))
+                    }
+                  />
+                </th>
+                <th className="py-2.5 px-2.5 font-medium">编号</th>
+                <th className="py-2.5 px-2.5 font-medium">城市</th>
+                <th className="py-2.5 px-2.5 font-medium">结算月份</th>
+                <th className="py-2.5 px-2.5 font-medium">模板</th>
+                <th className="py-2.5 px-2.5 font-medium">全员人数</th>
+                <th className="py-2.5 px-2.5 font-medium">生成时间</th>
+                <th className="py-2.5 px-2.5 font-medium">状态与进度</th>
+                <th className="py-2.5 px-2.5 font-medium text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--wbx-border)]">
+              {filteredTasks.map(task => {
+                const sm = statusMeta(task.status);
+                const running = isTaskRunning(task);
+                const checked = checkedIds.includes(task.id);
+                const code = shortTaskCode(task.id);
+                return (
+                  <tr
+                    key={task.id}
+                    className={`hover:bg-[var(--wbx-surface-subtle)]/70 transition-colors cursor-pointer ${
+                      detailTask?.id === task.id ? 'bg-[var(--wbx-primary-soft)]/35' : ''
+                    }`}
+                    onClick={() => {
+                      setDetailTask(task);
+                      setDetailTab('activity');
+                    }}
+                  >
+                    <td className="py-2.5 px-2.5" onClick={e => e.stopPropagation()}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setCheckedIds(prev => (checked ? prev.filter(id => id !== task.id) : [...prev, task.id]))
+                        }
+                      />
+                    </td>
+                    <td className="py-2.5 px-2.5 font-mono text-[11px] text-[var(--wbx-text-muted)]">
+                      {code}
+                    </td>
+                    <td className="py-2.5 px-2.5 font-medium text-[var(--wbx-text)]">{task.city}</td>
+                    <td className="py-2.5 px-2.5 tabular-nums text-[var(--wbx-text-secondary)]">{task.month}</td>
+                    <td className="py-2.5 px-2.5 text-[var(--wbx-text-secondary)]">
+                      <span>{task.template}</span>
+                      {task.uses_all_city_send && (
+                        <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200">
+                          全城送
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-2.5 tabular-nums">
+                      {task.stats?.riders != null ? `${task.stats.riders} 人` : '—'}
+                    </td>
+                    <td className="py-2.5 px-2.5 tabular-nums text-[var(--wbx-text-muted)]">
+                      {formatDateTime(task.finished_at || task.created_at)}
+                    </td>
+                    <td className="py-2.5 px-2.5">
+                      <div className="space-y-1 min-w-[200px]">
+                        <div className="flex items-center gap-1.5">
+                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium shrink-0 ${sm.cls}`}>
+                            {running && <Loader2 size={10.5} className="animate-spin" />}
+                            {sm.label}
+                          </span>
+                          {running && (
+                            <span className="text-[11px] font-semibold tabular-nums text-[var(--wbx-primary)]">
+                              {Math.max(0, Math.min(100, Math.round(task.progress || 0)))}%
+                            </span>
+                          )}
+                          {(task.warnings?.length || 0) > 0 && task.status === 'completed' && (
+                            <span
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-700 text-[10.5px]"
+                              title={task.warnings?.join('\n')}
+                            >
+                              <AlertTriangle size={10} />
+                              {task.warnings?.length}
+                            </span>
+                          )}
+                          <span className="text-[11px] text-[var(--wbx-text-muted)] truncate max-w-[210px]" title={task.current_action}>
+                            {task.current_action}
+                          </span>
+                        </div>
+                        {running && (
+                          <div className="h-1.5 w-full rounded-full bg-[var(--wbx-surface-subtle)] overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-[var(--wbx-primary)] transition-all duration-300"
+                              style={{ width: `${Math.max(4, Math.min(100, Math.round(task.progress || 0)))}%` }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right whitespace-nowrap" onClick={e => e.stopPropagation()}>
+                      <div className="inline-flex items-center gap-1">
+                        {running && (
+                          <button
+                            type="button"
+                            onClick={() => void handleStop(task.id)}
+                            className="h-7 px-2 rounded-md border border-amber-200 bg-amber-50 text-amber-700 font-medium inline-flex items-center gap-1 hover:bg-amber-100"
+                            title="暂停/停止当前任务"
+                          >
+                            <Square size={10.5} />
+                            <span>暂停</span>
+                          </button>
+                        )}
+                        {task.status === 'completed' && !showTrash && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDetailTask(task);
+                                setDetailTab('exclude');
+                              }}
+                              className="h-7 px-2 rounded-md border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface-subtle)] inline-flex items-center gap-1"
+                              title="问题单剔除"
+                            >
+                              <Scissors size={11.5} />
+                              <span>问题单剔除</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleOpenDir(task)}
+                              className="h-7 w-7 rounded-md border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface-subtle)] inline-flex items-center justify-center"
+                              title="打开本地结果目录"
+                            >
+                              <FolderOpen size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDownload(task)}
+                              className="h-7 px-2.5 rounded-md border border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] font-medium inline-flex items-center gap-1 hover:opacity-90"
+                            >
+                              <Download size={12} />
+                              <span>下载</span>
+                            </button>
+                          </>
+                        )}
+                        {(task.status === 'error' || task.status === 'interrupted') && !showTrash && (
+                          <button
+                            type="button"
+                            onClick={() => void handleRetry(task.id)}
+                            className="h-7 px-2 rounded-md border border-[var(--wbx-border)] hover:bg-[var(--wbx-surface-subtle)] text-[var(--wbx-text-secondary)] inline-flex items-center gap-1"
+                          >
+                            <RotateCcw size={11.5} />
+                            <span>重试</span>
+                          </button>
+                        )}
+                        {showTrash ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void handleVisibility([task.id], true)}
+                              className="h-7 px-2 rounded-md border border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] text-xs"
+                            >
+                              恢复
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDeleteFilesFlag(true);
+                                setDeleteTargets([task]);
+                              }}
+                              className="h-7 w-7 rounded-md border border-transparent hover:border-rose-200 hover:bg-rose-50 text-[var(--wbx-text-muted)] hover:text-rose-600 inline-flex items-center justify-center"
+                              title="彻底删除"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </>
+                        ) : (
+                          !running && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void handleVisibility([task.id], false)}
+                                className="h-7 w-7 rounded-md border border-transparent hover:bg-[var(--wbx-surface-subtle)] text-[var(--wbx-text-muted)] inline-flex items-center justify-center"
+                                title="移入已移除"
+                              >
+                                <X size={13.5} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDeleteFilesFlag(true);
+                                  setDeleteTargets([task]);
+                                }}
+                                className="h-7 w-7 rounded-md border border-transparent hover:border-rose-200 hover:bg-rose-50 text-[var(--wbx-text-muted)] hover:text-rose-600 inline-flex items-center justify-center"
+                                title="彻底删除"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </>
+                          )
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+              {!filteredTasks.length && (
+                <tr>
+                  <td colSpan={9} className="py-10 text-center text-xs text-[var(--wbx-text-muted)]">
+                    {showTrash
+                      ? '已移除回收站为空。'
+                      : '暂无全职核算任务，请在上方选择城市和结算月份后点击「开始全职核算」。'}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* 批次详情抽屉（1:1 复刻兼职 WorkbenchDrawer 全高适配布局） */}
+      {detailTask && (() => {
+        const materials: FulltimeMaterialItem[] =
+          detailTask.materials && detailTask.materials.length > 0
+            ? detailTask.materials
+            : (detailTask.required_datasets || []).map(ds => ({
+                key: ds,
+                label: DATASET_CN[ds] || ds,
+                status: ds === 'payment_binding' && detailTask.skip_payment_binding ? 'skipped' : 'pending',
+                detail: ds === 'payment_binding' && detailTask.skip_payment_binding ? '已按选项跳过' : '等待开始',
+              }));
+        const readyCount = materials.filter(m => m.status === 'ready').length;
+        const shortId = shortTaskCode(detailTask.id);
+        const isRunningDetail = isTaskRunning(detailTask);
+        const isDoneDetail = detailTask.status === 'completed';
+        const isRetryableDetail = detailTask.status === 'error' || detailTask.status === 'interrupted';
+        const detailIdx = filteredTasks.findIndex(item => item.id === detailTask.id);
+        const prevDetailTask = detailIdx > 0 ? filteredTasks[detailIdx - 1] : null;
+        const nextDetailTask = detailIdx >= 0 && detailIdx < filteredTasks.length - 1 ? filteredTasks[detailIdx + 1] : null;
+        const statusTone = isDoneDetail
+          ? 'is-done'
+          : isRunningDetail
+            ? 'is-running'
+            : detailTask.status === 'interrupted'
+              ? 'is-paused'
+              : 'is-error';
+        const statusText = isDoneDetail
+          ? '已完成'
+          : detailTask.status === 'queued'
+            ? '排队中'
+            : detailTask.status === 'preparing'
+              ? '资料下载中'
+              : detailTask.status === 'calculating'
+                ? '核算生成中'
+                : detailTask.status === 'interrupted'
+                  ? '已中断'
+                  : '核算异常';
+
+        return (
+          <WorkbenchDrawer
+            wide
+            title={`批次详情 · ${detailTask.city}`}
+            onClose={() => setDetailTask(null)}
+          >
+            <div className="space-y-4">
+              {/* 1. 顶部状态与快捷操作条（1:1 对齐兼职详情抽屉） */}
+              <div className="pq-drawer__nav-bar">
+                <div className="pq-drawer__nav-status">
+                  <span className={`pq-status-pill ${statusTone}`}>{statusText}</span>
+                  {(detailTask.warnings || []).length > 0 && (
+                    <span className="pq-review-alert-chip tabular-nums">
+                      提醒 {(detailTask.warnings || []).length} 项
+                    </span>
+                  )}
+                  {detailTask.timing?.total_seconds != null && (
+                    <span className="pq-drawer__meta-text tabular-nums">
+                      用时 {formatDuration(detailTask.timing.total_seconds)}
+                    </span>
+                  )}
+                </div>
+
+                <div className="pq-drawer__nav-actions">
+                  {isDoneDetail && (
+                    <>
+                      <button
+                        type="button"
+                        className="wbx-btn wbx-btn--sm"
+                        onClick={() => void handleOpenDir(detailTask)}
+                      >
+                        <FolderOpen size={13} aria-hidden="true" />
+                        <span>打开目录</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="wbx-btn wbx-btn--primary wbx-btn--sm"
+                        onClick={() => void handleDownload(detailTask)}
+                      >
+                        <Download size={13} aria-hidden="true" />
+                        <span>下载工资表</span>
+                      </button>
+                    </>
+                  )}
+                  {isRetryableDetail && (
+                    <button
+                      type="button"
+                      className="wbx-btn wbx-btn--primary wbx-btn--sm"
+                      onClick={() => void handleRetry(detailTask.id)}
+                    >
+                      <RotateCw size={12.5} aria-hidden="true" />
+                      <span>重新核算</span>
+                    </button>
+                  )}
+                  {isRunningDetail && (
+                    <button
+                      type="button"
+                      className="wbx-btn wbx-btn--danger wbx-btn--sm"
+                      onClick={() => void handleStop(detailTask.id)}
+                    >
+                      <Square size={11.5} aria-hidden="true" />
+                      <span>暂停任务</span>
+                    </button>
+                  )}
+                  {filteredTasks.length > 1 && detailIdx >= 0 && (
+                    <div className="pq-drawer__pager" aria-label="切换相邻批次">
+                      <button
+                        type="button"
+                        className="wbx-btn wbx-btn--sm wbx-btn--ghost"
+                        disabled={!prevDetailTask}
+                        aria-label="上一条批次"
+                        onClick={() => prevDetailTask && setDetailTask(prevDetailTask)}
+                      >
+                        <ChevronLeft size={14} aria-hidden="true" />
+                        <span>上一条</span>
+                      </button>
+                      <span className="pq-drawer__pager-pos tabular-nums">
+                        {detailIdx + 1} / {filteredTasks.length}
+                      </span>
+                      <button
+                        type="button"
+                        className="wbx-btn wbx-btn--sm wbx-btn--ghost"
+                        disabled={!nextDetailTask}
+                        aria-label="下一条批次"
+                        onClick={() => nextDetailTask && setDetailTask(nextDetailTask)}
+                      >
+                        <span>下一条</span>
+                        <ChevronRight size={14} aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {isRunningDetail && (
+                <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-sky-200 bg-sky-50/80 text-xs text-sky-800">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Loader2 size={14} className="animate-spin shrink-0 text-sky-600" />
+                    <span className="truncate">{detailTask.current_action}（{Math.round(detailTask.progress || 0)}%）</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleStop(detailTask.id)}
+                    className="h-7 px-3 rounded-lg border border-amber-300 bg-amber-50 text-amber-700 font-medium shrink-0 inline-flex items-center gap-1 hover:bg-amber-100"
+                  >
+                    <Square size={11} />
+                    <span>暂停任务</span>
+                  </button>
+                </div>
+              )}
+
+              {/* 3×2 业务摘要网格 */}
+              <dl className="pq-drawer__facts pq-drawer__facts--six">
+                <div>
+                  <dt>城市</dt>
+                  <dd>{detailTask.city}</dd>
+                </div>
+                <div>
+                  <dt>结算周期</dt>
+                  <dd className="tabular-nums">
+                    {detailTask.start && detailTask.end ? `${detailTask.start.slice(5).replace('-', '.')} - ${detailTask.end.slice(5).replace('-', '.')}` : detailTask.month}
+                  </dd>
+                </div>
+                <div>
+                  <dt>核算类型</dt>
+                  <dd>
+                    <span>全职</span>
+                    <span className="pq-fact-chip is-id-only">
+                      {detailTask.uses_all_city_send ? '全城送订单' : '全量账单'}
+                    </span>
+                  </dd>
+                </div>
+                <div>
+                  <dt>全员人数</dt>
+                  <dd className="tabular-nums">
+                    {detailTask.stats?.riders != null ? `${detailTask.stats.riders} 人` : '—'}
+                  </dd>
+                </div>
+                <div>
+                  <dt>生成时间</dt>
+                  <dd className="tabular-nums">
+                    {formatDateTime(detailTask.finished_at || detailTask.created_at)}
+                  </dd>
+                </div>
+                <div>
+                  <dt>任务编号</dt>
+                  <dd className="tabular-nums">
+                    <span className="font-mono">{shortId}</span>
+                    <button
+                      type="button"
+                      className="pq-mini-copy-btn"
+                      title={`复制任务编号：${shortId}`}
+                      onClick={() => {
+                        void copyTextToClipboard(shortId).then(ok => {
+                          if (ok) {
+                            setCopiedId(true);
+                            showToast(`已复制任务编号：${shortId}`, 'success');
+                            window.setTimeout(() => setCopiedId(false), 1600);
+                          }
+                        });
+                      }}
+                    >
+                      {copiedId ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
+                    </button>
+                  </dd>
+                </div>
+              </dl>
+
+              {/* 三标签页：执行动态 / 复核摘要 / 问题单剔除 */}
+              <div className="flex items-center gap-5 border-b border-[var(--wbx-border)] px-1">
+                <button
+                  type="button"
+                  onClick={() => setDetailTab('activity')}
+                  className={`pb-2.5 text-xs font-medium inline-flex items-center gap-1.5 border-b-2 transition ${
+                    detailTab === 'activity'
+                      ? 'border-[var(--wbx-primary)] text-[var(--wbx-primary)] font-semibold'
+                      : 'border-transparent text-[var(--wbx-text-muted)] hover:text-[var(--wbx-text)]'
+                  }`}
+                >
+                  <Terminal size={13.5} />
+                  <span>执行动态</span>
+                  <span className="px-1.5 py-0.5 rounded-full text-[10.5px] bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] tabular-nums">
+                    {(detailTask.logs || []).length}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDetailTab('review')}
+                  className={`pb-2.5 text-xs font-medium inline-flex items-center gap-1.5 border-b-2 transition ${
+                    detailTab === 'review'
+                      ? 'border-[var(--wbx-primary)] text-[var(--wbx-primary)] font-semibold'
+                      : 'border-transparent text-[var(--wbx-text-muted)] hover:text-[var(--wbx-text)]'
+                  }`}
+                >
+                  <ListChecks size={13.5} />
+                  <span>复核摘要</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDetailTab('exclude')}
+                  className={`pb-2.5 text-xs font-medium inline-flex items-center gap-1.5 border-b-2 transition ${
+                    detailTab === 'exclude'
+                      ? 'border-[var(--wbx-primary)] text-[var(--wbx-primary)] font-semibold'
+                      : 'border-transparent text-[var(--wbx-text-muted)] hover:text-[var(--wbx-text)]'
+                  }`}
+                >
+                  <Scissors size={13.5} />
+                  <span>问题单剔除</span>
+                </button>
+              </div>
+
+              {detailTab === 'activity' && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div className="p-3 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/60">
+                      <div className="text-[11px] text-[var(--wbx-text-muted)] flex items-center gap-1">
+                        <Clock3 size={12} /> 总耗时
+                      </div>
+                      <div className="text-sm font-semibold text-[var(--wbx-text)] tabular-nums mt-1">
+                        {formatDuration(detailTask.timing?.total_seconds)}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/60">
+                      <div className="text-[11px] text-[var(--wbx-text-muted)]">资料下载</div>
+                      <div className="text-sm font-semibold text-[var(--wbx-text)] tabular-nums mt-1">
+                        {formatDuration(detailTask.timing?.download_seconds)}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/60">
+                      <div className="text-[11px] text-[var(--wbx-text-muted)]">核算生成</div>
+                      <div className="text-sm font-semibold text-[var(--wbx-text)] tabular-nums mt-1">
+                        {formatDuration(detailTask.timing?.calc_seconds)}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/60">
+                      <div className="text-[11px] text-[var(--wbx-text-muted)]">资料清单</div>
+                      <div className="text-sm font-semibold text-emerald-700 tabular-nums mt-1">
+                        {readyCount} / {materials.length} 成功
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 资料下载与准备清单表格（支持逐项下载原始资料） */}
+                  <div className="rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface)] overflow-hidden">
+                    <div className="px-4 py-2.5 border-b border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/60 text-xs font-semibold text-[var(--wbx-text)]">
+                      资料下载与准备清单（{materials.length} 项）
+                    </div>
+                    <div className="overflow-x-auto max-h-72 overflow-y-auto">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="border-b border-[var(--wbx-border)] text-[var(--wbx-text-muted)] bg-[var(--wbx-surface)] sticky top-0">
+                            <th className="py-2 px-4 font-medium">资料项</th>
+                            <th className="py-2 px-3 font-medium">状态</th>
+                            <th className="py-2 px-3 font-medium">耗时</th>
+                            <th className="py-2 px-3 font-medium">文件 / 说明</th>
+                            <th className="py-2 px-3 font-medium text-right">操作</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--wbx-border)]">
+                          {materials.map(m => {
+                            const ms = materialStatusMeta(m.status);
+                            return (
+                              <tr key={m.key}>
+                                <td className="py-2.5 px-4 font-medium text-[var(--wbx-text)]">{m.label}</td>
+                                <td className="py-2.5 px-3">
+                                  <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium ${ms.cls}`}>
+                                    {m.status === 'running' && <Loader2 size={10} className="animate-spin" />}
+                                    {ms.label}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3 tabular-nums text-[var(--wbx-text-muted)]">
+                                  {formatDuration(m.elapsed_seconds)}
+                                </td>
+                                <td className="py-2.5 px-3 text-[var(--wbx-text-muted)] truncate max-w-[220px]" title={m.filename || m.detail || ''}>
+                                  {m.filename || m.detail || '—'}
+                                </td>
+                                <td className="py-2.5 px-3 text-right">
+                                  {m.status === 'ready' && m.run_id && m.file_id ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleDownloadMaterial(detailTask, m)}
+                                      className="text-[11px] text-[var(--wbx-primary)] hover:underline inline-flex items-center gap-0.5"
+                                    >
+                                      <Download size={11} />
+                                      <span>下载</span>
+                                    </button>
+                                  ) : (
+                                    <span className="text-[var(--wbx-text-subtle)]">—</span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {/* 关键节点与执行日志（支持一键复制完整日志） */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-[var(--wbx-text)]">
+                        关键节点与执行日志（{(detailTask.logs || []).length} 条）
+                      </span>
+                      {(detailTask.logs || []).length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const text = (detailTask.logs || []).map(l => `[${l.time}] [${l.level}] ${l.text}`).join('\n');
+                            void copyTextToClipboard(text).then(ok => {
+                              if (ok) {
+                                setCopiedLogs(true);
+                                showToast('已复制完整执行日志', 'success');
+                                window.setTimeout(() => setCopiedLogs(false), 1600);
+                              }
+                            });
+                          }}
+                          className="text-[11.5px] text-[var(--wbx-primary)] hover:underline inline-flex items-center gap-1"
+                        >
+                          {copiedLogs ? <Check size={12} /> : <Copy size={12} />}
+                          <span>{copiedLogs ? '已复制' : '复制日志'}</span>
+                        </button>
+                      )}
+                    </div>
+                    <div className="rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/70 p-3 space-y-1.5 max-h-64 overflow-y-auto font-mono text-[11.5px]">
+                      {(detailTask.logs || []).map((l, idx) => (
+                        <div
+                          key={idx}
+                          className={
+                            l.level === 'ERROR'
+                              ? 'text-rose-600'
+                              : l.level === 'WARN'
+                                ? 'text-amber-600'
+                                : l.level === 'SUCCESS'
+                                  ? 'text-emerald-700'
+                                  : 'text-[var(--wbx-text-secondary)]'
+                          }
+                        >
+                          <span className="text-[var(--wbx-text-subtle)] mr-2">• {l.time}</span>
+                          <span>{l.text}</span>
+                        </div>
+                      ))}
+                      {!(detailTask.logs || []).length && (
+                        <div className="text-[var(--wbx-text-muted)]">暂无日志记录</div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {detailTab === 'review' && (
+                <div className="space-y-4">
+                  {(detailTask.warnings || []).length > 0 && (
+                    <div className="p-3.5 rounded-xl border border-amber-200 bg-amber-50/80 space-y-1">
+                      <div className="text-xs font-semibold text-amber-800 flex items-center gap-1.5">
+                        <AlertTriangle size={13.5} />
+                        <span>非核心资料缺失提醒（已继续生成工资表）</span>
+                      </div>
+                      <ul className="list-disc pl-5 text-xs text-amber-700 space-y-0.5">
+                        {(detailTask.warnings || []).map((w, i) => (
+                          <li key={i}>{w}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                    <div className="p-3 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/60">
+                      <div className="text-[11px] text-[var(--wbx-text-muted)]">全员去重人数</div>
+                      <div className="text-base font-semibold text-[var(--wbx-text)] tabular-nums mt-0.5">
+                        {detailTask.stats?.riders ?? '—'} {detailTask.stats?.riders != null ? '人' : ''}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/60">
+                      <div className="text-[11px] text-[var(--wbx-text-muted)]">排除0单骑手</div>
+                      <div className="text-base font-semibold text-[var(--wbx-text)] tabular-nums mt-0.5">
+                        {detailTask.stats?.excluded_zero_bill_riders ?? '—'} {detailTask.stats?.excluded_zero_bill_riders != null ? '人' : ''}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/60">
+                      <div className="text-[11px] text-[var(--wbx-text-muted)]">跨站出勤合并</div>
+                      <div className="text-base font-semibold text-[var(--wbx-text)] tabular-nums mt-0.5">
+                        {detailTask.stats?.merged_cross_days ?? '—'} {detailTask.stats?.merged_cross_days != null ? '条' : ''}
+                      </div>
+                    </div>
+                  </div>
+
+                  {detailTask.stats?.written_sheets && (
+                    <div className="rounded-xl border border-[var(--wbx-border)] overflow-hidden">
+                      <div className="px-4 py-2.5 bg-[var(--wbx-surface-subtle)]/60 border-b border-[var(--wbx-border)] text-xs font-semibold text-[var(--wbx-text)]">
+                        各工作表写入行数核对（内置公式完整保留）
+                      </div>
+                      <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 p-4 text-xs">
+                        {Object.entries(detailTask.stats.written_sheets).map(([sname, cnt]) => (
+                          <div key={sname} className="flex items-center justify-between py-1 border-b border-dashed border-[var(--wbx-border)]">
+                            <span className="text-[var(--wbx-text-secondary)]">{sname}</span>
+                            <span className="tabular-nums font-medium text-[var(--wbx-text)]">{cnt} 行</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="p-3.5 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/50 flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs text-[var(--wbx-text-muted)] truncate max-w-[340px]" title={detailTask.output_dir || ''}>
+                      归类目录：{detailTask.output_dir || `全职核算/淘宝闪购/${detailTask.city}/${detailTask.month}`}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {detailTask.status === 'completed' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleOpenDir(detailTask)}
+                            className="h-8 px-3 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-xs font-medium text-[var(--wbx-text-secondary)] inline-flex items-center gap-1.5 hover:bg-[var(--wbx-surface-subtle)]"
+                          >
+                            <FolderOpen size={13} />
+                            <span>打开目录</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDownload(detailTask)}
+                            className="h-8 px-3.5 rounded-lg bg-[var(--wbx-primary)] text-white text-xs font-medium inline-flex items-center gap-1.5"
+                          >
+                            <Download size={13} />
+                            <span>下载工资表</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {detailTab === 'exclude' && (
+                <div className="space-y-4">
+                  <div className="p-4 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/60 space-y-3">
+                    <div className="text-xs font-semibold text-[var(--wbx-text)]">
+                      对已生成的全职工资表执行问题单剔除
+                    </div>
+                    <p className="text-xs text-[var(--wbx-text-muted)] leading-relaxed">
+                      上传包含待剔除运单号的 Excel（.xlsx / .xls / .csv），系统将高速改写「问题单」工作表并写入「剔除源头」，其余公式子表原样保留。
+                    </p>
+                    <input
+                      ref={excludeFileRef}
+                      type="file"
+                      accept=".xlsx,.xls,.csv"
+                      className="hidden"
+                      onChange={e => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleExcludeProblems(detailTask, f);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={excluding || detailTask.status !== 'completed'}
+                      onClick={() => excludeFileRef.current?.click()}
+                      className="h-8 px-3.5 rounded-lg bg-[var(--wbx-primary)] text-white text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-45"
+                    >
+                      {excluding ? <Loader2 size={13} className="animate-spin" /> : <Scissors size={13} />}
+                      <span>{detailTask.status === 'completed' ? '上传剔除名单并执行' : '需核算完成后才可执行剔除'}</span>
+                    </button>
+                  </div>
+
+                  {(detailTask.problem_exclude_history || []).length > 0 && (
+                    <div className="space-y-2">
+                      <div className="text-xs font-semibold text-[var(--wbx-text)]">历史剔除记录</div>
+                      {(detailTask.problem_exclude_history || []).map((rec, i) => (
+                        <div key={i} className="p-3 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-xs space-y-1">
+                          <div className="flex items-center justify-between">
+                            <span className="font-medium text-emerald-700">{rec.summary}</span>
+                            <span className="text-[11px] text-[var(--wbx-text-muted)] tabular-nums">{formatDateTime(rec.time)}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </WorkbenchDrawer>
+        );
+      })()}
+
+      {/* 彻底删除二次确认弹窗（1:1 对齐兼职） */}
+      {deleteTargets.length > 0 && createPortal(
+        <div
+          className="fixed inset-0 z-[1050] bg-black/35 flex items-center justify-center p-4"
+          onClick={() => setDeleteTargets([])}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-[var(--wbx-surface)] border border-[var(--wbx-border)] shadow-xl overflow-hidden"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="p-5 space-y-3">
+              <div className="flex items-start gap-3">
+                <span className="h-9 w-9 rounded-xl bg-rose-50 text-rose-600 inline-flex items-center justify-center shrink-0">
+                  <Trash2 size={18} />
+                </span>
+                <div>
+                  <h3 className="text-sm font-semibold text-[var(--wbx-text)]">
+                    确认彻底删除 {deleteTargets.length} 条全职核算记录？
+                  </h3>
+                  <p className="text-xs text-[var(--wbx-text-muted)] mt-1 leading-relaxed">
+                    彻底删除后任务记录无法恢复（不影响同目录下其他批次的工资表）。
+                  </p>
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-[var(--wbx-text-secondary)] cursor-pointer select-none pt-1">
+                <input
+                  type="checkbox"
+                  checked={deleteFilesFlag}
+                  onChange={e => setDeleteFilesFlag(e.target.checked)}
+                  className="accent-rose-600 h-3.5 w-3.5"
+                />
+                <span>同时删除本地已生成的全职工资表文件</span>
+              </label>
+            </div>
+            <div className="px-5 py-3 border-t border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTargets([])}
+                className="h-8 px-3.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-xs text-[var(--wbx-text-secondary)]"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => void confirmPermanentDelete()}
+                className="h-8 px-3.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium"
+              >
+                确认彻底删除
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
+
+      {/* 全职模板管理弹窗 */}
+      {templateModalOpen && createPortal(
+        <div
+          className="fixed inset-0 z-[1000] bg-black/35 flex items-center justify-center p-4"
+          onClick={() => setTemplateModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-3xl max-h-[85vh] rounded-2xl bg-[var(--wbx-surface)] border border-[var(--wbx-border)] shadow-xl flex flex-col overflow-hidden"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-[var(--wbx-border)] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <FolderOpen size={16} className="text-[var(--wbx-primary)]" />
+                <h3 className="text-sm font-semibold text-[var(--wbx-text)]">全职薪资表模板管理</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTemplateModalOpen(false)}
+                className="h-7 w-7 rounded-lg hover:bg-[var(--wbx-surface-subtle)] inline-flex items-center justify-center text-[var(--wbx-text-muted)]"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="px-5 py-3 border-b border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={uploadCity}
+                onChange={e => setUploadCity(e.target.value)}
+                placeholder="输入城市名（如：宁波）"
+                className="h-8 px-3 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-xs w-44 focus:outline-none focus:border-[var(--wbx-primary)]"
+              />
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".xlsx"
+                className="hidden"
+                onChange={e => {
+                  const f = e.target.files?.[0];
+                  if (f) void handleUploadTemplate(f);
+                }}
+              />
+              <button
+                type="button"
+                disabled={uploadingTpl}
+                onClick={() => fileInputRef.current?.click()}
+                className="h-8 px-3 rounded-lg bg-[var(--wbx-primary)] text-white text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {uploadingTpl ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />}
+                <span>上传 / 替换城市全职模板</span>
+              </button>
+              <span className="text-[11px] text-[var(--wbx-text-muted)]">
+                上传后自动识别模板内底表与内置公式列，无需手动配置字段映射
+              </span>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-2.5">
+              {templates.map(tpl => (
+                <div
+                  key={tpl.filename}
+                  className="p-3.5 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/50 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-xs text-[var(--wbx-text)]">{tpl.city}</span>
+                      <span className="text-[11px] text-[var(--wbx-text-muted)]">{tpl.filename}</span>
+                      <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--wbx-surface)] border border-[var(--wbx-border)] text-[var(--wbx-text-secondary)]">
+                        {tpl.sheet_count ?? 0} 个工作表
+                      </span>
+                      {tpl.uses_all_city_send && (
+                        <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-700">
+                          全城送订单 + 运单距离
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <a
+                        href={`/api/fulltime/templates/${encodeURIComponent(tpl.filename)}/download`}
+                        className="h-7 px-2.5 rounded-md border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-xs text-[var(--wbx-text-secondary)] inline-flex items-center gap-1 hover:bg-[var(--wbx-surface-subtle)]"
+                      >
+                        <Download size={12} />
+                        <span>下载</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteTemplate(tpl.filename)}
+                        className="h-7 w-7 rounded-md border border-transparent hover:border-rose-200 hover:bg-rose-50 text-[var(--wbx-text-muted)] hover:text-rose-600 inline-flex items-center justify-center"
+                        title="删除此模板"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {(tpl.required_datasets || []).map(ds => (
+                      <span
+                        key={ds}
+                        className="px-1.5 py-0.5 rounded text-[10.5px] bg-[var(--wbx-surface)] border border-[var(--wbx-border)] text-[var(--wbx-text-muted)]"
+                      >
+                        {DATASET_CN[ds] || ds}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
+    </div>
+  );
+}

@@ -58,21 +58,24 @@ export function payrollModeName(taskOrMode?: PayrollQueueTask | string | null): 
   return payrollSettlementType(taskOrMode);
 }
 
-export type PayrollMatchMode = "station_id" | "id_only";
+export type PayrollMatchMode = "station_id" | "id_only" | "cross_station";
 export type PayrollMatchModePreference = "auto" | PayrollMatchMode;
 
 export function normalizePayrollMatchMode(value?: unknown): PayrollMatchMode {
+  if (value === "cross_station") return "cross_station";
   return value === "id_only" ? "id_only" : "station_id";
 }
 
 export function normalizePayrollMatchModePreference(value?: unknown): PayrollMatchModePreference {
-  if (value === "station_id" || value === "id_only") return value;
+  if (value === "station_id" || value === "id_only" || value === "cross_station") return value;
   return "auto";
 }
 
 export function payrollMatchModeLabel(mode?: unknown): string {
   if (mode === "auto") return "自动（小象团队名称+骑手ID / 闪购骑手ID）";
-  return normalizePayrollMatchMode(mode) === "id_only" ? "骑手ID" : "团队名称+骑手ID";
+  const normalized = normalizePayrollMatchMode(mode);
+  if (normalized === "cross_station") return "跨站合并";
+  return normalized === "id_only" ? "骑手ID" : "团队名称+骑手ID";
 }
 
 export function extractApprovalCodeFromTemplate(templateName?: string | null): string {

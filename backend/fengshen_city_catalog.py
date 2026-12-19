@@ -13,13 +13,11 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parent
-STATIC_FILE = ROOT / "fengshen_cities.json"
 CACHE_FILE = ROOT / ".local_downloads" / "cities.json"
 CACHE_SECONDS = 300
 PARTNER_GROUP = "物流合作商"
 CODE_PATTERN = re.compile(r"\d{1,20}")
-# 业务已下架但风神可能仍返回的城市：保留编号用于历史任务解析，不再允许新建下载。
-OFF_SHELF_CITIES = frozenset({"大连", "保定"})
+OFF_SHELF_CITIES = frozenset()
 
 _lock = threading.Lock()
 
@@ -48,13 +46,6 @@ def _read_json(path):
     except (OSError, ValueError, UnicodeError):
         return None
     return value if isinstance(value, dict) else None
-
-
-def static_cities():
-    cities = _mapping(_read_json(STATIC_FILE))
-    if cities is None:
-        raise CityCatalogError("城市配置无法读取，请联系管理员")
-    return cities
 
 
 def _cache():
@@ -128,11 +119,11 @@ def _snapshot(cache=None):
     cache = cache if cache is not None else _cache()
     if cache is not None:
         return {"cities": cache["cities"], "source": "fengshen", "updated_at": cache["updated_at"]}
-    return {"cities": static_cities(), "source": "config", "updated_at": ""}
+    return {"cities": {}, "source": "none", "updated_at": ""}
 
 
 def refresh(force=False):
-    """同步一次风神城市清单；失败时保留上次成功结果，再退回本机配置。"""
+    """同步一次风神城市清单；失败时保留上次成功结果，不再回退静态城市文件。"""
     with _lock:
         cache = _cache()
         if cache is not None and not force and time.time() - cache["fetched_at"] < CACHE_SECONDS:
@@ -158,14 +149,13 @@ def snapshot():
 
 
 def selectable_cities():
-    """当前可在下载中心新建任务的城市，已下架城市不再提供。"""
-    return {name: code for name, code in _snapshot()["cities"].items() if name not in OFF_SHELF_CITIES}
+    """当前可在下载中心新建任务的城市，完全来自风神实时同步结果。"""
+    return dict(_snapshot()["cities"])
 
 
 def all_cities():
-    """执行期可解析的城市，含已下线的历史城市，避免旧任务无法定位编号。"""
-    static = static_cities()
+    """执行期可解析的城市，含已下线的历史同步城市，避免旧任务无法定位编号。"""
     cache = _cache()
     if cache is None:
-        return static
-    return {**static, **cache["retired"], **cache["cities"]}
+        return {}
+    return {**cache["retired"], **cache["cities"]}

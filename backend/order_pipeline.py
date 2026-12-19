@@ -567,7 +567,7 @@ class OrderPipeline:
         self.metrics["batches"] = len(segments)
         total_days = len(_days(self.plan.start, self.plan.end))
         desired_workers = max(len(segments), 3 if total_days >= 4 else 1)
-        workers = max(1, min(4, desired_workers, (os.cpu_count() or 2) // 2))
+        workers = max(1, min(6, desired_workers, max(2, ((os.cpu_count() or 4) * 3) // 4)))
         executor = ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"))
         self._executor = executor
         platform = []

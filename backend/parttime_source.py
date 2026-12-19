@@ -28,7 +28,6 @@ from order_sources import prepare_order_files
 from collection_errors import collection_failure
 
 ROOT = Path(__file__).resolve().parent.parent
-CITY_FILE = Path(__file__).with_name("fengshen_cities.json")
 MANUAL_TYPES = ("价格档案", "骑手支付绑定")
 ID_COLUMNS = {"账单ID", "骑手ID", "代理商ID", "骑手所属站点ID"}
 TEXT_COLUMNS = ID_COLUMNS | {
@@ -146,7 +145,7 @@ def read_template(path, cities=None, require_agency=True):
             from fengshen_city_catalog import all_cities
             cities = all_cities()
         except Exception:
-            cities = json.loads(CITY_FILE.read_text(encoding="utf-8"))
+            cities = {}
     from payroll_performance import cached_plan
     return cached_plan(path, (tuple(sorted(cities.items())), require_agency),
                        lambda: _read_template_checked(path, cities, require_agency))

@@ -275,7 +275,17 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
         log_callback(f"{prefix} {msg}\n", level)
 
     global_df_delivery = None
-    match_mode = normalize_match_mode(kwargs.get("match_mode", "station_id"))
+    calc_mode = normalize_match_mode(kwargs.get("match_mode", "station_id"))
+    if calc_mode == "cross_station":
+        match_mode = "id_only"
+        enable_cross_station_merge = True
+    else:
+        match_mode = calc_mode
+        enable_cross_station_merge = bool(enable_cross_station_merge)
+        if enable_cross_station_merge:
+            calc_mode = "cross_station"
+            match_mode = "id_only"
+    interceptor_dir = kwargs.get("interceptor_dir")
     _deferred_delivery = None
     _delivery_team_id_map = {}
     # 模板自动采集流程的可选补充资料规则；默认保留其他入口原有行为。
@@ -900,7 +910,12 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                 continue
 
         apply_riders_count = len(df_apply.iloc[:, rider_id_idx].dropna().unique())
-        log(f"-> 🎯 申请名单匹配模式: {'仅ID匹配（骑手ID+日期）' if match_mode == 'id_only' else '站点+ID匹配（申请名单站点+骑手ID+日期）'}", "INFO")
+        _calc_mode_desc = {
+            "cross_station": "跨站合并（按骑手ID跨站匹配并归并至主站）",
+            "id_only": "骑手ID（仅按骑手ID+日期匹配）",
+            "station_id": "团队名称+骑手ID（按申请名单站点+骑手ID+日期匹配）",
+        }.get(calc_mode, "团队名称+骑手ID")
+        log(f"-> 🎯 核算模式: {_calc_mode_desc}", "INFO")
         log(f"历史快照读取完毕，缓冲池包含 {apply_riders_count} 个活动实体（拦截日志记录 {len(valid_riders_dates)} 次）！")
         progress_callback(0.15, "历史快照读取完毕，缓冲池已建立...")
 
@@ -971,9 +986,10 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
             return False
 
         if enable_interceptor:
-            log(">>> 扫描本地缓冲，开启数据防重拦截策略...", "SYSTEM")
-            if os.path.exists(out_folder):
-                for file in glob.glob(os.path.join(out_folder, "*.xlsx")):
+            scan_folder = interceptor_dir or out_folder
+            log(f">>> 扫描归类目录，开启数据防重拦截策略: {scan_folder}", "SYSTEM")
+            if scan_folder and os.path.exists(scan_folder):
+                for file in glob.glob(os.path.join(scan_folder, "*.xlsx")):
                     if "(重复)" in os.path.basename(file) or "~$" in os.path.basename(file): continue
                     try:
                         try:
@@ -2096,10 +2112,6 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                             df_sht2.drop_duplicates(inplace=True)
                         else:
                             df_sht2 = pd.DataFrame(columns=["团队名称", "骑手ID", "骑手姓名"])
-                    
-                        # 小象超市：按用户要求取消跨站合并去重·归并到主站
-                        # （保留骑手花名册对 [团队名称, 骑手ID] 的基础去重，但不再把同一骑手跨站点归并到单量最多的主站）
-                        enable_cross_station_merge = False
                     elif False and len(df_source) > 0 and len(df_source.columns) >= 4:
                         df_sht2 = df_source.iloc[:, 1:4].copy()
                         df_sht2.columns = ["团队名称", "骑手ID", "骑手姓名"]

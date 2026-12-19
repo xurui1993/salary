@@ -20,8 +20,7 @@ export interface ShellNavState {
     | 'pickup'
     | 'accounts'
     | 'platform-auth'
-    | 'scheduled-tasks'
-    | 'global-config';
+    | 'scheduled-tasks';
   taskKind: 'download' | 'generate' | 'payroll';
   downloadPlatform: DownloadPlatform;
   payrollSubView: PayrollSubView;
@@ -39,8 +38,7 @@ export type ShellCommandAction =
         | 'pickup'
         | 'accounts'
         | 'platform-auth'
-        | 'scheduled-tasks'
-        | 'global-config';
+        | 'scheduled-tasks';
     }
   | { type: 'open-dock'; source?: string }
   | { type: 'open-logs' }
@@ -55,17 +53,12 @@ export type QuickTargetId =
   | 'report:price_archive'
   | 'report:overdue_review'
   | 'report:price_task'
-  | 'report:fengshen_waybill'
-  | 'report:fengshen_detail'
-  | 'report:fengshen_violations'
-  | 'report:fengshen_salary_config'
-  | 'report:fengshen_rider_bill'
-  | 'report:fengshen_invitation'
   | 'report:payment_binding'
   | 'report:abnormal_followup'
   | 'report:abnormal_riders'
   | 'report:problem'
   | 'payroll:batches'
+  | 'payroll:fulltime'
   | 'payroll:deductions'
   | 'payroll:templates'
   | 'payroll:overdue'
@@ -74,8 +67,7 @@ export type QuickTargetId =
   | 'workspace:pickup'
   | 'workspace:platform-auth'
   | 'workspace:scheduled-tasks'
-  | 'workspace:accounts'
-  | 'workspace:global-config';
+  | 'workspace:accounts';
 
 export interface QuickTargetMeta {
   id: QuickTargetId;
@@ -118,18 +110,10 @@ export type SpecialReportSubModuleId =
   | 'rider_archive'
   | 'price_archive'
   | 'overdue_review'
-  | 'price_task'
-  | 'fengshen_waybill'
-  | 'fengshen_detail'
-  | 'fengshen_violations'
-  | 'fengshen_salary_config'
-  | 'fengshen_rider_bill'
-  | 'fengshen_invitation';
+  | 'price_task';
 
 export interface SpecialReportSubModuleMeta {
   id: SpecialReportSubModuleId;
-  platformGroup: 'lanorange' | 'fengshen';
-  categoryLabel?: string;
   label: string;
   shortLabel: string;
   hint: string;
@@ -140,103 +124,39 @@ export interface SpecialReportSubModuleMeta {
 export const SPECIAL_REPORT_SUBMODULES: SpecialReportSubModuleMeta[] = [
   {
     id: 'rider_archive',
-    platformGroup: 'lanorange',
     label: '骑手档案',
     shortLabel: '骑手档案',
     hint: '复用蓝橙骑手档案在线检索与批量名单核查',
     subtitle: '支持单人关键词查询与批量名单粘贴核查，按需导出无需导出全量档案',
-    keywords: ['rider', 'archive', 'qsda', '骑手档案', '档案', '名单', '查询', '蓝橙', '查询通道'],
+    keywords: ['rider', 'archive', 'qsda', '骑手档案', '档案', '名单', '查询', '蓝橙', '蓝橙查询'],
   },
   {
     id: 'price_archive',
-    platformGroup: 'lanorange',
     label: '价格档案',
     shortLabel: '价格档案',
     hint: '按月查询蓝橙兼职骑手单价与导出',
     subtitle: '按月精准检索蓝橙兼职骑手每日单价并支持按当前筛选条件导出',
-    keywords: ['price', 'archive', 'jgda', '价格档案', '单价', '骑手', '新蓝橙', '查询通道'],
+    keywords: ['price', 'archive', 'jgda', '价格档案', '单价', '骑手', '新蓝橙', '蓝橙查询'],
   },
   {
     id: 'overdue_review',
-    platformGroup: 'lanorange',
     label: '超期提审',
     shortLabel: '超期提审',
     hint: '蓝橙超期提审日价查看与纵表导出',
     subtitle: '查看新蓝橙超期提审骑手日价，横向转纵向导出匹配公式',
-    keywords: ['overdue', 'cqts', '超期', '提审', '日价', '单价', '新蓝橙', '查询通道'],
+    keywords: ['overdue', 'cqts', '超期', '提审', '日价', '单价', '新蓝橙', '蓝橙查询'],
   },
   {
     id: 'price_task',
-    platformGroup: 'lanorange',
     label: '任务价格',
     shortLabel: '任务价格',
     hint: '蓝橙价格任务查询与 Excel 批量匹配创建各城市站点单价',
     subtitle: '导出新蓝橙系统站点模板，通过 Excel 批量匹配创建各城市各站点兼职单价任务',
-    keywords: ['price', 'task', 'rwjg', '任务价格', '价格任务', '单价上限', '批量创建', '新蓝橙', '查询通道'],
-  },
-  {
-    id: 'fengshen_waybill',
-    platformGroup: 'fengshen',
-    categoryLabel: '数据分析',
-    label: '运单数据（新）',
-    shortLabel: '运单数据',
-    hint: '风神数据分析 · 在线查询运单明细并按筛选导出',
-    subtitle: '直连风神运单查询接口，支持按代理商、起止日期、骑手与运单号检索及导出',
-    keywords: ['waybill', 'order', 'yd', '运单', '运单数据', '数据分析', '风神', '查询通道'],
-  },
-  {
-    id: 'fengshen_detail',
-    platformGroup: 'fengshen',
-    categoryLabel: '数据分析',
-    label: '数据详情',
-    shortLabel: '数据详情',
-    hint: '风神数据分析 · 骑手与站点日维度数据详情查询',
-    subtitle: '直连风神骑手数据明细接口，支持按代理商、团队与日期范围在线检索及导出',
-    keywords: ['detail', 'sjxq', '数据详情', '数据分析', '骑手明细', '风神', '查询通道'],
-  },
-  {
-    id: 'fengshen_violations',
-    platformGroup: 'fengshen',
-    categoryLabel: '申述管理',
-    label: '服务奖惩',
-    shortLabel: '服务奖惩',
-    hint: '风神申述管理 · 违规扣款与申诉状态在线核查',
-    subtitle: '拉取风神服务奖惩明细并缓存 5 分钟，支持申诉状态筛选、处罚金额统计与导出',
-    keywords: ['violation', 'appeal', 'fwjc', '服务奖惩', '申述管理', '申诉', '扣款', '风神', '查询通道'],
-  },
-  {
-    id: 'fengshen_salary_config',
-    platformGroup: 'fengshen',
-    categoryLabel: '财务管理',
-    label: '薪资配置台',
-    shortLabel: '薪资配置台',
-    hint: '风神财务管理 · 薪资配置台（待接入抓包协议）',
-    subtitle: '预留风神薪资配置台查询入口，补充抓包接口协议后即可直接接通',
-    keywords: ['salary', 'config', 'xzpz', '薪资配置台', '财务管理', '风神', '查询通道'],
-  },
-  {
-    id: 'fengshen_rider_bill',
-    platformGroup: 'fengshen',
-    categoryLabel: '财务管理',
-    label: '骑手账单管家',
-    shortLabel: '账单管家',
-    hint: '风神财务管理 · 骑手月度 UB 账单在线核查与导出',
-    subtitle: '直连风神骑手账单查询接口，支持按代理商与账期月份在线检索、汇总及导出',
-    keywords: ['bill', 'ub', 'zdgj', '骑手账单管家', '账单', '财务管理', '风神', '查询通道'],
-  },
-  {
-    id: 'fengshen_invitation',
-    platformGroup: 'fengshen',
-    categoryLabel: '骑手管理 · 招募工具',
-    label: '邀请活动（新）',
-    shortLabel: '邀请活动',
-    hint: '风神骑手管理 · 招募工具邀请活动记录在线核查',
-    subtitle: '直连风神邀请活动实例接口，支持按代理商与站点筛选查看新人入职与新人礼达成状态',
-    keywords: ['invite', 'recruit', 'yqhd', '邀请活动', '招募工具', '骑手管理', '风神', '查询通道'],
+    keywords: ['price', 'task', 'rwjg', '任务价格', '价格任务', '单价上限', '批量创建', '新蓝橙', '蓝橙查询'],
   },
 ];
 
-export const RAIL_GROUP_ORDER: NavGroupId[] = ['collection', 'reports', 'payroll', 'history'];
+export const RAIL_GROUP_ORDER: NavGroupId[] = ['collection', 'payroll', 'reports', 'history'];
 
 export const QUICK_TARGETS: QuickTargetMeta[] = [
   {
@@ -269,25 +189,25 @@ export const QUICK_TARGETS: QuickTargetMeta[] = [
     accent: 'violet',
     action: { type: 'platform', platform: 'xiaoxiang' },
   },
-  ...SPECIAL_REPORT_SUBMODULES.map(report => ({
-    id: `report:${report.id}` as QuickTargetId,
-    groupId: 'reports' as NavGroupId,
-    label: report.label,
-    shortLabel: report.shortLabel,
-    moduleLabel: '查询通道',
-    hint: report.hint,
-    accent: 'sapphire' as const,
-    action: { type: 'report' as const, reportId: report.id },
-  })),
   {
     id: 'payroll:batches',
     groupId: 'payroll',
     label: '兼职核算',
-    shortLabel: '核算',
+    shortLabel: '兼职',
     moduleLabel: '薪资核算',
     hint: '申请表上传与自动齐套',
     accent: 'sapphire',
     action: { type: 'payroll', subView: 'batches' },
+  },
+  {
+    id: 'payroll:fulltime',
+    groupId: 'payroll',
+    label: '全职核算',
+    shortLabel: '全职',
+    moduleLabel: '薪资核算',
+    hint: '按城市与月份一键自动全员全职薪资核算',
+    accent: 'sapphire',
+    action: { type: 'payroll', subView: 'fulltime' },
   },
   {
     id: 'payroll:deductions',
@@ -309,6 +229,16 @@ export const QUICK_TARGETS: QuickTargetMeta[] = [
     accent: 'emerald',
     action: { type: 'payroll', subView: 'templates' },
   },
+  ...SPECIAL_REPORT_SUBMODULES.map(report => ({
+    id: `report:${report.id}` as QuickTargetId,
+    groupId: 'reports' as NavGroupId,
+    label: report.label,
+    shortLabel: report.shortLabel,
+    moduleLabel: '蓝橙查询',
+    hint: report.hint,
+    accent: 'sapphire' as const,
+    action: { type: 'report' as const, reportId: report.id },
+  })),
   {
     id: 'workspace:history',
     groupId: 'collection',
@@ -342,7 +272,7 @@ export const QUICK_TARGETS: QuickTargetMeta[] = [
   {
     id: 'workspace:accounts',
     groupId: 'admin',
-    label: '用户权限分配',
+    label: '权限分配',
     shortLabel: '权限',
     moduleLabel: '平台管理',
     hint: '成员建号、通道与模块分配、权限勾选与安全审计',
@@ -359,16 +289,6 @@ export const QUICK_TARGETS: QuickTargetMeta[] = [
     accent: 'sapphire',
     action: { type: 'workspace', view: 'scheduled-tasks' },
   },
-  {
-    id: 'workspace:global-config',
-    groupId: 'admin',
-    label: '全局配置',
-    shortLabel: '配置',
-    moduleLabel: '平台管理',
-    hint: '一二级模块名称与数据采集资料主副标题自定义',
-    accent: 'sapphire',
-    action: { type: 'workspace', view: 'global-config' },
-  },
 ];
 
 const QUICK_TARGET_MAP = new Map<QuickTargetId, QuickTargetMeta>(
@@ -383,8 +303,7 @@ export function getActiveNavGroup(state: Pick<ShellNavState, 'workspaceView' | '
   if (
     state.workspaceView === 'accounts' ||
     state.workspaceView === 'platform-auth' ||
-    state.workspaceView === 'scheduled-tasks' ||
-    state.workspaceView === 'global-config'
+    state.workspaceView === 'scheduled-tasks'
   ) {
     return 'admin';
   }
@@ -405,7 +324,6 @@ export function getCurrentQuickTargetId(state: ShellNavState): QuickTargetId {
   if (groupId === 'admin') {
     if (state.workspaceView === 'platform-auth') return 'workspace:platform-auth';
     if (state.workspaceView === 'scheduled-tasks') return 'workspace:scheduled-tasks';
-    if (state.workspaceView === 'global-config') return 'workspace:global-config';
     return 'workspace:accounts';
   }
   if (state.workspaceView === 'history') return 'workspace:history';
@@ -570,6 +488,13 @@ export function getBreadcrumbModel(
         action: { type: 'payroll', subView: 'batches' },
       },
       {
+        id: 'fulltime',
+        label: resolveSubmoduleLabel('payroll:fulltime', '全职核算', cfg),
+        hint: '按城市与结算月份一键自动全职核算',
+        active: state.payrollSubView === 'fulltime',
+        action: { type: 'payroll', subView: 'fulltime' },
+      },
+      {
         id: 'deductions',
         label: resolveSubmoduleLabel('payroll:deductions', '扣款配置', cfg),
         hint: '站点默认扣款与关键词配置',
@@ -619,17 +544,10 @@ export function getBreadcrumbModel(
       ? [
           {
             id: 'accounts',
-            label: resolveSubmoduleLabel('workspace:accounts', '用户权限分配', cfg),
+            label: resolveSubmoduleLabel('workspace:accounts', '权限分配', cfg),
             hint: '成员建号、通道与模块分配、权限勾选与安全审计日志',
             active: state.workspaceView === 'accounts',
             action: { type: 'workspace' as const, view: 'accounts' as const },
-          },
-          {
-            id: 'global-config',
-            label: resolveSubmoduleLabel('workspace:global-config', '全局配置', cfg),
-            hint: '自定义一二级模块名称及资料下载项名称与副标题',
-            active: state.workspaceView === 'global-config',
-            action: { type: 'workspace' as const, view: 'global-config' as const },
           },
         ]
       : []),
@@ -728,20 +646,6 @@ export function buildShellCommands(
     action: { type: 'workspace', view: 'history' },
   });
 
-  if (canUseModule('reports')) {
-    commands.push(
-      ...SPECIAL_REPORT_SUBMODULES.map(report => ({
-        id: `nav-report-${report.id}`,
-        group: reportsGroupName,
-        label: resolveSubmoduleLabel(`report:${report.id}`, report.label, cfg),
-        subtitle: report.subtitle,
-        keywords: report.keywords,
-        active: isReports && activeReportId === report.id,
-        action: { type: 'report' as const, reportId: report.id },
-      })),
-    );
-  }
-
   if (canUseModule('payroll')) {
     commands.push(
       {
@@ -752,6 +656,15 @@ export function buildShellCommands(
         keywords: ['payroll', 'xz', 'hs', '薪资', '核算', '兼职', '工资'],
         active: isPayroll && state.payrollSubView === 'batches',
         action: { type: 'payroll', subView: 'batches' },
+      },
+      {
+        id: 'nav-payroll-fulltime',
+        group: payrollGroupName,
+        label: resolveSubmoduleLabel('payroll:fulltime', '全职核算', cfg),
+        subtitle: '按城市与结算月份自动齐套全员账单与新蓝橙档案并生成全职工资表',
+        keywords: ['fulltime', 'qz', 'qzhs', '全职', '全职核算', '全员', '工资'],
+        active: isPayroll && state.payrollSubView === 'fulltime',
+        action: { type: 'payroll', subView: 'fulltime' },
       },
       {
         id: 'nav-payroll-deductions',
@@ -771,6 +684,20 @@ export function buildShellCommands(
         active: isPayroll && state.payrollSubView === 'templates',
         action: { type: 'payroll', subView: 'templates' },
       },
+    );
+  }
+
+  if (canUseModule('reports')) {
+    commands.push(
+      ...SPECIAL_REPORT_SUBMODULES.map(report => ({
+        id: `nav-report-${report.id}`,
+        group: reportsGroupName,
+        label: resolveSubmoduleLabel(`report:${report.id}`, report.label, cfg),
+        subtitle: report.subtitle,
+        keywords: report.keywords,
+        active: isReports && activeReportId === report.id,
+        action: { type: 'report' as const, reportId: report.id },
+      })),
     );
   }
 
@@ -809,20 +736,11 @@ export function buildShellCommands(
       {
         id: 'nav-accounts',
         group: adminGroupName,
-        label: resolveSubmoduleLabel('workspace:accounts', '用户权限分配', cfg),
+        label: resolveSubmoduleLabel('workspace:accounts', '权限分配', cfg),
         subtitle: '新建成员账号、通道与模块双泳道分配、模块权限勾选及安全审计',
-        keywords: ['account', 'admin', 'perm', 'audit', 'zh', 'qx', 'yhqxfp', '用户权限分配', '权限分配', '通道分配', '模块分配', '权限管理', '账户', '权限', '审计'],
+        keywords: ['account', 'admin', 'perm', 'audit', 'zh', 'qx', 'qxfp', '权限分配', '通道分配', '模块分配', '权限管理', '账户', '权限', '审计'],
         active: state.workspaceView === 'accounts',
         action: { type: 'workspace', view: 'accounts' },
-      },
-      {
-        id: 'nav-global-config',
-        group: adminGroupName,
-        label: resolveSubmoduleLabel('workspace:global-config', '全局配置', cfg),
-        subtitle: '修改一二级模块显示名称及数据采集/报表资料名称与副标题',
-        keywords: ['config', 'global', 'pz', 'qjpz', '全局配置', '模块名称', '副标题', '名称配置'],
-        active: state.workspaceView === 'global-config',
-        action: { type: 'workspace', view: 'global-config' },
       },
     );
   }

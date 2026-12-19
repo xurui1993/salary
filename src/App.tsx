@@ -71,6 +71,7 @@ import { arePlatformStatusMapsEqual } from './lib/perfUtils';
 import { AuthLoadingSplash, AuthPortal } from './components/AuthPortal';
 
 const CorePage = lazy(() => import('./components/CorePage').then(m => ({ default: m.CorePage })));
+const FulltimePayrollWorkbench = lazy(() => import('./components/FulltimePayrollWorkbench').then(m => ({ default: m.FulltimePayrollWorkbench })));
 const FilePickup = lazy(() => import('./components/FilePickup').then(m => ({ default: m.FilePickup })));
 const StationDeductionManager = lazy(() => import('./components/StationDeductionManager').then(m => ({ default: m.StationDeductionManager })));
 const SystemTemplatesPanel = lazy(() => import('./components/SystemTemplatesPanel').then(m => ({ default: m.SystemTemplatesPanel })));
@@ -78,10 +79,8 @@ const OverdueReviewPanel = lazy(() => import('./components/OverdueReviewPanel').
 const PriceTaskPanel = lazy(() => import('./components/PriceTaskPanel').then(m => ({ default: m.PriceTaskPanel })));
 const PriceArchivePanel = lazy(() => import('./components/PriceArchivePanel').then(m => ({ default: m.PriceArchivePanel })));
 const RiderArchiveQueryPanel = lazy(() => import('./components/RiderArchiveQueryPanel').then(m => ({ default: m.RiderArchiveQueryPanel })));
-const FengshenQueryPanel = lazy(() => import('./components/FengshenQueryPanel').then(m => ({ default: m.FengshenQueryPanel })));
 const AccountManagementPage = lazy(() => import('./components/AccountManagementPage').then(m => ({ default: m.AccountManagementPage })));
 const NoModuleAccessNotice = lazy(() => import('./components/AccountManagementPage').then(m => ({ default: m.NoModuleAccessNotice })));
-const GlobalConfigPage = lazy(() => import('./components/GlobalConfigPage').then(m => ({ default: m.GlobalConfigPage })));
 const PlatformAuthCenterPage = lazy(() => import('./components/PlatformAuthCenterPage').then(m => ({ default: m.PlatformAuthCenterPage })));
 const ScheduledTasksPage = lazy(() => import('./components/ScheduledTasksPage').then(m => ({ default: m.ScheduledTasksPage })));
 const CommandPaletteModal = lazy(() => import('./components/CommandPaletteModal').then(m => ({ default: m.CommandPaletteModal })));
@@ -436,7 +435,6 @@ function AuthenticatedWorkbench({
     | 'accounts'
     | 'platform-auth'
     | 'scheduled-tasks'
-    | 'global-config'
   >('create');
   const [downloadPlatform,setDownloadPlatform]=useState<DownloadPlatform>(()=>{
     try{
@@ -536,10 +534,9 @@ function AuthenticatedWorkbench({
       | 'pickup'
       | 'accounts'
       | 'platform-auth'
-      | 'scheduled-tasks'
-      | 'global-config',
+      | 'scheduled-tasks',
   ) => {
-    if ((view === 'accounts' || view === 'global-config') && !isAdmin) {
+    if (view === 'accounts' && !isAdmin) {
       showToast('仅系统管理员可访问该管理页面', 'error');
       return;
     }
@@ -635,6 +632,7 @@ function AuthenticatedWorkbench({
 
   const mountedPanelsRef = useRef({
     batches: false,
+    fulltime: false,
     deductions: false,
     templates: false,
     riderArchive: false,
@@ -644,10 +642,10 @@ function AuthenticatedWorkbench({
     pickup: false,
     scheduledTasks: false,
     accounts: false,
-    globalConfig: false,
   });
   if (workspaceView === 'create' && taskKind === 'payroll' && canPayroll) {
     if (payrollSubView === 'batches') mountedPanelsRef.current.batches = true;
+    else if (payrollSubView === 'fulltime') mountedPanelsRef.current.fulltime = true;
     else if (payrollSubView === 'deductions') mountedPanelsRef.current.deductions = true;
     else if (payrollSubView === 'templates') mountedPanelsRef.current.templates = true;
   } else if (workspaceView === 'create' && taskKind === 'generate' && canReports) {
@@ -661,8 +659,6 @@ function AuthenticatedWorkbench({
     mountedPanelsRef.current.scheduledTasks = true;
   } else if (workspaceView === 'accounts' && isAdmin) {
     mountedPanelsRef.current.accounts = true;
-  } else if (workspaceView === 'global-config' && isAdmin) {
-    mountedPanelsRef.current.globalConfig = true;
   }
   const mountedPanels = mountedPanelsRef.current;
 
@@ -948,7 +944,7 @@ function AuthenticatedWorkbench({
       city: "",
       payrollSourceMode: "fengshen",
       payrollExcludeSeparation: true,
-      payrollMatchMode: "station_id",
+      payrollMatchMode: "auto",
       sourcePath: "./uploads",
       basePath: "",
       cities: [],
@@ -963,7 +959,14 @@ function AuthenticatedWorkbench({
         delete parsed.cycle;
         delete parsed.cycles;
         parsed.payrollSourceMode = restorePayrollSourceMode(parsed);
-        parsed.payrollMatchMode = parsed.payrollMatchMode === "id_only" ? "id_only" : "station_id";
+        if (parsed.payrollMatchMode === "station_id" || parsed.payrollMatchMode === "id_only" || parsed.payrollMatchMode === "cross_station" || parsed.payrollMatchMode === "auto") {
+          parsed.payrollMatchMode = parsed.payrollMatchMode;
+        } else if (parsed.enableCrossStationMerge) {
+          parsed.payrollMatchMode = "cross_station";
+        } else {
+          parsed.payrollMatchMode = "auto";
+        }
+        parsed.enableCrossStationMerge = parsed.payrollMatchMode === "cross_station";
         delete parsed.payrollSourceModeSelected;
         return { ...defaultState, ...parsed };
       } catch (e) {
@@ -2387,7 +2390,6 @@ function AuthenticatedWorkbench({
                 workspaceView === 'accounts' ||
                 workspaceView === 'platform-auth' ||
                 workspaceView === 'scheduled-tasks' ||
-                workspaceView === 'global-config' ||
                 (workspaceView === 'create' &&
                   ((taskKind === 'download' && !canCollection) ||
                     taskKind === 'generate')) ||
@@ -2456,10 +2458,10 @@ function AuthenticatedWorkbench({
                 </section>
               );
             })()}
-            {/* 查询通道独立视图（骑手档案 / 价格档案 / 超期提审） */}
+            {/* 蓝橙查询独立视图（骑手档案 / 价格档案 / 超期提审 / 任务价格） */}
             <section
               className="wbx-route-stage"
-              aria-label="查询通道"
+              aria-label="蓝橙查询"
               hidden={!(workspaceView === 'create' && taskKind === 'generate' && canReports)}
               aria-hidden={!(workspaceView === 'create' && taskKind === 'generate' && canReports) || undefined}
             >
@@ -2527,31 +2529,6 @@ function AuthenticatedWorkbench({
                   </KeepAliveStage>
                 </div>
               )}
-              {(
-                [
-                  'fengshen_waybill',
-                  'fengshen_detail',
-                  'fengshen_violations',
-                  'fengshen_salary_config',
-                  'fengshen_rider_bill',
-                  'fengshen_invitation',
-                ] as const
-              ).map(fsKey =>
-                activeReportId === fsKey ? (
-                  <div key={fsKey} className="wbx-route-stage">
-                    <KeepAliveStage
-                      active={workspaceView === 'create' && taskKind === 'generate' && activeReportId === fsKey}
-                    >
-                      <FengshenQueryPanel
-                        moduleKey={fsKey}
-                        apiFetch={fetchWithAuth}
-                        active={workspaceView === 'create' && taskKind === 'generate' && activeReportId === fsKey}
-                        onRequestFengshenLogin={() => setFengshenLoginRequest(value => value + 1)}
-                      />
-                    </KeepAliveStage>
-                  </div>
-                ) : null,
-              )}
             </section>
             {mountedPanels.pickup && (
               <section
@@ -2610,7 +2587,7 @@ function AuthenticatedWorkbench({
                 className="wbx-route-stage"
                 hidden={workspaceView !== 'accounts'}
                 aria-hidden={workspaceView !== 'accounts' || undefined}
-                aria-label="用户权限分配"
+                aria-label="权限分配"
               >
                 <KeepAliveStage active={workspaceView === 'accounts'}>
                   <AccountManagementPage
@@ -2620,20 +2597,6 @@ function AuthenticatedWorkbench({
                         prev ? { ...prev, workspaces: nextWorkspaces } : prev,
                       );
                     }}
-                    onToast={(msg, type) => showToast(msg, type || 'info')}
-                  />
-                </KeepAliveStage>
-              </section>
-            )}
-            {mountedPanels.globalConfig && isAdmin && (
-              <section
-                className="wbx-route-stage"
-                hidden={workspaceView !== 'global-config'}
-                aria-hidden={workspaceView !== 'global-config' || undefined}
-                aria-label="全局配置"
-              >
-                <KeepAliveStage active={workspaceView === 'global-config'}>
-                  <GlobalConfigPage
                     onToast={(msg, type) => showToast(msg, type || 'info')}
                   />
                 </KeepAliveStage>
@@ -2707,6 +2670,23 @@ function AuthenticatedWorkbench({
                 </div>
               )}
 
+              {mountedPanels.fulltime && (
+                <div
+                  className="wbx-route-stage"
+                  hidden={payrollSubView !== 'fulltime'}
+                  aria-hidden={payrollSubView !== 'fulltime' || undefined}
+                >
+                  <KeepAliveStage
+                    active={workspaceView === 'create' && taskKind === 'payroll' && payrollSubView === 'fulltime'}
+                  >
+                    <FulltimePayrollWorkbench
+                      apiFetch={fetchWithAuth}
+                      active={workspaceView === 'create' && taskKind === 'payroll' && payrollSubView === 'fulltime'}
+                    />
+                  </KeepAliveStage>
+                </div>
+              )}
+
               {mountedPanels.deductions && (
                 <div
                   className="wbx-route-stage"
@@ -2737,6 +2717,7 @@ function AuthenticatedWorkbench({
                     active={workspaceView === 'create' && taskKind === 'payroll' && payrollSubView === 'templates'}
                   >
                     <SystemTemplatesPanel
+                      apiFetch={fetchWithAuth}
                       onNavigatePayroll={() => setPayrollSubView('batches')}
                       onQuickUpload={files => {
                         setPayrollSubView('batches');

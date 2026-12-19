@@ -530,7 +530,7 @@ export const PRIMARY_NAV_ITEMS: SidebarNavItemSpec[] = [
 ];
 
 export type CollectionSubView = 'create' | 'history';
-export type PayrollSubView = 'batches' | 'deductions' | 'templates' | 'overdue' | 'price-archive';
+export type PayrollSubView = 'batches' | 'fulltime' | 'deductions' | 'templates' | 'overdue' | 'price-archive';
 
 export const COLLECTION_SUB_VIEWS: { id: CollectionSubView; label: string; iconKey: SidebarNavItemSpec['iconKey'] }[] = [
   { id: 'create', label: '新建采集', iconKey: 'compass' },
@@ -539,6 +539,7 @@ export const COLLECTION_SUB_VIEWS: { id: CollectionSubView; label: string; iconK
 
 export const PAYROLL_SUB_VIEWS: { id: PayrollSubView; label: string; iconKey: SidebarNavItemSpec['iconKey'] }[] = [
   { id: 'batches', label: '兼职核算', iconKey: 'wallet-cards' },
+  { id: 'fulltime', label: '全职核算', iconKey: 'wallet-cards' },
   { id: 'deductions', label: '扣款配置', iconKey: 'sliders-horizontal' },
   { id: 'templates', label: '模板中心', iconKey: 'file-spreadsheet' },
   { id: 'overdue', label: '超期提审', iconKey: 'calendar-clock' },
@@ -1014,13 +1015,13 @@ export interface DatasetCardMeta {
 const DATASET_CARD_META_MAP: Record<string, Omit<DatasetCardMeta, 'id'>> = {
   // 风神数据
   invitation_records: {
-    title: '邀请记录',
+    title: '线上拉新',
     scopeTag: '城市·全量',
     tone: 'city',
-    desc: '支持多选城市，分别下载各城市全部邀请记录',
+    desc: '支持多选城市，分别下载各城市全部线上拉新邀请记录',
   },
   attendance_detail: {
-    title: '骑手出勤明细',
+    title: '骑手出勤',
     scopeTag: '城市·账期',
     tone: 'city',
     desc: '支持多选城市，按近90天内的日期下载各城市出勤明细',
@@ -1038,7 +1039,7 @@ const DATASET_CARD_META_MAP: Record<string, Omit<DatasetCardMeta, 'id'>> = {
     desc: '投诉、超时与差评扣款明细',
   },
   rider_monthly: {
-    title: '月度 UB 账单',
+    title: '风神账单',
     scopeTag: '城市·按月',
     tone: 'monthly',
     desc: '自然月骑手 UB 综合核算账单',
@@ -1056,13 +1057,13 @@ const DATASET_CARD_META_MAP: Record<string, Omit<DatasetCardMeta, 'id'>> = {
     desc: '配送异常、餐损与判责明细',
   },
   receive_account: {
-    title: '骑手风神绑定',
+    title: '风神绑定',
     scopeTag: '城市·按月',
     tone: 'monthly',
     desc: '收薪账户与风神身份绑定明细',
   },
   rider_detail: {
-    title: '骑手数据明细',
+    title: '骑手详情',
     scopeTag: '城市·账期',
     tone: 'city',
     desc: '日均单量、在线时长与准时率',

@@ -100,6 +100,17 @@ def delivery_store():
     return DeliveryStore(Path(ROOT)/'backend/.local_downloads/deliveries.sqlite3',Path(ROOT)/'outputs/fengshen_downloads')
 
 
+def payroll_category_dir(state, store=None):
+    """返回兼职核算归类目录：outputs/fengshen_downloads/薪资核算/{项目}/{城市}/{YYYY-MM}/。"""
+    from download_archive import archive_component
+    active_store = store or delivery_store()
+    project_name = '美团小象' if state.get('mode') == 'xiaoxiang' else '淘宝闪购'
+    plan = state.get('plan') or {}
+    city_name = archive_component(str(plan.get('city') or '未分类城市'))
+    year_month = archive_component(str(plan.get('start') or '')[:7] or '未知月份')
+    return active_store.root / '薪资核算' / project_name / city_name / year_month
+
+
 def publish_result(wid, folder, state):
     from delivery_store import external_delivery
     store=delivery_store();key='payroll:'+wid+':'+state['id']
@@ -109,14 +120,16 @@ def publish_result(wid, folder, state):
     allowed=(Path(ROOT)/'backend/.local_downloads/workspaces/payroll'/wid/state['id'],Path(ROOT)/'outputs/payroll_batches'/wid/state['id'])
     if not any(output.is_relative_to(base.resolve()) for base in allowed) or output.is_symlink():
         raise SourceError('核算结果不在本批次目录内')
-    label='薪资核算_'+state['plan']['city']+'_'+state['plan']['start'][:7]
+    project_name = '美团小象' if state.get('mode') == 'xiaoxiang' else '淘宝闪购'
+    label='薪资核算_'+project_name+'_'+state['plan']['city']+'_'+state['plan']['start'][:7]
+    target_dir = payroll_category_dir(state, store=store)
     if state['result'].get('delivery_layout') == 'payroll_workbooks_v1':
         from payroll_review import payroll_workbooks
         entries=[dict(run_id=key,id=role,path=str(path),name=path.name,city='',dataset=label)
                  for role,path in zip(('payroll','exceptions'),payroll_workbooks(output))]
-        destination=store.publish(key,state['created_at'],label,entries,include_manifest=False)
+        destination=store.publish(key,state['created_at'],label,entries,include_manifest=False,shared_folder=target_dir)
     else:
-        destination=external_delivery(key,state['created_at'],label,output,store=store)
+        destination=external_delivery(key,state['created_at'],label,output,store=store,shared_folder=target_dir)
     state['result']['output']=str(destination);save(folder,state)
     return destination
 
@@ -1338,7 +1351,8 @@ async def _run_payroll(config, request, folder, state, cancelled, *, context=Non
             prepared_plan={**plan,'template':Path(plan['template']).name} if relaxed else plan, verified_inputs={} if relaxed else {str(path): value[0] for path, value in verified_hashes(folder, state).items()},
             output_root=str((Path(ROOT) / 'backend/.local_downloads/workspaces/payroll' / wid / state['id'] / ('attempt_' + str(state.get('calculation_attempt', 1)))).resolve()),
             proxy_cards=proxy_cards, cancelled=cancelled,
-            match_mode=state.get('match_mode') or getattr(config, 'payrollMatchMode', 'station_id')):
+            match_mode=state.get('match_mode') or getattr(config, 'payrollMatchMode', 'station_id'),
+            interceptor_dir=str(payroll_category_dir(state))):
         if event.startswith('data: '):
             result = json.loads(event[6:])
             if result.get('type') == 'log':

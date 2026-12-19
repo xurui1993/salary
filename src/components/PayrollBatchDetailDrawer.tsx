@@ -600,7 +600,15 @@ export function PayrollBatchDetailDrawer({
             <dt>核算类型</dt>
             <dd>
               <span>{payrollModeName(task)}</span>
-              <span className={`pq-fact-chip${task.match_mode === 'id_only' ? ' is-id-only' : ''}`}>
+              <span
+                className={`pq-fact-chip${
+                  task.match_mode === 'id_only'
+                    ? ' is-id-only'
+                    : task.match_mode === 'cross_station'
+                      ? ' is-cross-station'
+                      : ''
+                }`}
+              >
                 {payrollMatchModeLabel(task.match_mode)}
               </span>
             </dd>

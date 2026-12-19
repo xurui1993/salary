@@ -1985,8 +1985,8 @@ def main(argv=None):
             if args.dataset == "agency_daily" and profile.get("selection_mode") == "target_city":
                 request = BillRequest(args.start, args.end, False, False, str(profile["expected_agency_id"]))
             if args.acceptance:
-                with (Path(__file__).parent / "fengshen_cities.json").open(encoding="utf-8") as source:
-                    agencies = {str(value) for value in json.load(source).values()}
+                from fengshen_city_catalog import all_cities
+                agencies = {str(value) for value in all_cities().values()}
                 if profile.get("selection_mode") != "target_city" or str(profile["expected_agency_id"]) not in agencies:
                     raise BillCollectionError("隔离验收只能选择已配置的物流合作商城市")
                 if args.switch_from and (args.switch_from not in agencies or args.switch_from == str(profile["expected_agency_id"])):

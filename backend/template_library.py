@@ -422,3 +422,120 @@ def reset_templates(root):
                 shutil.copy2(bkp_file, dst_file)
 
     return listing(root_path)
+
+
+# ─── 全职模板管理（system_templates/fulltime/） ─────────────────────────────
+
+def _fulltime_dir(root: Path) -> Path:
+    d = Path(root) / 'system_templates' / 'fulltime'
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _normalize_fulltime_city_and_filename(city: str) -> tuple[str, str]:
+    clean = str(city or '').strip()
+    for suffix in ('-全职template.xlsx', '-template.xlsx', '.xlsx'):
+        if clean.endswith(suffix):
+            clean = clean[:-len(suffix)].strip()
+    if not clean or len(clean) > 36 or INVALID_SCOPE_RE.search(clean):
+        raise TemplateError('请输入有效的全职模板城市名称（36字以内，不含特殊路径字符）', 400)
+    return clean, f'{clean}-全职template.xlsx'
+
+
+def fulltime_template_path(root, city_or_filename: str) -> Path:
+    ft_dir = _fulltime_dir(Path(root))
+    raw = str(city_or_filename or '').strip()
+    if not raw:
+        raise TemplateError('请先选择城市全职模板', 400)
+    filename = raw if raw.endswith('.xlsx') else f'{raw}-全职template.xlsx'
+    target = ft_dir / filename
+    _validate_directory_safety(ft_dir, target)
+    if not target.is_file():
+        raise TemplateError(f'城市「{raw.replace("-全职template.xlsx", "")}」尚未配置全职模板，请先在模板中心上传', 404)
+    return target
+
+
+def describe_fulltime(root, filename: str) -> dict:
+    from fulltime_template_spec import inspect_fulltime_template
+    path = fulltime_template_path(root, filename)
+    stat = path.stat()
+    city = path.name.replace('-全职template.xlsx', '').replace('.xlsx', '').strip()
+    spec = inspect_fulltime_template(path, city=city)
+    return {
+        'filename': path.name,
+        'city': city,
+        'scope': city,
+        'business_line': '淘宝闪购',
+        'payroll_kind': 'fulltime',
+        'size': stat.st_size,
+        'mtime': stat.st_mtime,
+        'sheet_count': spec.sheet_count,
+        'uses_all_city_send': spec.uses_all_city_send,
+        'required_datasets': spec.required_datasets,
+        'source_sheets': [s.to_dict() for s in spec.source_sheets],
+        'summary_sheets': [s.to_dict() for s in spec.summary_sheets],
+        'manual_sheets': spec.manual_sheets,
+        'available': True,
+    }
+
+
+def list_fulltime_templates(root) -> dict:
+    ft_dir = _fulltime_dir(Path(root))
+    items = []
+    for path in sorted(ft_dir.glob('*.xlsx')):
+        if path.name.startswith(('~', '.')):
+            continue
+        try:
+            items.append(describe_fulltime(root, path.name))
+        except Exception as err:
+            city = path.name.replace('-全职template.xlsx', '').replace('.xlsx', '').strip()
+            items.append({
+                'filename': path.name,
+                'city': city,
+                'scope': city,
+                'business_line': '淘宝闪购',
+                'payroll_kind': 'fulltime',
+                'size': path.stat().st_size if path.is_file() else 0,
+                'available': False,
+                'error': str(err),
+            })
+    return {'success': True, 'templates': items}
+
+
+def save_fulltime_template(root, city: str, file_base64: str) -> dict:
+    from fulltime_template_spec import inspect_fulltime_template, strip_external_links
+    clean_city, filename = _normalize_fulltime_city_and_filename(city)
+    if not file_base64:
+        raise TemplateError('请选择要上传的全职薪资表 .xlsx 文件', 400)
+    try:
+        raw_bytes = base64.b64decode(file_base64)
+    except Exception as err:
+        raise TemplateError('上传文件内容编码无效', 400) from err
+    if not raw_bytes or len(raw_bytes) > 50 * 1024 * 1024:
+        raise TemplateError('上传的全职模板文件大小无效（需在 50MB 以内）', 400)
+
+    ft_dir = _fulltime_dir(Path(root))
+    target = ft_dir / filename
+    _validate_directory_safety(ft_dir, target)
+    with tempfile.NamedTemporaryFile(dir=ft_dir, suffix='.xlsx', delete=False) as tmp:
+        tmp_path = Path(tmp.name)
+        tmp.write(raw_bytes)
+    try:
+        strip_external_links(tmp_path)
+        spec = inspect_fulltime_template(tmp_path, city=clean_city)
+        if not spec.source_sheets and not spec.summary_sheets:
+            raise TemplateError('上传的 Excel 未识别到任何全职账单或汇总工作表，请检查模板内容', 400)
+        tmp_path.replace(target)
+    except TemplateError:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    except Exception as err:
+        tmp_path.unlink(missing_ok=True)
+        raise TemplateError('上传的 Excel 文件损坏或无法解析', 400) from err
+    return {'success': True, 'template': describe_fulltime(root, filename)}
+
+
+def delete_fulltime_template(root, filename: str) -> dict:
+    path = fulltime_template_path(root, filename)
+    path.unlink(missing_ok=True)
+    return {'success': True, 'deleted': path.name}

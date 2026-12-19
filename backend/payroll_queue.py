@@ -51,8 +51,8 @@ def extract_approval_code_from_template(template_name):
 
 
 def resolve_platform_match_mode(raw_match,actual_mode):
-    """按业务平台解析匹配模式：auto 时小象默认 station_id，淘宝闪购/风神默认 id_only。"""
-    if raw_match in ('station_id','id_only'):
+    """按业务平台解析核算模式：auto 时小象默认 station_id，淘宝闪购/风神默认 id_only。"""
+    if raw_match in ('station_id','id_only','cross_station'):
         return raw_match
     return 'station_id' if actual_mode=='xiaoxiang' else 'id_only'
 
@@ -63,8 +63,10 @@ def frozen_config(value,mode):
         if key in value and type(value[key]) is not bool:raise SourceError('核算选项必须为布尔值：'+key)
     raw_match=value.get('payrollMatchMode','auto')
     if raw_match is None or raw_match=='':raw_match='auto'
-    if not isinstance(raw_match,str) or raw_match not in ('auto','station_id','id_only'):
-        raise SourceError('匹配模式无效：仅支持 auto、station_id 或 id_only')
+    if not isinstance(raw_match,str) or raw_match not in ('auto','station_id','id_only','cross_station'):
+        raise SourceError('核算模式无效：仅支持 auto、station_id、id_only 或 cross_station')
+    if raw_match == 'auto' and bool(value.get('enableCrossStationMerge', False)):
+        raw_match = 'cross_station'
     theme=dict(value['theme']) if isinstance(value.get('theme'),dict) else {}
     defaults={'msg_start':'开始核算','msg_awake':'正在准备核算环境','msg_empty':'本次没有其他资料',
               'msg_process':'正在处理 {wb_name}','msg_success':'{wb_name}处理完成','msg_final':'正在生成结果','msg_end':'核算完成'}
@@ -72,7 +74,7 @@ def frozen_config(value,mode):
         if not isinstance(theme.get(key),list) or not theme[key] or not all(isinstance(v,str) for v in theme[key]):theme[key]=[message]
     return {'basePath':str(value.get('basePath') or ''),'theme':theme,
             'enableInterceptor':bool(value.get('enableInterceptor',False)),
-            'enableCrossStationMerge':bool(value.get('enableCrossStationMerge',False)),
+            'enableCrossStationMerge':raw_match == 'cross_station',
             'payrollExcludeSeparation':value.get('payrollExcludeSeparation',True) is not False,
             'payrollMatchMode':raw_match,
             'payrollSourceMode':mode,'action':'core'}

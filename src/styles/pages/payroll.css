@@ -8456,6 +8456,11 @@
   background: rgba(59, 130, 246, 0.11);
 }
 
+.pq-fact-chip.is-cross-station {
+  color: #6d28d9;
+  background: rgba(124, 58, 237, 0.11);
+}
+
 .pq-mini-copy-btn {
   display: inline-flex;
   align-items: center;

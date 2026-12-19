@@ -51,11 +51,13 @@ def station_match(left, right):
     return bool(left_core) and left_core == right_core
 
 
-PAYROLL_MATCH_MODES = ("station_id", "id_only")
+PAYROLL_MATCH_MODES = ("station_id", "id_only", "cross_station")
 
 
 def normalize_match_mode(value):
     text = str("" if value is None else value).strip().lower()
+    if text == "cross_station":
+        return "cross_station"
     return "id_only" if text == "id_only" else "station_id"
 
 
@@ -86,7 +88,7 @@ def build_applicant_match_mask(rider_list, date_list, site_values, valid_sites_b
     mode = normalize_match_mode(match_mode)
     empty_dates = frozenset()
     get_dates = valid_dates_by_rider.get
-    if mode == "id_only" or site_values is None:
+    if mode in ("id_only", "cross_station") or site_values is None:
         return [d in get_dates(r, empty_dates) for r, d in zip(rider_list, date_list)]
 
     sig_cache = {}

@@ -161,7 +161,47 @@ def _missing(path, column):
     return BillCollectionError('成品缺少站点列 ' + column + '，无法执行取分离过滤：' + path.name)
 
 
+def _filter_csv_polars(path, column, include, output_dir):
+    import polars as pl
+    output = output_dir / ('.取分离_' + uuid.uuid4().hex + path.suffix)
+    created = False
+    try:
+        with path.open(encoding='utf-8-sig', newline='') as stream:
+            header = next(_STDLIB_CSV_READER(stream), None)
+        if header is None:
+            raise BillCollectionError('成品为空，无法执行取分离过滤：' + path.name)
+        if column not in header:
+            raise _missing(path, column)
+        df = pl.read_csv(
+            path,
+            encoding='utf8',
+            infer_schema_length=0,
+            truncate_ragged_lines=True,
+            quote_char='"',
+        )
+        before = df.height
+        col_expr = pl.col(column).fill_null('').cast(pl.Utf8)
+        cond = col_expr.str.contains(MARK, literal=True)
+        filtered = df.filter(cond if include else ~cond)
+        after = filtered.height
+        created = True
+        filtered.write_csv(output, include_bom=True)
+        return output, {'column': column, 'rows_before': before, 'rows_after': after}
+    except BillCollectionError:
+        if created:
+            output.unlink(missing_ok=True)
+        raise
+    except Exception:
+        if created:
+            output.unlink(missing_ok=True)
+        return None
+
+
 def _filter_csv(path, column, include, output_dir):
+    if csv.reader is _STDLIB_CSV_READER and path.stat().st_size >= 512 * 1024:
+        fast = _filter_csv_polars(path, column, include, output_dir)
+        if fast is not None:
+            return fast
     # 大日账单不能一次性 list(reader)：只保留当前行，过滤规则与行序不变。
     output = output_dir / ('.取分离_' + uuid.uuid4().hex + path.suffix)
     before, after = 0, 0

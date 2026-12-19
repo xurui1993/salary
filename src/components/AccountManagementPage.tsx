@@ -749,7 +749,7 @@ export function AccountManagementPage({
       <div className="flex flex-wrap items-center justify-between gap-2.5 px-0.5">
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 min-w-0">
           <h1 className="text-[17px] font-semibold tracking-tight text-[var(--wbx-text)] leading-none">
-            用户权限分配
+            权限分配
           </h1>
           <span className="hidden sm:inline-block h-3.5 w-px bg-[var(--wbx-surface-muted)] self-center" aria-hidden="true" />
           <p className="text-[12px] text-[var(--wbx-text-secondary)] tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -1667,7 +1667,7 @@ export function AccountManagementPage({
                     恢复默认通道与模块分配？
                   </h3>
                   <p className="text-[12px] text-[var(--wbx-text-muted)] leading-relaxed mt-1">
-                    将把 4 个数据源恢复为默认通道归属（仅小象灯塔为共享通道），并将全部 3 个业务模块恢复为全局开放状态，同时全局同步。不会影响「全局配置」中的自定义名称。
+                    将把 4 个数据源恢复为默认通道归属（仅小象灯塔为共享通道），并将全部 3 个业务模块恢复为全局开放状态，同时全局同步。
                   </p>
                 </div>
               </div>

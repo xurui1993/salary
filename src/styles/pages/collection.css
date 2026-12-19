@@ -4282,3 +4282,140 @@
   padding: 0 14px;
   border-radius: 9px;
 }
+
+/* ─── 日期卡片精致顶栏集成 & 等宽月份矩阵 ─── */
+.wbx-date-step__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin-bottom: 12px;
+}
+
+.wbx-date-step__tools {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.wbx-date-step__tools .wb-dp-wrap,
+.wbx-date-step__tools .wb-dp-trigger {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.wbx-date-all-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--wbx-border);
+  background: var(--wbx-surface-subtle);
+  color: var(--wbx-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.wbx-date-all-toggle input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--wbx-primary);
+}
+
+.wbx-date-all-toggle:hover {
+  border-color: var(--wbx-border-strong);
+  background: var(--wbx-surface);
+}
+
+.wbx-date-all-toggle.is-active {
+  border-color: var(--wbx-primary-border);
+  background: var(--wbx-primary-soft);
+  color: var(--wbx-primary);
+  font-weight: 600;
+}
+
+.wbx-steps2 .wbx-month-matrix.is-short {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.wbx-steps2 .wbx-month-matrix.is-grid-12 {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 1180px) {
+  .wbx-steps2 .wbx-month-matrix.is-grid-12 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .wbx-steps2 .wbx-month-matrix.is-grid-12 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.wbx-steps2 .wbx-month-matrix.is-grid-12 > *,
+.wbx-steps2 .wbx-month-matrix.is-grid-12 .wbx-month-pill {
+  width: 100%;
+  min-width: 0;
+}
+
+.wbx-steps2 .wbx-month-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 104px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 9px;
+  border: 1px solid var(--wbx-border);
+  background: var(--wbx-surface-subtle);
+  color: var(--wbx-text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  transition: transform 140ms ease, border-color 140ms ease, background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.wbx-steps2 .wbx-month-pill:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: var(--wbx-border-strong);
+  background: var(--wbx-surface);
+  color: var(--wbx-text);
+  box-shadow: var(--wbx-shadow-xs);
+}
+
+.wbx-steps2 .wbx-month-pill.is-selected {
+  border-color: var(--wbx-selected-border, var(--wbx-primary-border));
+  background: var(--wbx-primary-soft);
+  color: var(--wbx-primary);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--wbx-primary) 16%, transparent), var(--wbx-shadow-xs);
+}
+
+.wbx-steps2 .wbx-month-pill.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.wbx-sync-time {
+  font-size: 11.5px;
+  color: var(--wbx-text-subtle);
+  white-space: nowrap;
+  padding: 0 4px;
+  user-select: none;
+}

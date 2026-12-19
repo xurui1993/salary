@@ -198,8 +198,8 @@ const MDR_ALLOWED_PROJECTS = ['淘宝闪购', '闪购城代', '小象超市', '�
 // 预设配置现已全面切换为用户自定义，支持增删改与持久化存储
 
 const DATASET_LABELS: Record<string, string> = {
-  invitation_records:'邀请记录（全量）',attendance_detail:'骑手出勤明细',baize_employees: '天津商翼', rider_daily: '日维度骑手分析（灯塔）', rider_archive: '骑手档案（灯塔）', detail_orders: '配送订单明细（灯塔）', detail_kesu: '配送客诉明细（灯塔）', detail_reviews: '配送评价明细（灯塔）', rider_order_detail: '骑手订单明细（灯塔）', xiaoxiang_attendance_detail: '骑手出勤明细合并（灯塔）', xiaoxiang_activity_site: '平台活动站维度（灯塔）', xiaoxiang_activity_person: '平台活动人维度（灯塔）', delivery_fee: '配送费', penalty: '违规扣款', rider_monthly: '风神骑手月度 UB 账单',
-  receive_account: '骑手风神绑定', rider_detail: '骑手数据明细', rider_info: '骑手信息导出', fraud: '欺诈单', problem: '问题单',
+  invitation_records:'线上拉新（全量）',attendance_detail:'骑手出勤',baize_employees: '天津商翼', rider_daily: '日维度骑手分析（灯塔）', rider_archive: '骑手档案（灯塔）', detail_orders: '配送订单明细（灯塔）', detail_kesu: '配送客诉明细（灯塔）', detail_reviews: '配送评价明细（灯塔）', rider_order_detail: '骑手订单明细（灯塔）', xiaoxiang_attendance_detail: '骑手出勤明细合并（灯塔）', xiaoxiang_activity_site: '平台活动站维度（灯塔）', xiaoxiang_activity_person: '平台活动人维度（灯塔）', delivery_fee: '配送费', penalty: '违规扣款', rider_monthly: '风神账单',
+  receive_account: '风神绑定', rider_detail: '骑手详情', rider_info: '骑手信息导出', fraud: '欺诈单', problem: '问题单',
   payment_binding: '支付绑定（生成表）', goods_rent: '物资租用登记',
   abnormal_followup: '异常跟进骑手（生成表）',
   abnormal_riders: '异常名单（生成表）',
@@ -427,33 +427,6 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   });
   const [presetInputOpen, setPresetInputOpen] = useState(false);
   const [presetDraft, setPresetDraft] = useState('');
-
-  // 自定义城市片区预设 (持久化至 localStorage，删除写死默认片区，纯用户自定义)
-  const regionStorageKey = `workbench_region_presets:${user.id}`;
-  const [regionPresets, setRegionPresets] = useState<{ id: string; label: string; cities: string[] }[]>(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(regionStorageKey) || 'null');
-      if (Array.isArray(saved)) {
-        return saved.filter(r => r && !['south', 'east', 'north'].includes(r.id));
-      }
-    } catch {}
-    return [];
-  });
-  const saveRegionPresetsToStorage = (next: { id: string; label: string; cities: string[] }[]) => {
-    setRegionPresets(next);
-    try { localStorage.setItem(regionStorageKey, JSON.stringify(next)); } catch {}
-  };
-
-  // 城市片区预设弹窗状态：支持创建、修改名称/内容及删除
-  interface PresetModalState {
-    mode: 'create' | 'edit';
-    type: 'region';
-    id?: string;
-    label: string;
-    cities?: string[];
-    syncWithCurrentSelection?: boolean;
-  }
-  const [presetModal, setPresetModal] = useState<PresetModalState | null>(null);
 
   // 右侧执行核对栏引导平滑定位
   const [pulsingStep, setPulsingStep] = useState<'cities' | 'datasets' | 'period' | null>(null);
@@ -876,7 +849,14 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
 
   const toggle = (value: string, values: string[], setter: (next: string[]) => void) => setter(values.includes(value) ? values.filter(item => item !== value) : [...values, value]);
   const validDates = DATE_PATTERN.test(start) && DATE_PATTERN.test(end) && start <= end;
-  const recentReportMonthCodes = buildRecentMonths(resolveYesterdayDate(shanghaiToday()), (platform === 'lanorange_mdr' || (!platform && activeDatasets.length > 0 && activeDatasets.every(isMdr))) ? 12 : 3);
+  const recentReportMonthCodes = buildRecentMonths(
+    resolveYesterdayDate(shanghaiToday()),
+    (platform === 'lanorange_mdr' ||
+      platform === 'xiaoxiang' ||
+      (!platform && activeDatasets.length > 0 && (activeDatasets.every(isMdr) || activeDatasets.every(isXiaoxiang))))
+      ? 12
+      : 3,
+  );
   const rawSelectedDatasets = activeDatasets.filter(id => !isGenerator(id));
   const selectedGeneratorIds = activeDatasets.filter(isGenerator);
   const abnormalRidersOnly =
@@ -1107,15 +1087,37 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       return [];
     }
     if (platform !== 'xiaoxiang' && !xiaoxiangOnly) {
-      return baseCities;
+      const dirCities = (stationDirectory.data?.cities ?? [])
+        .filter(city => city?.name)
+        .map(city => ({ id: String(city.id || city.name), name: String(city.name).trim() }));
+      if (dirCities.length > 0) {
+        return dirCities;
+      }
+      if (options?.cities_source === 'fengshen' && baseCities.length > 0) {
+        return baseCities.filter(city => !city.disabled);
+      }
+      return [];
     }
     const realCities = (stationDirectory.data?.cities ?? [])
       .filter(city => city?.name)
       .map(city => ({ id: city.id || city.name, name: city.name }));
     return sortCitiesWithLanorangeFirst(realCities);
-  }, [options?.cities, options?.mdr_cities, platform, mdrOnly, xiaoxiangOnly, stationDirectory.data?.cities, mdrSelectedProjects]);
+  }, [options?.cities, options?.cities_source, options?.mdr_cities, platform, mdrOnly, xiaoxiangOnly, stationDirectory.data?.cities, mdrSelectedProjects]);
   const selectableCities = displayedCities.filter(city => !city.disabled);
   const selectableCityNames = selectableCities.map(city => city.name).join('\u0001');
+  const directorySyncTimeText = React.useMemo(() => {
+    if (stationDirectory.data?.status === 'loading' || stationDirectory.data?.status === 'syncing') {
+      return '同步中…';
+    }
+    const rawTs =
+      stationDirectory.data?.fetched_at ||
+      ((!platform || platform === 'fengshen') && options?.cities_source === 'fengshen' ? options?.cities_updated_at : '');
+    if (!rawTs) return '尚未同步';
+    const dt = new Date(rawTs);
+    if (Number.isNaN(dt.getTime())) return '尚未同步';
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `同步于 ${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+  }, [stationDirectory.data?.status, stationDirectory.data?.fetched_at, platform, options?.cities_source, options?.cities_updated_at]);
   useEffect(() => {
     if (platform === 'lanorange_mdr' || mdrOnly) {
       if (stationDirectory.data?.status !== 'ready' && !options?.mdr_cities?.length) return;
@@ -1126,7 +1128,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       });
       return;
     }
-    if (!xiaoxiangOnly || stationDirectory.data?.status !== 'ready') return;
+    if (stationDirectory.data?.status !== 'ready') return;
     const known = new Set(selectableCities.map(city => city.name));
     setCities(previous => {
       const kept = previous.filter(name => known.has(name));
@@ -2367,7 +2369,436 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                   </div>
                 )}
 
-                {/* STEP 01: 选择资料 */}
+                {/* STEP 01 & 02: 城市 + 日期（默认常驻展开，排在选择资料之前） */}
+                {platform === 'payout' ? null : (() => {
+                  const showCityStep = dynamicScopeReq.needsCity || !dynamicScopeReq.hasSelection;
+                  const showDateStep = dynamicScopeReq.needsDate || !dynamicScopeReq.hasSelection;
+                  return (
+                  <>
+                    {/* @wbx:steps2-start 02 组：城市 + 账期同排（≥1280 两列） */}
+                    <div className={`wbx-steps2${showCityStep && showDateStep ? ' is-pair' : ''}`}>
+                    {showCityStep && (
+                      <fieldset id="step-01-cities" aria-labelledby="download-cities-label" className={`wbx-card wbx-step transition-all duration-300 ${pulsingStep === 'cities' ? 'wb-field-pulse-highlight' : ''}`}>
+                        <div className="wb-step-card-header">
+                          <div className="wb-step-badge">
+                            <span className="wb-step-number">01</span>
+                            <span id="download-cities-label" className="wb-step-title">城市</span>
+                            <span className="wb-step-count-pill tabular-nums">
+                              {xiaoxiangOnly && cities.length === 0
+                                ? `默认账号全量（已选 0 / ${selectableCities.length}）`
+                                : `已选 ${cities.length} / ${selectableCities.length}`}
+                            </span>
+                            {(optionsLoading || ((platform === 'lanorange_mdr' || mdrOnly) && stationDirectory.data?.status === 'loading')) && (
+                              <span className="text-xs text-[var(--wbx-primary)] flex items-center gap-1"><Loader2 size={12} className="animate-spin" />同步中</span>
+                            )}
+                          </div>
+
+                          <div className="wb-inline-city-toolbar flex-wrap">
+                            <>
+                                <button
+                                  type="button"
+                                  className="wb-city-preset-btn"
+                                  disabled={formLocked || !selectableCities.length}
+                                  onClick={() => setCities(cities.length === selectableCities.length ? [] : selectableCities.map(c => c.name))}
+                                >
+                                  {cities.length === selectableCities.length && cities.length ? '清空城市' : '全选城市'}
+                                </button>
+                                {cities.length > 0 && cities.length < selectableCities.length && (
+                                  <button
+                                    type="button"
+                                    className="wb-city-preset-btn"
+                                    disabled={formLocked}
+                                    onClick={() => setCities([])}
+                                  >
+                                    清空城市
+                                  </button>
+                                )}
+                                <span className="wbx-toolbar-sep" aria-hidden="true" />
+                                {(!platform || platform === 'fengshen' || platform === 'xiaoxiang' || platform === 'lanorange_mdr') && (
+                                  <>
+                                    <span className="wbx-sync-time tabular-nums" title="城市与站点目录最近一次后台同步时间">
+                                      {directorySyncTimeText}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      className="wb-city-preset-btn"
+                                      disabled={formLocked || stationDirectory.data?.status === 'loading'}
+                                      onClick={stationDirectory.refresh}
+                                      title="从平台重新读取城市下属站点目录"
+                                    >
+                                      {stationDirectory.data?.status === 'loading' ? '站点同步中…' : '刷新站点数'}
+                                    </button>
+                                  </>
+                                )}
+                                {(!platform || platform === 'fengshen') && (
+                                  <button
+                                    type="button"
+                                    className="wb-city-preset-btn wbx-snapshot-btn"
+                                    disabled={formLocked || !selectableCities.length}
+                                    title="全选城市、仅勾选骑手信息、日期设为今天，一次导出全部城市当前骑手信息快照（不会复用历史数据）。"
+                                    onClick={() => {
+                                      setCities(selectableCities.map(c => c.name));
+                                      setDatasets(prev => [...prev.filter(id => !moduleAcceptsDataset(id, 'fengshen')), 'rider_info']);
+                                      setSelectedMonths([]);
+                                      setStart(shanghaiToday());
+                                      setEnd(shanghaiToday());
+                                      if (!platform) setSystemFilter('fengshen');
+                                    }}
+                                  >
+                                    全城快照
+                                  </button>
+                                )}
+                              </>
+                          </div>
+                        </div>
+
+                        <>
+                            {(platform === 'lanorange_mdr' || mdrOnly) && availableMdrProjects.length > 0 && (
+                              <div className="wb-station-scope-bar mb-3" role="group" aria-label="项目名称筛选">
+                                <span className="wb-station-scope-label">项目名称：</span>
+                                <div className="wb-station-radio-group flex-wrap">
+                                  {availableMdrProjects.map(project => {
+                                    const active = mdrSelectedProjects.includes(project.name);
+                                    return (
+                                      <button
+                                        key={project.name}
+                                        type="button"
+                                        disabled={formLocked}
+                                        aria-pressed={active}
+                                        onClick={() => {
+                                          setMdrSelectedProjects(prev => {
+                                            if (prev.includes(project.name)) {
+                                              const next = prev.filter(item => item !== project.name);
+                                              return next.length > 0 ? next : prev;
+                                            }
+                                            return [...prev, project.name];
+                                          });
+                                        }}
+                                        className={`wb-city-preset-btn ${active ? 'is-active' : ''}`}
+                                      >
+                                        {project.name}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+                            <div className="wb-inline-city-grid" role="group" aria-label="处理城市列表">
+                              {displayedCities.map(city => {
+                                const selected = !city.disabled && cities.includes(city.name);
+                                const lookupKey = platform === 'xiaoxiang' ? city.name : city.id;
+                                const cityStations = !city.disabled
+                                  ? getCityStations(stationDirectory.data, lookupKey, mdrActiveProjectFilter)
+                                  : [];
+                                const stationNamesText = cityStations.map(item => item.shortName).join('，');
+                                return (
+                                  <HoverDetailCard
+                                    key={city.id}
+                                    title={city.name}
+                                    badge={cityStations.length > 0 ? `${cityStations.length} 站` : undefined}
+                                    badgeTone="primary"
+                                    body={cityStations.length > 0 ? stationNamesText : undefined}
+                                    disabled={cityStations.length === 0}
+                                    maxWidth={340}
+                                  >
+                                    <button
+                                      type="button"
+                                      disabled={formLocked || city.disabled}
+                                      title={city.disabled ? city.note : undefined}
+                                      aria-pressed={selected}
+                                      onClick={() => toggle(city.name, cities, setCities)}
+                                      className={`wb-inline-city-chip ${selected ? 'is-selected' : ''} ${city.disabled ? 'is-disabled' : ''}`}
+                                    >
+                                      <span className="wb-city-check-box" aria-hidden="true">
+                                        {selected && '✓'}
+                                      </span>
+                                      <span className="wb-city-chip-name">{city.name}</span>
+                                      <span className="wb-city-status">
+                                        {city.disabled ? (
+                                          <span className="wb-city-disabled-badge">{city.note || '下架'}</span>
+                                        ) : (
+                                          <CityStationCount
+                                            directory={stationDirectory.data}
+                                            city={lookupKey}
+                                            projectFilter={mdrActiveProjectFilter}
+                                          />
+                                        )}
+                                      </span>
+                                    </button>
+                                  </HoverDetailCard>
+                                );
+                              })}
+                            </div>
+                            {xiaoxiangOnly && (
+                              <div className="wb-city-count-note">
+                                <small>灯塔资料按当前登录账号及已授权站点全量导出；城市选择仅用于核对真实城市与站点范围，不改变导出范围。</small>
+                              </div>
+                            )}
+                            {hasAbnormalRiders && !abnormalRidersOnly && (
+                              <div className="wb-city-count-note">
+                                <small>同时包含「异常名单」，提交时该报表将自动按全部授权城市全量生成。</small>
+                              </div>
+                            )}
+                            {!selectableCities.length && (
+                              <p className="wb-notice mt-3">
+                                {platform === 'lanorange_mdr' || mdrOnly
+                                  ? (stationDirectory.data?.status === 'loading' || stationDirectory.data?.status === 'syncing'
+                                      ? '正在同步新蓝橙授权城市与站点数量…'
+                                      : (((stationDirectory.data?.cities?.length ?? 0) > 0 || (options?.mdr_cities?.length ?? 0) > 0)
+                                          ? '当前所选项目无授权城市，请切换项目筛选。'
+                                          : stationDirectory.data?.status === 'ready'
+                                            ? '当前新蓝橙账号暂无已授权城市，请确认平台权限或切换账号。'
+                                            : '请先登录新蓝橙账号，登录后将自动加载当前账号真实授权城市与站点数量。'))
+                                  : platform === 'xiaoxiang' || xiaoxiangOnly
+                                    ? (stationDirectory.data?.status === 'loading' || stationDirectory.data?.status === 'syncing'
+                                        ? '正在同步小象灯塔授权城市与站点数量…'
+                                        : '请先登录小象灯塔账号，登录后将自动加载当前账号真实授权城市与站点数量。')
+                                    : (stationDirectory.data?.status === 'loading' || stationDirectory.data?.status === 'syncing'
+                                        ? '正在同步风神授权城市与站点数量…'
+                                        : '请先登录风神账号，登录后将自动加载当前账号真实授权城市与站点数量。')}
+                              </p>
+                            )}
+                            {(stationDirectory.error || stationDirectory.data?.message) && (
+                              <div className="wb-city-count-note">
+                                <small className="wb-error">{stationDirectory.error || stationDirectory.data?.message}</small>
+                              </div>
+                            )}
+                          </>
+
+                        {dynamicScopeReq.needsSeparationRule && (
+                          <div className="wb-station-scope-bar" role="group" aria-label="站点范围规则">
+                            <span className="wb-station-scope-label">站点范围：</span>
+                            <div className="wb-station-radio-group">
+                              <button
+                                type="button"
+                                disabled={formLocked}
+                                aria-pressed={excludeSeparation}
+                                onClick={() => setExcludeSeparation(true)}
+                                className={`wb-station-radio-btn ${excludeSeparation ? 'is-active' : ''}`}
+                              >
+                                <span className="wb-radio-dot" aria-hidden="true" />
+                                <span>排除取分离站点</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={formLocked}
+                                aria-pressed={!excludeSeparation}
+                                onClick={() => setExcludeSeparation(false)}
+                                className={`wb-station-radio-btn ${!excludeSeparation ? 'is-active' : ''}`}
+                              >
+                                <span className="wb-radio-dot" aria-hidden="true" />
+                                <span>全部站点（含取分离）</span>
+                              </button>
+                            </div>
+                            <label className="sr-only">
+                              <input
+                                type="checkbox"
+                                aria-label="排除取分离站点"
+                                checked={excludeSeparation}
+                                disabled={formLocked}
+                                onChange={event => setExcludeSeparation(event.target.checked)}
+                              />
+                              <span>排除取分离站点</span>
+                            </label>
+                          </div>
+                        )}
+
+                        {!showDateStep && dynamicScopeReq.autoScopeBadge && (
+                          <div className="wb-baize-inline-banner mt-3" role="status">
+                            <div className="wb-baize-banner-pill">
+                              <span className="wb-city-check-box shrink-0" aria-hidden="true">✓</span>
+                              <span className="wb-baize-banner-title">{dynamicScopeReq.autoScopeBadge}</span>
+                            </div>
+                            <span className="wb-baize-banner-desc">{dynamicScopeReq.autoScopeDesc}</span>
+                          </div>
+                        )}
+                      </fieldset>
+                    )}
+
+                    {showDateStep && (
+                      <fieldset id="step-02-period" aria-labelledby="download-dates-label" className={`wbx-card wbx-step wbx-date-step transition-all duration-300 ${pulsingStep === 'period' ? 'wb-field-pulse-highlight' : ''}`}>
+                        <legend className="sr-only">下载日期</legend>
+                        {(() => {
+                          const isCustomDateRange = activeSelectedMonths.length === 0 && validDates;
+                          return (
+                            <>
+                              <div className="wb-step-card-header wbx-date-step__header">
+                                <div className="wb-step-badge">
+                                  <span className="wb-step-number">{showCityStep ? '02' : '01'}</span>
+                                  <p id="download-dates-label" className="wb-step-title m-0">
+                                    日期
+                                  </p>
+                                  {xiaoxiangAllDatesActive ? (
+                                    <span className="wb-step-count-pill tabular-nums">
+                                      近12个月全量
+                                    </span>
+                                  ) : activeSelectedMonths.length === 1 ? (
+                                    <span className="wb-step-count-pill tabular-nums">
+                                      已选 {activeSelectedMonths[0]}
+                                    </span>
+                                  ) : validDates ? (
+                                    <span className="wb-step-count-pill tabular-nums">
+                                      自定义 · {start} ~ {end.slice(5)}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <div className="wbx-date-step__tools">
+                                  {!mdrOnly && !xiaoxiangAllDatesActive && (
+                                    <WorkbenchDatePicker
+                                      mode="range"
+                                      compact
+                                      align="right"
+                                      prefixLabel="自定义区间"
+                                      activeHighlight={isCustomDateRange}
+                                      ariaLabel="按日期范围筛选"
+                                      placeholder="选择起止日期"
+                                      value={start}
+                                      rangeStart={start}
+                                      rangeEnd={end}
+                                      min={hasAttendance ? attendanceFirst : xiaoxiangOnly ? xiaoxiangFirst : undefined}
+                                      max={maxSelectableDate}
+                                      today={todayStr}
+                                      disabled={formLocked}
+                                      onChange={nextDate => {
+                                        setXiaoxiangAllDates(false);
+                                        setSelectedMonths([]);
+                                        setStart(nextDate);
+                                        setEnd(nextDate);
+                                        setLanorangeMonths([nextDate.slice(0, 7)]);
+                                        setDuplicateApproval('');
+                                      }}
+                                      onRangeChange={(nextStart, nextEnd) => {
+                                        setXiaoxiangAllDates(false);
+                                        setSelectedMonths([]);
+                                        setStart(nextStart);
+                                        setEnd(nextEnd);
+                                        setLanorangeMonths([nextStart.slice(0, 7)]);
+                                        setDuplicateApproval('');
+                                      }}
+                                    />
+                                  )}
+                                  {xiaoxiangDated && (
+                                    <label className={`wbx-date-all-toggle${xiaoxiangAllDatesActive ? ' is-active' : ''}`}>
+                                      <input
+                                        type="checkbox"
+                                        checked={xiaoxiangAllDatesActive}
+                                        disabled={formLocked}
+                                        onChange={event => toggleXiaoxiangAllDates(event.target.checked)}
+                                      />
+                                      <span>不限日期（近12个月）</span>
+                                    </label>
+                                  )}
+                                </div>
+                              </div>
+                            </>
+                          );
+                        })()}
+
+                        {!xiaoxiangAllDatesActive && (
+                          <div
+                            className={`wb-month-grid-3 wbx-month-matrix${priceMonthOptions.length > 6 ? ' is-grid-12' : ' is-short'}`}
+                            role="radiogroup"
+                            aria-label="日期月份列表（单选）"
+                          >
+                          {priceMonthOptions.map(month => {
+                            const monthRange = computeMonthSelectionRange(month, todayStr, { capAtYesterday: !waybillOnly });
+                            const invalidSpan = monthRange.start > monthRange.end;
+                            const monthDisabled = formLocked || invalidSpan || (hasAttendance && (monthRange.end < attendanceFirst || monthRange.start > attendanceLast));
+                            const expectedStart = hasAttendance && monthRange.start < attendanceFirst ? attendanceFirst : monthRange.start;
+                            const expectedEnd = hasAttendance && monthRange.end > attendanceLast ? attendanceLast : monthRange.end;
+                            const selected = !monthDisabled && activeSelectedMonths.includes(month);
+                            const spanDays = !invalidSpan ? (computeDateRangeSpanDays(expectedStart, expectedEnd) ?? 0) : 0;
+                            const tipBody = invalidSpan
+                              ? '本月暂无昨日及更早的可采集数据'
+                              : monthDisabled && hasAttendance
+                                ? '骑手出勤仅支持近 90 天且早于今天的日期'
+                                : `日期范围：${expectedStart} 至 ${expectedEnd}`;
+                            return (
+                              <HoverDetailCard
+                                key={month}
+                                title={month}
+                                badge={spanDays > 0 ? `共 ${spanDays} 天` : '不可选'}
+                                badgeTone={monthDisabled ? 'neutral' : 'primary'}
+                                body={tipBody}
+                                maxWidth={260}
+                              >
+                                <button
+                                  type="button"
+                                  role="radio"
+                                  disabled={monthDisabled}
+                                  aria-checked={selected}
+                                  onClick={() => applyMonthSelection(month)}
+                                  className={`wb-month-card-3 wbx-month-pill tabular-nums ${selected ? 'is-selected' : ''} ${monthDisabled ? 'is-disabled' : ''}`}
+                                >
+                                  <span className="wb-month-card-title">{month}</span>
+                                </button>
+                              </HoverDetailCard>
+                            );
+                          })}
+                          </div>
+                        )}
+                        {xiaoxiangAllDatesActive && (
+                          <div className="wb-baize-inline-banner mt-3" role="status">
+                            <div className="wb-baize-banner-pill">
+                              <span className="wb-city-check-box shrink-0" aria-hidden="true">✓</span>
+                              <span className="wb-baize-banner-title">近12个月全量</span>
+                            </div>
+                            <span className="wb-baize-banner-desc">
+                              {xiaoxiangFirst} 至 {dailyDate}，系统自动逐日抓取并合并，每类资料输出一个文件。
+                            </span>
+                          </div>
+                        )}
+                        {isMultiBatchMonthSubmit && (
+                          <p className="mt-2.5 text-xs leading-relaxed text-[var(--wbx-primary)]">
+                            {xiaoxiangDated
+                              ? `已多选 ${activeSelectedMonths.length} 个月（灯塔单批上限 31 天），提交后将自动拆分为 ${monthRunChunks.length} 个下载任务依次执行。`
+                              : `所选月份非连续区间，提交后将自动拆分为 ${monthRunChunks.length} 个下载任务（${monthRunChunks.map(c => c.months.join(' ~ ')).join('、')}）依次执行。`}
+                          </p>
+                        )}
+
+                        {!validDates && <p role="alert" className="mt-2.5 text-xs text-[var(--wbx-danger)]">开始日期不能晚于结束日期，请选择有效日期。</p>}
+                        {xiaoxiangOnly && !xiaoxiangAllDatesActive && activeSelectedMonths.length === 0 && validDates && !xiaoxiangDateValid && <p role="alert" className="mt-2.5 text-xs text-[var(--wbx-danger)]">灯塔资料只能选择昨天及更早的日期，且区间最长31天。</p>}
+                        {monthPreview.length > 0 && <p className="mt-2.5 text-xs leading-relaxed text-[var(--wbx-primary)]">整月资料自动下载：{monthPreview.join('、')}。</p>}
+                        {(activeDatasets.some(dataset => ['fraud', 'problem'].includes(dataset)) || activeDatasets.includes('delivery_waybill')) && (
+                          <div className="wb-date-rule-bar">
+                            {activeDatasets.some(dataset => ['fraud', 'problem'].includes(dataset)) && (
+                              <label className="flex items-center gap-1.5 cursor-pointer text-[var(--wbx-text-muted)]">
+                                <input
+                                  type="checkbox"
+                                  checked={refreshHistory}
+                                  disabled={formLocked}
+                                  onChange={event => setRefreshHistory(event.target.checked)}
+                                  className="accent-sky-700 h-3.5 w-3.5 rounded border-[var(--wbx-border-strong)]"
+                                />
+                                <span>强制刷新24小时内历史运单</span>
+                              </label>
+                            )}
+                            {activeDatasets.includes('delivery_waybill') && (
+                              <label className="flex items-center gap-1.5 cursor-pointer text-[var(--wbx-text-muted)]">
+                                <input
+                                  type="checkbox"
+                                  aria-label="运单全城送筛选"
+                                  checked={waybillAllCitySend}
+                                  disabled={formLocked}
+                                  onChange={event => setWaybillAllCitySend(event.target.checked)}
+                                  className="accent-sky-700 h-3.5 w-3.5 rounded border-[var(--wbx-border-strong)]"
+                                />
+                                <span>全城送 <span className="font-normal text-[var(--wbx-text-subtle)]">（仅导出配送标品为全城送的运单）</span></span>
+                              </label>
+                            )}
+                            {activeDatasets.includes('delivery_waybill') && <span className="font-normal text-[var(--wbx-text-subtle)]">运单数据按运单终态时间筛选（当日仅含已完成运单）</span>}
+                          </div>
+                        )}
+                        {orderWindowWarning && <p role="alert" className="mt-3 rounded-lg bg-[var(--wbx-warn-soft)] border border-[var(--wbx-warn-border)] p-3 text-xs text-[var(--wbx-warn)]">欺诈单仅支持最近 {orderWindowDays} 天（{earliestOrder} 至 {dailyDate}），请调整日期或取消该资料。</p>}
+                      </fieldset>
+                    )}
+                    </div>
+                    {/* @wbx:steps2-end */}
+                  </>
+                  );
+                })()}
+
+                {/* STEP 03: 选择资料 */}
                 {platform === 'payout' ? (
                   <fieldset id="step-01-datasets" aria-labelledby="download-datasets-label" className={`wbx-card wbx-step transition-all duration-300 ${pulsingStep === 'datasets' ? 'wb-field-pulse-highlight' : ''}`}>
                     <div className="wb-step-card-header">
@@ -2484,7 +2915,13 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                     {!platform && (
                       <div className="wb-step-card-header">
                         <div className="wb-step-badge">
-                          <span className="wb-step-number">01</span>
+                          <span className="wb-step-number">
+                            {(dynamicScopeReq.needsCity || !dynamicScopeReq.hasSelection) && (dynamicScopeReq.needsDate || !dynamicScopeReq.hasSelection)
+                              ? '03'
+                              : (dynamicScopeReq.needsCity || dynamicScopeReq.needsDate || !dynamicScopeReq.hasSelection)
+                                ? '02'
+                                : '01'}
+                          </span>
                           <span id="download-datasets-label" className="wb-step-title">选择资料</span>
                           <span className="wb-step-count-pill">已选 {datasets.length}</span>
                         </div>
@@ -2513,7 +2950,15 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                         <div key={group} className="wb-source-group">
                           <div className={platform ? 'wb-step-card-header' : 'wb-source-header'}>
                             <div className={platform ? 'wb-step-badge' : 'wb-source-title'}>
-                              {platform && <span className="wb-step-number">01</span>}
+                              {platform && (
+                                <span className="wb-step-number">
+                                  {(dynamicScopeReq.needsCity || !dynamicScopeReq.hasSelection) && (dynamicScopeReq.needsDate || !dynamicScopeReq.hasSelection)
+                                    ? '03'
+                                    : (dynamicScopeReq.needsCity || dynamicScopeReq.needsDate || !dynamicScopeReq.hasSelection)
+                                      ? '02'
+                                      : '01'}
+                                </span>
+                              )}
                               {!platform && (
                                 <span className={`wb-sys-badge is-${group}`}>{group === 'baize' ? '商翼' : group === 'xiaoxiang' ? '灯塔' : group === 'lanorange_mdr' ? '蓝橙' : '风神'}</span>
                               )}
@@ -2688,501 +3133,6 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                     })}
                   </fieldset>
                 )}
-
-                {/* STEP 02 & 03: 处理城市与站点 + 处理月份与账期（默认常驻展开，不隐藏折叠） */}
-                {platform === 'payout' ? null : (() => {
-                  const showCityStep = dynamicScopeReq.needsCity || !dynamicScopeReq.hasSelection;
-                  const showDateStep = dynamicScopeReq.needsDate || !dynamicScopeReq.hasSelection;
-                  return (
-                  <>
-                    {/* @wbx:steps2-start 02 组：城市 + 账期同排（≥1280 两列） */}
-                    <div className={`wbx-steps2${showCityStep && showDateStep ? ' is-pair' : ''}`}>
-                    {showCityStep && (
-                      <fieldset id="step-01-cities" aria-labelledby="download-cities-label" className={`wbx-card wbx-step transition-all duration-300 ${pulsingStep === 'cities' ? 'wb-field-pulse-highlight' : ''}`}>
-                        <div className="wb-step-card-header">
-                          <div className="wb-step-badge">
-                            <span className="wb-step-number">02</span>
-                            <span id="download-cities-label" className="wb-step-title">处理城市与站点</span>
-                            <span className="wb-step-count-pill tabular-nums">
-                              {xiaoxiangOnly && cities.length === 0
-                                ? `默认账号全量（已选 0 / ${selectableCities.length}）`
-                                : `已选 ${cities.length} / ${selectableCities.length}`}
-                            </span>
-                            {(optionsLoading || ((platform === 'lanorange_mdr' || mdrOnly) && stationDirectory.data?.status === 'loading')) && (
-                              <span className="text-xs text-[var(--wbx-primary)] flex items-center gap-1"><Loader2 size={12} className="animate-spin" />同步中</span>
-                            )}
-                          </div>
-
-                          <div className="wb-inline-city-toolbar flex-wrap">
-                            <>
-                                <button
-                                  type="button"
-                                  className="wb-city-preset-btn"
-                                  disabled={formLocked || !selectableCities.length}
-                                  onClick={() => setCities(cities.length === selectableCities.length ? [] : selectableCities.map(c => c.name))}
-                                >
-                                  {cities.length === selectableCities.length && cities.length ? '清空城市' : '全选城市'}
-                                </button>
-                                    <span className="wbx-toolbar-sep" aria-hidden="true" />
-                                {regionPresets.map(preset => {
-                                    const matched = selectableCities.filter(c =>
-                                      preset.cities.some(pc => c.name.includes(pc) || pc.includes(c.name.replace(/市$/, ''))),
-                                    );
-                                    if (!matched.length) return null;
-                                    const matchedNames = matched.map(c => c.name);
-                                    const isActive = matchedNames.length > 0 && matchedNames.every(name => cities.includes(name));
-                                    return (
-                                      <div key={preset.id} className="wb-preset-pill-item">
-                                        <button
-                                          type="button"
-                                          className={`wb-city-preset-btn ${isActive ? 'is-active' : ''}`}
-                                          disabled={formLocked}
-                                          title={`快捷勾选：${matchedNames.join('、')}`}
-                                          onClick={() => {
-                                            if (isActive) {
-                                              setCities(cities.filter(name => !matchedNames.includes(name)));
-                                            } else {
-                                              setCities([...new Set([...cities, ...matchedNames])]);
-                                            }
-                                          }}
-                                        >
-                                          {preset.label}
-                                        </button>
-                                        <div className="wb-preset-actions">
-                                          <button
-                                            type="button"
-                                            className="wb-preset-edit-btn"
-                                            title={`修改预设「${preset.label}」`}
-                                            onClick={e => {
-                                              e.stopPropagation();
-                                              setPresetModal({
-                                                mode: 'edit',
-                                                type: 'region',
-                                                id: preset.id,
-                                                label: preset.label,
-                                                cities: [...preset.cities],
-                                                syncWithCurrentSelection: false,
-                                              });
-                                            }}
-                                          >
-                                            <Pencil size={11} />
-                                          </button>
-                                          <button
-                                            type="button"
-                                            className="wb-preset-remove-btn"
-                                            title={`删除预设「${preset.label}」`}
-                                            onClick={e => {
-                                              e.stopPropagation();
-                                              saveRegionPresetsToStorage(regionPresets.filter(r => r.id !== preset.id));
-                                            }}
-                                          >
-                                            <X size={11} />
-                                          </button>
-                                        </div>
-                                      </div>
-                                    );
-                                  })}
-                                <button
-                                  type="button"
-                                  className="wb-city-preset-btn wbx-preset-trigger"
-                                  disabled={formLocked || !cities.length}
-                                  title={cities.length ? `将当前已勾选的 ${cities.length} 个城市保存为新片区预设` : '请先勾选城市再保存为新片区预设'}
-                                  onClick={() => {
-                                    setPresetModal({
-                                      mode: 'create',
-                                      type: 'region',
-                                      label: '',
-                                      cities: [...cities],
-                                    });
-                                  }}
-                                >
-                                  <Plus size={13} />
-                                  <span>存为预设</span>
-                                </button>
-                                {cities.length > 0 && cities.length < selectableCities.length && (
-                                  <button
-                                    type="button"
-                                    className="wb-city-preset-btn"
-                                    disabled={formLocked}
-                                    onClick={() => setCities([])}
-                                  >
-                                    清空城市
-                                  </button>
-                                )}
-                                    <span className="wbx-toolbar-sep" aria-hidden="true" />
-                                {(!platform || platform === 'fengshen' || platform === 'xiaoxiang' || platform === 'lanorange_mdr') && (
-                                  <button
-                                    type="button"
-                                    className="wb-city-preset-btn"
-                                    disabled={formLocked || stationDirectory.data?.status === 'loading'}
-                                    onClick={stationDirectory.refresh}
-                                    title="从平台重新读取城市下属站点目录"
-                                  >
-                                    {stationDirectory.data?.status === 'loading' ? '站点同步中…' : '刷新站点数'}
-                                  </button>
-                                )}
-                                {(!platform || platform === 'fengshen') && (
-                                  <button
-                                    type="button"
-                                    className="wb-city-preset-btn wbx-snapshot-btn"
-                                    disabled={formLocked || !selectableCities.length}
-                                    title="全选城市、仅勾选骑手信息、日期设为今天，一次导出全部城市当前骑手信息快照（不会复用历史数据）。"
-                                    onClick={() => {
-                                      setCities(selectableCities.map(c => c.name));
-                                      setDatasets(prev => [...prev.filter(id => !moduleAcceptsDataset(id, 'fengshen')), 'rider_info']);
-                                      setSelectedMonths([]);
-                                      setStart(shanghaiToday());
-                                      setEnd(shanghaiToday());
-                                      if (!platform) setSystemFilter('fengshen');
-                                    }}
-                                  >
-                                    全城快照
-                                  </button>
-                                )}
-                              </>
-                          </div>
-                        </div>
-
-                        <>
-                            {(platform === 'lanorange_mdr' || mdrOnly) && availableMdrProjects.length > 0 && (
-                              <div className="wb-station-scope-bar mb-3" role="group" aria-label="项目名称筛选">
-                                <span className="wb-station-scope-label">项目名称：</span>
-                                <div className="wb-station-radio-group flex-wrap">
-                                  {availableMdrProjects.map(project => {
-                                    const active = mdrSelectedProjects.includes(project.name);
-                                    return (
-                                      <button
-                                        key={project.name}
-                                        type="button"
-                                        disabled={formLocked}
-                                        aria-pressed={active}
-                                        onClick={() => {
-                                          setMdrSelectedProjects(prev => {
-                                            if (prev.includes(project.name)) {
-                                              const next = prev.filter(item => item !== project.name);
-                                              return next.length > 0 ? next : prev;
-                                            }
-                                            return [...prev, project.name];
-                                          });
-                                        }}
-                                        className={`wb-city-preset-btn ${active ? 'is-active' : ''}`}
-                                      >
-                                        {project.name}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                            )}
-                            <div className="wb-inline-city-grid" role="group" aria-label="处理城市列表">
-                              {displayedCities.map(city => {
-                                const selected = !city.disabled && cities.includes(city.name);
-                                const lookupKey = platform === 'xiaoxiang' ? city.name : city.id;
-                                const cityStations = !city.disabled
-                                  ? getCityStations(stationDirectory.data, lookupKey, mdrActiveProjectFilter)
-                                  : [];
-                                const stationNamesText = cityStations.map(item => item.shortName).join('，');
-                                return (
-                                  <HoverDetailCard
-                                    key={city.id}
-                                    title={city.name}
-                                    badge={cityStations.length > 0 ? `${cityStations.length} 站` : undefined}
-                                    badgeTone="primary"
-                                    body={cityStations.length > 0 ? stationNamesText : undefined}
-                                    disabled={cityStations.length === 0}
-                                    maxWidth={340}
-                                  >
-                                    <button
-                                      type="button"
-                                      disabled={formLocked || city.disabled}
-                                      title={city.disabled ? city.note : undefined}
-                                      aria-pressed={selected}
-                                      onClick={() => toggle(city.name, cities, setCities)}
-                                      className={`wb-inline-city-chip ${selected ? 'is-selected' : ''} ${city.disabled ? 'is-disabled' : ''}`}
-                                    >
-                                      <span className="wb-city-check-box" aria-hidden="true">
-                                        {selected && '✓'}
-                                      </span>
-                                      <span className="wb-city-chip-name">{city.name}</span>
-                                      <span className="wb-city-status">
-                                        {city.disabled ? (
-                                          <span className="wb-city-disabled-badge">{city.note || '下架'}</span>
-                                        ) : (
-                                          <CityStationCount
-                                            directory={stationDirectory.data}
-                                            city={lookupKey}
-                                            projectFilter={mdrActiveProjectFilter}
-                                          />
-                                        )}
-                                      </span>
-                                    </button>
-                                  </HoverDetailCard>
-                                );
-                              })}
-                            </div>
-                            {xiaoxiangOnly && (
-                              <div className="wb-city-count-note">
-                                <small>灯塔资料按当前登录账号及已授权站点全量导出；城市选择仅用于核对真实城市与站点范围，不改变导出范围。</small>
-                              </div>
-                            )}
-                            {hasAbnormalRiders && !abnormalRidersOnly && (
-                              <div className="wb-city-count-note">
-                                <small>同时包含「异常名单」，提交时该报表将自动按全部授权城市全量生成。</small>
-                              </div>
-                            )}
-                            {!selectableCities.length && (
-                              <p className="wb-notice mt-3">
-                                {platform === 'lanorange_mdr' || mdrOnly
-                                  ? (stationDirectory.data?.status === 'loading' || stationDirectory.data?.status === 'syncing'
-                                      ? '正在同步新蓝橙授权城市与站点数量…'
-                                      : (((stationDirectory.data?.cities?.length ?? 0) > 0 || (options?.mdr_cities?.length ?? 0) > 0)
-                                          ? '当前所选项目无授权城市，请切换项目筛选。'
-                                          : stationDirectory.data?.status === 'ready'
-                                            ? '当前新蓝橙账号暂无已授权城市，请确认平台权限或切换账号。'
-                                            : '请先登录新蓝橙账号，登录后将自动加载当前账号真实授权城市与站点数量。'))
-                                  : `暂无可下载城市，请检查${platform === 'xiaoxiang' ? '灯塔' : '风神'}权限或网络连接。`}
-                              </p>
-                            )}
-                            {(stationDirectory.error || stationDirectory.data?.message) && (
-                              <div className="wb-city-count-note">
-                                <small className="wb-error">{stationDirectory.error || stationDirectory.data?.message}</small>
-                              </div>
-                            )}
-                          </>
-
-                        {dynamicScopeReq.needsSeparationRule && (
-                          <div className="wb-station-scope-bar" role="group" aria-label="站点范围规则">
-                            <span className="wb-station-scope-label">站点范围：</span>
-                            <div className="wb-station-radio-group">
-                              <button
-                                type="button"
-                                disabled={formLocked}
-                                aria-pressed={excludeSeparation}
-                                onClick={() => setExcludeSeparation(true)}
-                                className={`wb-station-radio-btn ${excludeSeparation ? 'is-active' : ''}`}
-                              >
-                                <span className="wb-radio-dot" aria-hidden="true" />
-                                <span>排除取分离站点</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={formLocked}
-                                aria-pressed={!excludeSeparation}
-                                onClick={() => setExcludeSeparation(false)}
-                                className={`wb-station-radio-btn ${!excludeSeparation ? 'is-active' : ''}`}
-                              >
-                                <span className="wb-radio-dot" aria-hidden="true" />
-                                <span>全部站点（含取分离）</span>
-                              </button>
-                            </div>
-                            <label className="sr-only">
-                              <input
-                                type="checkbox"
-                                aria-label="排除取分离站点"
-                                checked={excludeSeparation}
-                                disabled={formLocked}
-                                onChange={event => setExcludeSeparation(event.target.checked)}
-                              />
-                              <span>排除取分离站点</span>
-                            </label>
-                          </div>
-                        )}
-
-                        {!showDateStep && dynamicScopeReq.autoScopeBadge && (
-                          <div className="wb-baize-inline-banner mt-3" role="status">
-                            <div className="wb-baize-banner-pill">
-                              <span className="wb-city-check-box shrink-0" aria-hidden="true">✓</span>
-                              <span className="wb-baize-banner-title">{dynamicScopeReq.autoScopeBadge}</span>
-                            </div>
-                            <span className="wb-baize-banner-desc">{dynamicScopeReq.autoScopeDesc}</span>
-                          </div>
-                        )}
-                      </fieldset>
-                    )}
-
-                    {showDateStep && (
-                      <fieldset id="step-02-period" aria-labelledby="download-dates-label" className={`wbx-card wbx-step transition-all duration-300 ${pulsingStep === 'period' ? 'wb-field-pulse-highlight' : ''}`}>
-                        <legend className="sr-only">下载日期</legend>
-                        {(() => {
-                          const isCustomDateRange = activeSelectedMonths.length === 0 && validDates;
-                          return (
-                            <>
-                              <div className="wb-step-card-header">
-                                <div className="wb-step-badge">
-                                  <span className="wb-step-number">{showCityStep ? '03' : '02'}</span>
-                                  <p id="download-dates-label" className="wb-step-title m-0">
-                                    处理月份与账期
-                                  </p>
-                                  {xiaoxiangAllDatesActive ? (
-                                    <span className="wb-step-count-pill tabular-nums">
-                                      不限日期（近12个月）
-                                    </span>
-                                  ) : activeSelectedMonths.length === 1 ? (
-                                    <span className="wb-step-count-pill tabular-nums">
-                                      已选 {activeSelectedMonths[0]}
-                                    </span>
-                                  ) : validDates ? (
-                                    <span className="wb-step-count-pill tabular-nums">
-                                      自定义区间（{start} ~ {end.slice(5)}）
-                                    </span>
-                                  ) : null}
-                                </div>
-                                {xiaoxiangDated && (
-                                  <div className="wb-city-preset-group">
-                                    <label className="flex items-center gap-1.5 cursor-pointer text-xs text-[var(--wbx-text-secondary)]">
-                                      <input
-                                        type="checkbox"
-                                        checked={xiaoxiangAllDatesActive}
-                                        disabled={formLocked}
-                                        onChange={event => toggleXiaoxiangAllDates(event.target.checked)}
-                                        className="accent-sky-700 h-3.5 w-3.5 rounded border-[var(--wbx-border-strong)]"
-                                      />
-                                      <span>不限日期（近12个月）</span>
-                                    </label>
-                                  </div>
-                                )}
-                              </div>
-                              {!mdrOnly && !xiaoxiangAllDatesActive && (
-                                <div className="wbx-period-rangebar">
-                                  <span className="wbx-period-rangebar__label">自定义区间</span>
-                                  <WorkbenchDatePicker
-                                    mode="range"
-                                    compact
-                                    align="right"
-                                    prefixLabel="按日期范围"
-                                    activeHighlight={isCustomDateRange}
-                                    ariaLabel="按日期范围筛选"
-                                    placeholder="选择起止日期"
-                                    value={start}
-                                    rangeStart={start}
-                                    rangeEnd={end}
-                                    min={hasAttendance ? attendanceFirst : xiaoxiangOnly ? xiaoxiangFirst : undefined}
-                                    max={maxSelectableDate}
-                                    today={todayStr}
-                                    disabled={formLocked}
-                                    onChange={nextDate => {
-                                      setXiaoxiangAllDates(false);
-                                      setSelectedMonths([]);
-                                      setStart(nextDate);
-                                      setEnd(nextDate);
-                                      setLanorangeMonths([nextDate.slice(0, 7)]);
-                                      setDuplicateApproval('');
-                                    }}
-                                    onRangeChange={(nextStart, nextEnd) => {
-                                      setXiaoxiangAllDates(false);
-                                      setSelectedMonths([]);
-                                      setStart(nextStart);
-                                      setEnd(nextEnd);
-                                      setLanorangeMonths([nextStart.slice(0, 7)]);
-                                      setDuplicateApproval('');
-                                    }}
-                                  />
-                                </div>
-                              )}
-                            </>
-                          );
-                        })()}
-
-                        {!xiaoxiangAllDatesActive && (
-                          <div className="wb-month-grid-3" role="radiogroup" aria-label="处理月份列表（单选）">
-                          {priceMonthOptions.map(month => {
-                            const monthRange = computeMonthSelectionRange(month, todayStr, { capAtYesterday: !waybillOnly });
-                            const invalidSpan = monthRange.start > monthRange.end;
-                            const monthDisabled = formLocked || invalidSpan || (hasAttendance && (monthRange.end < attendanceFirst || monthRange.start > attendanceLast));
-                            const expectedStart = hasAttendance && monthRange.start < attendanceFirst ? attendanceFirst : monthRange.start;
-                            const expectedEnd = hasAttendance && monthRange.end > attendanceLast ? attendanceLast : monthRange.end;
-                            const selected = !monthDisabled && activeSelectedMonths.includes(month);
-                            const spanDays = !invalidSpan ? (computeDateRangeSpanDays(expectedStart, expectedEnd) ?? 0) : 0;
-                            const tipBody = invalidSpan
-                              ? '本月暂无昨日及更早的可采集数据'
-                              : monthDisabled && hasAttendance
-                                ? '骑手出勤明细仅支持近 90 天且早于今天的日期'
-                                : `日期范围：${expectedStart} 至 ${expectedEnd}`;
-                            return (
-                              <HoverDetailCard
-                                key={month}
-                                title={month}
-                                badge={spanDays > 0 ? `共 ${spanDays} 天` : '不可选'}
-                                badgeTone={monthDisabled ? 'neutral' : 'primary'}
-                                body={tipBody}
-                                maxWidth={260}
-                              >
-                                <button
-                                  type="button"
-                                  role="radio"
-                                  disabled={monthDisabled}
-                                  aria-checked={selected}
-                                  onClick={() => applyMonthSelection(month)}
-                                  className={`wb-month-card-3 is-compact-pill tabular-nums ${selected ? 'is-selected' : ''} ${monthDisabled ? 'is-disabled' : ''}`}
-                                >
-                                  <span className="wb-month-check-box is-radio" aria-hidden="true" />
-                                  <span className="wb-month-card-title">{month}</span>
-                                </button>
-                              </HoverDetailCard>
-                            );
-                          })}
-                          </div>
-                        )}
-                        {xiaoxiangAllDatesActive && (
-                          <div className="wb-baize-inline-banner mt-3" role="status">
-                            <div className="wb-baize-banner-pill">
-                              <span className="wb-city-check-box shrink-0" aria-hidden="true">✓</span>
-                              <span className="wb-baize-banner-title">近12个月全量</span>
-                            </div>
-                            <span className="wb-baize-banner-desc">
-                              {xiaoxiangFirst} 至 {dailyDate}，系统自动逐日抓取并合并，每类资料输出一个文件。
-                            </span>
-                          </div>
-                        )}
-                        {isMultiBatchMonthSubmit && (
-                          <p className="mt-2.5 text-xs leading-relaxed text-[var(--wbx-primary)]">
-                            {xiaoxiangDated
-                              ? `已多选 ${activeSelectedMonths.length} 个月（灯塔单批上限 31 天），提交后将自动拆分为 ${monthRunChunks.length} 个下载任务依次执行。`
-                              : `所选月份非连续区间，提交后将自动拆分为 ${monthRunChunks.length} 个下载任务（${monthRunChunks.map(c => c.months.join(' ~ ')).join('、')}）依次执行。`}
-                          </p>
-                        )}
-
-                        {!validDates && <p role="alert" className="mt-2.5 text-xs text-[var(--wbx-danger)]">开始日期不能晚于结束日期，请选择有效日期。</p>}
-                        {xiaoxiangOnly && !xiaoxiangAllDatesActive && activeSelectedMonths.length === 0 && validDates && !xiaoxiangDateValid && <p role="alert" className="mt-2.5 text-xs text-[var(--wbx-danger)]">灯塔资料只能选择昨天及更早的日期，且区间最长31天。</p>}
-                        {monthPreview.length > 0 && <p className="mt-2.5 text-xs leading-relaxed text-[var(--wbx-primary)]">整月资料自动下载：{monthPreview.join('、')}。</p>}
-                        {(activeDatasets.some(dataset => ['fraud', 'problem'].includes(dataset)) || activeDatasets.includes('delivery_waybill')) && (
-                          <div className="wb-date-rule-bar">
-                            {activeDatasets.some(dataset => ['fraud', 'problem'].includes(dataset)) && (
-                              <label className="flex items-center gap-1.5 cursor-pointer text-[var(--wbx-text-muted)]">
-                                <input
-                                  type="checkbox"
-                                  checked={refreshHistory}
-                                  disabled={formLocked}
-                                  onChange={event => setRefreshHistory(event.target.checked)}
-                                  className="accent-sky-700 h-3.5 w-3.5 rounded border-[var(--wbx-border-strong)]"
-                                />
-                                <span>强制刷新24小时内历史运单</span>
-                              </label>
-                            )}
-                            {activeDatasets.includes('delivery_waybill') && (
-                              <label className="flex items-center gap-1.5 cursor-pointer text-[var(--wbx-text-muted)]">
-                                <input
-                                  type="checkbox"
-                                  aria-label="运单全城送筛选"
-                                  checked={waybillAllCitySend}
-                                  disabled={formLocked}
-                                  onChange={event => setWaybillAllCitySend(event.target.checked)}
-                                  className="accent-sky-700 h-3.5 w-3.5 rounded border-[var(--wbx-border-strong)]"
-                                />
-                                <span>全城送 <span className="font-normal text-[var(--wbx-text-subtle)]">（仅导出配送标品为全城送的运单）</span></span>
-                              </label>
-                            )}
-                            {activeDatasets.includes('delivery_waybill') && <span className="font-normal text-[var(--wbx-text-subtle)]">运单数据按运单终态时间筛选（当日仅含已完成运单）</span>}
-                          </div>
-                        )}
-                        {orderWindowWarning && <p role="alert" className="mt-3 rounded-lg bg-[var(--wbx-warn-soft)] border border-[var(--wbx-warn-border)] p-3 text-xs text-[var(--wbx-warn)]">欺诈单仅支持最近 {orderWindowDays} 天（{earliestOrder} 至 {dailyDate}），请调整日期或取消该资料。</p>}
-                      </fieldset>
-                    )}
-                    </div>
-                    {/* @wbx:steps2-end */}
-                  </>
-                  );
-                })()}
 
                 {platform === 'payout' && (() => {
                   const payoutRuns = runs.filter(run => run.datasets.some(isPayoutPlatform)).slice(0, 5);
@@ -3960,136 +3910,6 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
         cities={cities}
         onClose={() => setIssueRulesOpen(false)}
       />
-    )}
-
-    {/* 预设新建 / 修改 / 删除通用弹窗 */}
-    {presetModal && (
-      <div
-        className="wb-modal-backdrop"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="custom-preset-title"
-        onClick={() => setPresetModal(null)}
-      >
-        <div className="wb-preset-modal-content" onClick={e => e.stopPropagation()}>
-          <div className="wb-preset-modal-header">
-            <h3 id="custom-preset-title" className="wb-preset-modal-title">
-              {presetModal.mode === 'create' ? '存为自定义城市片区' : '修改城市片区预设'}
-            </h3>
-            <button
-              type="button"
-              className="wb-popover-close-btn"
-              aria-label="关闭"
-              onClick={() => setPresetModal(null)}
-            >
-              <X size={16} />
-            </button>
-          </div>
-
-          <div className="wb-preset-modal-summary">
-            <div>
-              <div className="font-medium text-[var(--wbx-text-secondary)] mb-1">
-                {presetModal.mode === 'create' ? '将包含以下已选城市：' : '当前预设所含城市：'}
-              </div>
-              <div className="text-xs text-[var(--wbx-text-secondary)] break-words leading-relaxed">
-                {(presetModal.mode === 'create' ? cities : (presetModal.cities || [])).join('、') || '（未选城市）'}
-              </div>
-              {presetModal.mode === 'edit' && (
-                <label className="flex items-center gap-2 mt-2 pt-2 border-t border-[var(--wbx-border)] text-xs text-[var(--wbx-primary)] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={!!presetModal.syncWithCurrentSelection}
-                    disabled={!cities.length}
-                    onChange={e => setPresetModal(prev => prev ? { ...prev, syncWithCurrentSelection: e.target.checked } : null)}
-                    className="rounded text-[var(--wbx-primary)] focus:ring-[var(--wbx-primary-soft)]"
-                  />
-                  <span>以当前已勾选的 {cities.length} 个城市覆盖更新此预设</span>
-                </label>
-              )}
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <label htmlFor="custom-preset-input" className="block text-xs font-medium text-[var(--wbx-text-secondary)]">
-              预设名称
-            </label>
-            <input
-              id="custom-preset-input"
-              type="text"
-              autoFocus
-              maxLength={15}
-              placeholder="例如：大湾区核心、包邮区三城"
-              value={presetModal.label}
-              onChange={e => setPresetModal(prev => prev ? { ...prev, label: e.target.value } : null)}
-              onKeyDown={e => {
-                if (e.key === 'Enter') {
-                  const trimmed = presetModal.label.trim();
-                  if (!trimmed) return;
-                  if (presetModal.mode === 'create') {
-                    const next = [...regionPresets, { id: `custom_reg_${Date.now()}`, label: trimmed, cities: [...cities] }];
-                    saveRegionPresetsToStorage(next);
-                  } else if (presetModal.id) {
-                    const targetCities = presetModal.syncWithCurrentSelection && cities.length > 0
-                      ? [...cities]
-                      : (presetModal.cities || []);
-                    const next = regionPresets.map(p => p.id === presetModal.id ? { ...p, label: trimmed, cities: targetCities } : p);
-                    saveRegionPresetsToStorage(next);
-                  }
-                  setPresetModal(null);
-                } else if (e.key === 'Escape') {
-                  setPresetModal(null);
-                }
-              }}
-              className="w-full px-3 py-2 text-sm border border-[var(--wbx-border-strong)] rounded-lg focus:outline-none focus:ring-2 focus:ring-[var(--wbx-primary-soft)]"
-            />
-          </div>
-
-          <div className="wb-preset-modal-footer">
-            {presetModal.mode === 'edit' && presetModal.id && (
-              <button
-                type="button"
-                className="mr-auto inline-flex items-center gap-1 text-xs text-[var(--wbx-danger)] hover:text-[var(--wbx-danger)] hover:bg-[var(--wbx-danger-soft)] px-2.5 py-1.5 rounded transition-colors"
-                onClick={() => {
-                  saveRegionPresetsToStorage(regionPresets.filter(r => r.id !== presetModal.id));
-                  setPresetModal(null);
-                }}
-              >
-                <Trash2 size={12} />
-                <span>删除此预设</span>
-              </button>
-            )}
-            <button
-              type="button"
-              className="wb-button"
-              onClick={() => setPresetModal(null)}
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              className="wb-primary px-4 py-1.5 text-xs font-medium"
-              disabled={!presetModal.label.trim()}
-              onClick={() => {
-                const trimmed = presetModal.label.trim();
-                if (!trimmed) return;
-                if (presetModal.mode === 'create') {
-                  const next = [...regionPresets, { id: `custom_reg_${Date.now()}`, label: trimmed, cities: [...cities] }];
-                  saveRegionPresetsToStorage(next);
-                } else if (presetModal.id) {
-                  const targetCities = presetModal.syncWithCurrentSelection && cities.length > 0
-                    ? [...cities]
-                    : (presetModal.cities || []);
-                  const next = regionPresets.map(p => p.id === presetModal.id ? { ...p, label: trimmed, cities: targetCities } : p);
-                  saveRegionPresetsToStorage(next);
-                }
-                setPresetModal(null);
-              }}
-            >
-              {presetModal.mode === 'create' ? '保存预设' : '保存修改'}
-            </button>
-          </div>
-        </div>
-      </div>
     )}
 
     </div>

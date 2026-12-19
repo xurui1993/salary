@@ -88,40 +88,51 @@ class DeliveryStore:
         return None
 
     def publish(self, key, created, label, files, incomplete=(), move=True, include_manifest=False,
-                sequence_collision=False):
+                sequence_collision=False, shared_folder=None):
         """Verify first; journal every rename. Unregistered files are never overwritten."""
         from download_archive import archive_component, beijing_time
         with LOCK:
             folder = self.directory(key)
             if folder is None:
-                if isinstance(created,str):
-                    parsed=dt.datetime.fromisoformat(created.replace('Z','+00:00'))
-                    created=parsed.astimezone() if parsed.tzinfo is None else parsed
-                moment = beijing_time(created)
-                title = archive_component(label[:65])
-                short=key.split(':')[-1][:6].upper()
-                # 成品按任务创建日期（北京时间 YYMMDD）分目录；已登记的历史目录保持原位。
-                dated_root = self.root / f'{moment:%y%m%d}'
-                folder = dated_root / title
-                if folder.exists() or folder.is_symlink():
-                    if sequence_collision:
-                        suffix = 2
-                        while True:
-                            candidate = dated_root / f'{title}_{suffix}'
-                            if not candidate.exists() and not candidate.is_symlink():
-                                folder = candidate
-                                break
-                            suffix += 1
-                    else:
-                        # 同名任务重跑时追加生成时间与短编号，绝不写入未登记目录。
-                        folder = dated_root / f'{title}_{moment:%Y%m%d-%H%M%S}_{short}'
-                        if folder.exists() or folder.is_symlink():
-                            raise ValueError('交付目录已存在且未登记，未覆盖')
-                folder.mkdir(parents=True)
-                with self.db() as db:
-                    db.execute('INSERT INTO deliveries (key,folder,root) VALUES (?,?,?)', (key,str(folder),str(dated_root)))
+                if shared_folder is not None:
+                    folder = Path(shared_folder).resolve()
+                    if folder.is_symlink() or not folder.is_relative_to(self.root):
+                        raise ValueError('共享交付目录无效')
+                    folder.mkdir(parents=True, exist_ok=True)
+                    with self.db() as db:
+                        db.execute('INSERT INTO deliveries (key,folder,root) VALUES (?,?,?)', (key,str(folder),str(folder.parent)))
+                else:
+                    if isinstance(created,str):
+                        parsed=dt.datetime.fromisoformat(created.replace('Z','+00:00'))
+                        created=parsed.astimezone() if parsed.tzinfo is None else parsed
+                    moment = beijing_time(created)
+                    title = archive_component(label[:65])
+                    short=key.split(':')[-1][:6].upper()
+                    # 成品按任务创建日期（北京时间 YYMMDD）分目录；已登记的历史目录保持原位。
+                    dated_root = self.root / f'{moment:%y%m%d}'
+                    folder = dated_root / title
+                    if folder.exists() or folder.is_symlink():
+                        if sequence_collision:
+                            suffix = 2
+                            while True:
+                                candidate = dated_root / f'{title}_{suffix}'
+                                if not candidate.exists() and not candidate.is_symlink():
+                                    folder = candidate
+                                    break
+                                suffix += 1
+                        else:
+                            # 同名任务重跑时追加生成时间与短编号，绝不写入未登记目录。
+                            folder = dated_root / f'{title}_{moment:%Y%m%d-%H%M%S}_{short}'
+                            if folder.exists() or folder.is_symlink():
+                                raise ValueError('交付目录已存在且未登记，未覆盖')
+                    folder.mkdir(parents=True)
+                    with self.db() as db:
+                        db.execute('INSERT INTO deliveries (key,folder,root) VALUES (?,?,?)', (key,str(folder),str(dated_root)))
             if folder.resolve() != folder or folder.is_symlink():
                 raise ValueError('交付目录无效')
+            with self.db() as db:
+                old = [dict(r) for r in db.execute('SELECT * FROM artifacts WHERE task_key=?',(key,))]
+            known={Path(row['path']):row for row in old}
             # Prepare the complete set before touching any source file.
             prepared, used = [], set()
             for entry in files:
@@ -152,13 +163,22 @@ class DeliveryStore:
                 used_key = ((group or ''), name.casefold())
                 if used_key in used:
                     name = f"{Path(name).stem}_{entry['run_id'][:6]}_{entry['id'][:6]}{Path(name).suffix}"
-                used.add(((group or ''), name.casefold()))
                 target = folder / group / leaf(name) if group else folder / leaf(name)
+                if shared_folder is not None and target.exists() and target != source and target not in known:
+                    stem, ext = Path(name).stem, Path(name).suffix
+                    suffix_idx = 2
+                    while True:
+                        candidate_name = leaf(f'{stem}_{suffix_idx}{ext}')
+                        candidate_key = ((group or ''), candidate_name.casefold())
+                        candidate_target = folder / group / candidate_name if group else folder / candidate_name
+                        if candidate_key not in used and not candidate_target.exists() and not candidate_target.is_symlink():
+                            name = candidate_name
+                            target = candidate_target
+                            break
+                        suffix_idx += 1
+                used.add(((group or ''), name.casefold()))
                 prepared.append((entry,source,target,checksum,length))
             desired = {(e['run_id'],e['id']) for e,_,_,_,_ in prepared}
-            with self.db() as db:
-                old = [dict(r) for r in db.execute('SELECT * FROM artifacts WHERE task_key=?',(key,))]
-            known={Path(row['path']):row for row in old}
             for entry,source,target,checksum,length in prepared:
                 if target.exists() and target!=source:
                     prior=known.get(target)
@@ -245,20 +265,29 @@ class DeliveryStore:
             db.execute('UPDATE moves SET committed=1 WHERE id=?',(transaction,))
 
     def purge(self, key, delete_files=True):
-        """Remove delivery metadata for key and optionally delete its confined delivery folder."""
+        """Remove delivery metadata for key and optionally delete its confined delivery folder or owned artifacts."""
         with LOCK:
             folder = None
             root = None
+            artifact_paths = []
+            is_shared = False
             with self.db() as db:
                 row = db.execute('SELECT folder, root FROM deliveries WHERE key=?', (key,)).fetchone()
                 if row is not None:
                     folder = Path(row['folder'])
                     root = Path(row['root'])
+                    shared_row = db.execute('SELECT COUNT(*) FROM deliveries WHERE folder=? AND key!=?', (row['folder'], key)).fetchone()
+                    is_shared = bool(shared_row and shared_row[0] > 0)
+                artifact_paths = [Path(r['path']) for r in db.execute('SELECT path FROM artifacts WHERE task_key=?', (key,)).fetchall()]
                 db.execute('DELETE FROM artifacts WHERE task_key=?', (key,))
                 db.execute('DELETE FROM deliveries WHERE key=?', (key,))
                 if folder is not None:
-                    prefix = str(folder) + os.sep
-                    db.execute('DELETE FROM moves WHERE destination=? OR destination LIKE ?', (str(folder), prefix + '%'))
+                    if is_shared:
+                        for ap in artifact_paths:
+                            db.execute('DELETE FROM moves WHERE destination=?', (str(ap),))
+                    else:
+                        prefix = str(folder) + os.sep
+                        db.execute('DELETE FROM moves WHERE destination=? OR destination LIKE ?', (str(folder), prefix + '%'))
             if delete_files:
                 if folder is not None and root is not None:
                     try:
@@ -272,7 +301,30 @@ class DeliveryStore:
                             and resolved_folder.is_relative_to(resolved_root)
                             and resolved_folder.exists()
                         ):
-                            shutil.rmtree(resolved_folder, ignore_errors=True)
+                            if is_shared:
+                                for ap in artifact_paths:
+                                    try:
+                                        if not ap.is_symlink() and ap.resolve().is_relative_to(resolved_folder) and ap.is_file():
+                                            ap.unlink()
+                                    except OSError:
+                                        pass
+                            else:
+                                remaining = False
+                                if artifact_paths:
+                                    owned = {ap.resolve() for ap in artifact_paths if ap.exists()}
+                                    for child in resolved_folder.iterdir():
+                                        if child.is_file() and child.resolve() not in owned and child.name != '文件清单.csv':
+                                            remaining = True
+                                            break
+                                if remaining:
+                                    for ap in artifact_paths:
+                                        try:
+                                            if not ap.is_symlink() and ap.resolve().is_relative_to(resolved_folder) and ap.is_file():
+                                                ap.unlink()
+                                        except OSError:
+                                            pass
+                                else:
+                                    shutil.rmtree(resolved_folder, ignore_errors=True)
                     except OSError:
                         pass
                 history_dir = self.private / 'history' / hashlib.sha256(key.encode()).hexdigest()
@@ -295,7 +347,7 @@ def project_store():
     return DeliveryStore(ROOT/'backend/.local_downloads/deliveries.sqlite3',configured_output_root())
 
 
-def external_delivery(key, created, label, output, move=True, store=None):
+def external_delivery(key, created, label, output, move=True, store=None, shared_folder=None):
     source = Path(output).resolve()
     candidates = sorted(source.rglob('*')) if source.is_dir() else [source]
     files = [path for path in candidates if path.is_file() and not path.is_symlink() and path.suffix.lower() in ('.xlsx','.xls','.csv') and not path.name.startswith('.')]
@@ -305,7 +357,7 @@ def external_delivery(key, created, label, output, move=True, store=None):
                   path=str(path),name=path.name,city='',dataset=label) for path in files]
     if not entries:
         raise ValueError('尚无可交付的结果文件')
-    return (store or project_store()).publish(key,created,label,entries,move=move)
+    return (store or project_store()).publish(key,created,label,entries,move=move,shared_folder=shared_folder)
 
 
 def approval_delivery(manager, scope, key, store=None):

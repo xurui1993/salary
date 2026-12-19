@@ -54,7 +54,6 @@ function CommandIcon({ item }: { item: ShellCommandItem }) {
     if (action.view === 'platform-auth') return <KeyRound size={15} />;
     if (action.view === 'scheduled-tasks') return <CalendarClock size={15} />;
     if (action.view === 'accounts') return <ShieldCheck size={15} />;
-    if (action.view === 'global-config') return <Settings2 size={15} />;
     return <BadgeDollarSign size={15} />;
   }
   if (action.type === 'open-dock') return <ShieldCheck size={15} />;
