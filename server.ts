@@ -13,6 +13,7 @@ import {
   workspaceConfigPath,
 } from "./server/gatewayAuth.ts";
 import { acquireStartupLock, assertPortAvailable } from "./server/startupGuard.ts";
+import { diagLog, installRuntimeDiagnostics, memorySummary, pipeChildOutput } from "./server/runtimeDiagnostics.ts";
 import { createLegacyBoundary } from "./server/legacyDownloadBoundary.ts";
 import { deliveryDownloadAlias } from './server/deliveryDownloadAlias.ts';
 import { extractSourceArchive } from './server/sourceArchive.ts';
@@ -88,6 +89,7 @@ function ensureConfigExists() {
 }
 
 async function startServer() {
+  installRuntimeDiagnostics({ logDir: path.resolve(process.env.DIAG_LOG_DIR || "logs") });
   const app = express();
   let isAppReady = false;
   let markAppReady!: () => void;
@@ -219,25 +221,36 @@ async function startServer() {
       ["-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", String(backendPort), "--no-proxy-headers"],
       {
         cwd: path.join(process.cwd(), "backend"),
-        stdio: "inherit",
+        // Piped (not inherited) so Python output is tee'd into logs/server-*.log.
+        stdio: ["ignore", "pipe", "pipe"],
         shell: false,
         windowsHide: true,
         env: {
           ...process.env,
           NODE_EXECUTABLE: process.execPath,
           PYTHONIOENCODING: "utf-8",
+          PYTHONUNBUFFERED: "1",
+          DIAG_LOG_DIR: path.resolve(process.env.DIAG_LOG_DIR || "logs"),
           FENGSHEN_DOWNLOAD_PROXY_SECRET: proxySecret,
           REQUIRE_AUTH_SESSION: localTestMode ? "0" : "1",
         },
       },
     );
 
+    pipeChildOutput(pythonProcess.stdout, "stdout", "py");
+    pipeChildOutput(pythonProcess.stderr, "stderr", "py");
+    diagLog(`python backend spawned pid=${pythonProcess.pid ?? "?"} port=${backendPort}`);
+
     pythonProcess.on("error", (err) => {
       console.error(`Failed to start python:`, err);
     });
 
-    pythonProcess.on("close", (code) => {
+    pythonProcess.on("close", (code, signal) => {
       console.log(`Python backend exited with code ${code}`);
+      diagLog(
+        `python backend pid=${pythonProcess.pid ?? "?"} exited code=${code} signal=${signal ?? "none"} ` +
+          `(see logs/python-faulthandler.log for native crash stacks) gateway ${memorySummary()}`,
+      );
     });
 
     const cleanup = () => {

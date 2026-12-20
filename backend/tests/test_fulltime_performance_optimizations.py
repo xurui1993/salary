@@ -1,0 +1,258 @@
+"""Regression tests for full-time payroll throughput & pipelining optimizations."""
+from __future__ import annotations
+
+import datetime as dt
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import openpyxl
+from openpyxl.worksheet.formula import ArrayFormula
+import pandas as pd
+
+from download_jobs import DownloadManager
+from download_service import NATIVE_FORMATTED_DATASETS
+from fulltime_audit_backup import (
+    export_cleaned_attendance_xlsx,
+    export_cleaned_delivery_bill_csv,
+)
+from fulltime_fast_writer import FAST_SHEET_MIN_ROWS, FulltimeFastSheetWriter
+from fulltime_processor import (
+    _build_lanorange_status_map,
+    _compile_formula_template,
+    _norm_station_key,
+    _normalize_df_station_parens,
+    _write_dataframe_to_sheet,
+    compute_delivery_metrics,
+)
+from fulltime_queue import FulltimePayrollQueue
+from fulltime_template_spec import SheetSpec, _classify_source_role
+
+
+class TestFulltimePerformanceOptimizations(unittest.TestCase):
+    def test_platform_lane_splits_fengshen_orders_and_bills(self):
+        self.assertEqual(DownloadManager._platform_lane({"datasets": ["problem", "fraud"]}), "fengshen_orders")
+        self.assertEqual(
+            DownloadManager._platform_lane({"datasets": ["problem", "fraud", "delivery_waybill"]}),
+            "fengshen_orders",
+        )
+        self.assertEqual(
+            DownloadManager._platform_lane({"datasets": ["rider_monthly", "delivery_fee", "attendance_detail"]}),
+            "fengshen_bills",
+        )
+        self.assertEqual(
+            DownloadManager._platform_lane({"datasets": ["problem", "rider_monthly"]}),
+            "fengshen",
+        )
+        self.assertEqual(
+            DownloadManager._platform_lane({"datasets": ["lcmdr_archive", "lcmdr_exit"]}),
+            "lanorange_mdr",
+        )
+
+    def test_attendance_detail_is_natively_formatted(self):
+        self.assertIn("attendance_detail", NATIVE_FORMATTED_DATASETS)
+
+    def test_fast_sheet_writer_preserves_headers_types_and_formulas(self):
+        n_rows = FAST_SHEET_MIN_ROWS + 50
+        with tempfile.TemporaryDirectory() as td:
+            out_path = Path(td) / "fast_out.xlsx"
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = "配送单"
+            ws.append(["骑手ID", "姓名", "日期", "金额", "普通公式", "数组公式"])
+            ws.cell(row=2, column=1, value=1001)
+            ws.cell(row=2, column=2, value="样例")
+            ws.cell(row=2, column=3, value=dt.date(2026, 11, 1))
+            ws.cell(row=2, column=4, value=12.5)
+            ws.cell(row=2, column=5, value="=D2*2")
+            ws.cell(row=2, column=6, value=ArrayFormula("F2", '=IF(D2>0,"有效","无")'))
+
+            spec = SheetSpec(
+                name="配送单",
+                kind="source",
+                role="delivery_fee",
+                header_row=1,
+                data_start_row=2,
+                headers=["骑手ID", "姓名", "日期", "金额", "普通公式", "数组公式"],
+            )
+            df = pd.DataFrame({
+                "骑手ID": list(range(1, n_rows + 1)),
+                "姓名": [f"骑手<{i}>&测试" for i in range(1, n_rows + 1)],
+                "日期": [dt.date(2026, 11, 1 + (i % 28)) for i in range(n_rows)],
+                "金额": [round(i * 1.5, 2) for i in range(1, n_rows + 1)],
+            })
+
+            writer = FulltimeFastSheetWriter(scratch_root=Path(td) / "tmp")
+            try:
+                cnt = _write_dataframe_to_sheet(ws, spec, df, fast_writer=writer)
+                self.assertEqual(cnt, n_rows)
+                self.assertIn("配送单", writer.staged_sheet_names)
+                writer.save_workbook(wb, out_path)
+                wb.close()
+            finally:
+                writer.cleanup()
+
+            check_wb = openpyxl.load_workbook(out_path, read_only=True, data_only=False)
+            try:
+                cws = check_wb["配送单"]
+                rows = list(cws.iter_rows(values_only=True))
+                self.assertEqual(len(rows), n_rows + 1)
+                self.assertEqual(rows[0], ("骑手ID", "姓名", "日期", "金额", "普通公式", "数组公式"))
+                # First data row (row 2)
+                self.assertEqual(rows[1][0], 1)
+                self.assertEqual(rows[1][1], "骑手<1>&测试")
+                self.assertEqual(rows[1][3], 1.5)
+                self.assertEqual(rows[1][4], "=D2*2")
+                # Last data row (row n_rows + 1)
+                last_r = n_rows + 1
+                self.assertEqual(rows[-1][0], n_rows)
+                self.assertEqual(rows[-1][1], f"骑手<{n_rows}>&测试")
+                self.assertEqual(rows[-1][4], f"=D{last_r}*2")
+                arr_val = rows[-1][5]
+                arr_text = arr_val.text if isinstance(arr_val, ArrayFormula) else str(arr_val)
+                self.assertIn(f"D{last_r}>0", arr_text)
+            finally:
+                check_wb.close()
+
+    def test_retry_task_reuses_existing_ready_materials(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ready_file = root / "bill.xlsx"
+            ready_file.write_bytes(b"dummy")
+            q = FulltimePayrollQueue(root=root, autostart=False)
+            task = {
+                "id": "ft_test_retry",
+                "wid": "w1",
+                "owner": "u1",
+                "city": "天津",
+                "month": "2026-11",
+                "required_datasets": ["rider_monthly", "delivery_fee", "payment_binding"],
+                "skip_payment_binding": True,
+                "status": "error",
+                "hidden": False,
+                "created_ts": 1.0,
+                "materials": [
+                    {
+                        "key": "rider_monthly",
+                        "label": "风神账单",
+                        "status": "ready",
+                        "elapsed_seconds": 8.5,
+                        "filename": "bill.xlsx",
+                        "detail": "已就绪（1 个文件）",
+                        "run_id": "r1",
+                        "file_id": "f1",
+                        "file_paths": [str(ready_file)],
+                    },
+                    {
+                        "key": "delivery_fee",
+                        "label": "配送费",
+                        "status": "error",
+                        "elapsed_seconds": 12.0,
+                        "filename": "",
+                        "detail": "网络超时",
+                    },
+                    {
+                        "key": "payment_binding",
+                        "label": "骑手支付绑定",
+                        "status": "skipped",
+                        "elapsed_seconds": None,
+                        "filename": "",
+                        "detail": "已按选项跳过",
+                    },
+                ],
+            }
+            q._save(task)
+            retried = q.retry_task("w1", "ft_test_retry")
+            by_key = {m["key"]: m for m in retried["materials"]}
+            self.assertEqual(retried["status"], "queued")
+            self.assertEqual(by_key["rider_monthly"]["status"], "ready")
+            self.assertEqual(by_key["rider_monthly"]["file_paths"], [str(ready_file)])
+            self.assertEqual(by_key["delivery_fee"]["status"], "pending")
+            self.assertEqual(by_key["payment_binding"]["status"], "skipped")
+
+    def test_a5_role_detection_and_station_parens(self):
+        # 韶关同时存在「次月骑手详情」和「11月骑手详情」，11月骑手详情必须归为当月 rider_detail_curr
+        all_names = ["风神账单1210", "次月骑手详情", "11月骑手详情"]
+        self.assertEqual(_classify_source_role("次月骑手详情", all_names), "rider_detail_next")
+        self.assertEqual(_classify_source_role("11月骑手详情", all_names), "rider_detail_curr")
+
+        df = pd.DataFrame({"团队名称": ["麻豆人-大润发韶关店（淘鲜达店配）_新专送"]})
+        norm = _normalize_df_station_parens(df)
+        self.assertEqual(norm["团队名称"].iloc[0], "麻豆人-大润发韶关店(淘鲜达店配)_新专送")
+        self.assertEqual(
+            _norm_station_key("天津-麻豆人-梅江会展中心站_新专送"),
+            _norm_station_key("天津麻豆人-梅江会展中心站-UB"),
+        )
+
+    def test_rule3_lanorange_type_change_filtered_by_settlement_month(self):
+        frames = {
+            "lcmdr_type_change": pd.DataFrame([
+                {"骑手ID": "1001", "变更类型": "兼职转全职", "生效日期": "2026-11-15"},
+                {"骑手ID": "1002", "变更类型": "全职转兼职", "生效日期": "2026-10-20"},
+                {"骑手ID": "1003", "变更类型": "兼职转全职", "生效日期": "2026-12-03"},
+            ])
+        }
+        smap = _build_lanorange_status_map(frames, month="2026-11")
+        self.assertEqual(smap["1001"]["change_info"], "兼职转全职")
+        self.assertNotIn("1002", smap)
+        self.assertNotIn("1003", smap)
+
+    def test_a3_dongguan_delivery_split_metrics(self):
+        # 2026-11-02 is Monday (weekday), 2026-11-07 is Saturday (weekend)
+        delivery_df = pd.DataFrame([
+            {"账单时间": "2026-11-02", "团队名称": "常平站", "骑手ID": "2001", "详情": "完成单", "运单号": "W1"},
+            {"账单时间": "2026-11-02", "团队名称": "常平站", "骑手ID": "2001", "详情": "完成单-超时", "运单号": "W2"},
+            {"账单时间": "2026-11-07", "团队名称": "常平站", "骑手ID": "2001", "详情": "完成单-超时", "运单号": "W3"},
+            {"账单时间": "2026-11-07", "团队名称": "常平站", "骑手ID": "2001", "详情": "完成单", "运单号": "W4"},
+            {"账单时间": "2026-11-07", "团队名称": "常平站", "骑手ID": "2001", "详情": "异常单-用户取消", "运单号": "W5"},
+        ])
+        problem_df = pd.DataFrame([
+            {"类型": "超时", "运单号": "W2"},
+            {"类型": "T10", "运单号": "W3"},
+        ])
+        fraud_df = pd.DataFrame([{"运单号": "W4"}])
+        m = compute_delivery_metrics(delivery_df, problem_df, fraud_df=fraud_df)
+        # pure_valid=1 (W1), timeout=1 (W2), t10=1 (W3), weekday=2 (W1,W2), weekend=1 (W3); W4 fraud excluded, W5 abnormal excluded
+        self.assertEqual(m["split_by_team_rider"][("常平站", "2001")], (1, 1, 1, 2, 1))
+        self.assertEqual(m["fraud_excluded"], 1)
+
+    def test_cleaned_audit_backups_delivery_and_attendance(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            delivery_df = pd.DataFrame([
+                {"账单时间": "2026-11-02", "团队名称": "测试站（A）", "骑手ID": "3001", "详情": "完成单", "运单号": "D1"},
+                {"账单时间": "2026-11-02", "团队名称": "测试站（A）", "骑手ID": "3001", "详情": "完成单-超时", "运单号": "D2"},
+                {"账单时间": "2026-11-02", "团队名称": "测试站（A）", "骑手ID": "3001", "详情": "完成单", "运单号": "D3"},
+                {"账单时间": "2026-11-02", "团队名称": "测试站（A）", "骑手ID": "3001", "详情": "异常单-取消", "运单号": "D4"},
+            ])
+            problem_df = pd.DataFrame([{"类型": "不准时单", "运单号": "D2"}])
+            fraud_df = pd.DataFrame([{"运单号": "D3"}])
+            out_csv = td_p / "11月测试整月配送账单.csv"
+            stats = export_cleaned_delivery_bill_csv(delivery_df, out_csv, problem_df=problem_df, fraud_df=fraud_df)
+            self.assertEqual(stats["total_rows"], 2)
+            self.assertEqual(stats["valid_rows"], 1)
+            self.assertEqual(stats["late_rows"], 1)
+            self.assertEqual(stats["fraud_excluded"], 1)
+            res_df = pd.read_csv(out_csv, dtype=str)
+            self.assertEqual(list(res_df["配送单分类"]), ["完成单", "完成单-不准时"])
+            self.assertEqual(res_df["团队名称"].iloc[0], "测试站(A)")
+
+            att_df = pd.DataFrame([
+                {"站点名称": "测试站（A）", "骑手ID": "3001", "时段": "全天", "是否排班": "排班", "是否达成": "达成"},
+                {"站点名称": "测试站（A）", "骑手ID": "3001", "时段": "午高峰", "是否排班": "排班", "是否达成": "未达成"},
+            ])
+            out_xlsx = td_p / "11月测试整月骑手考勤.xlsx"
+            cnt = export_cleaned_attendance_xlsx(att_df, out_xlsx)
+            self.assertEqual(cnt, 2)
+            wb = openpyxl.load_workbook(out_xlsx, read_only=True)
+            rows = list(wb.active.iter_rows(values_only=True))
+            wb.close()
+            self.assertEqual(len(rows), 3)  # header + 2 full rows (not truncated!)
+            self.assertEqual(rows[1][0], "测试站(A)")
+
+
+if __name__ == "__main__":
+    unittest.main()

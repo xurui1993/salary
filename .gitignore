@@ -21,3 +21,4 @@ backend/tests/tmp*/
 /server.log
 /server-restart.log
 /logs/
+system_templates/fulltime/_backup_pre_phase2/

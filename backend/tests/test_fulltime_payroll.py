@@ -266,8 +266,9 @@ class TestFulltimePayroll(unittest.TestCase):
         self.assertTrue(metrics["has_data"])
         self.assertEqual(metrics["orders_by_team_rider"][("主站A", "1001")], (2, 1))
         self.assertEqual(metrics["orders_by_team_rider"][("辅站B", "1001")], (1, 0))
-        self.assertEqual(metrics["attendance_by_team_rider"][("主站A", "1001")], 3)
-        self.assertNotIn(("辅站B", "1001"), metrics["attendance_by_team_rider"])
+        # A-2 口径：安全基金 11月出勤天按骑手在各站点的实际跑单天数分别统计（主站A 2天，辅站B 1天）
+        self.assertEqual(metrics["attendance_by_team_rider"][("主站A", "1001")], 2)
+        self.assertEqual(metrics["attendance_by_team_rider"][("辅站B", "1001")], 1)
 
         # 端到端验证泉州模板回填「基本提成 J/K/L」与「安全基金 F」
         tpl = PROJECT_ROOT / "system_templates" / "fulltime" / "泉州-全职template.xlsx"
@@ -299,8 +300,8 @@ class TestFulltimePayroll(unittest.TestCase):
                 self.assertEqual(rows_b["主站A"], (2, 1, "=SUM(J2:K2)"))
                 self.assertEqual(rows_b["辅站B"], (1, 0, "=SUM(J3:K3)"))
                 rows_f = {ws_f.cell(r, 1).value: ws_f.cell(r, 6).value for r in (2, 3)}
-                self.assertEqual(rows_f["主站A"], 3)
-                self.assertEqual(rows_f["辅站B"], 0)
+                self.assertEqual(rows_f["主站A"], 2)
+                self.assertEqual(rows_f["辅站B"], 1)
             finally:
                 wb.close()
 

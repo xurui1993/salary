@@ -5,6 +5,9 @@
 # 2. 调用 processor, tasks 等核心计算逻辑
 # 3. 提供本地资源管理器弹窗、系统状态监控等辅助接口
 # ==========================================
+import runtime_diagnostics
+runtime_diagnostics.install()
+
 import zipfile
 import hashlib_compat
 from workbook_policy import install_zip_policy

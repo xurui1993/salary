@@ -55,6 +55,24 @@ class FulltimeBatchDownloadPayload(BaseModel):
     ids: list[str]
 
 
+class FulltimeSalaryPlanImportPayload(BaseModel):
+    filename: str
+    file_base64: str
+
+
+class FulltimeLiveRefreshPayload(BaseModel):
+    targets: list[str] = ["rider_monthly", "payment_binding", "rider_detail_next", "lcmdr_exit_live"]
+
+
+class FulltimeLiveRefreshUploadPayload(BaseModel):
+    city: str
+    month: str
+    filename: str
+    file_base64: str
+    targets: list[str] = ["rider_monthly", "payment_binding", "rider_detail_next", "lcmdr_exit_live"]
+    exclude_separation: bool = True
+
+
 # ─── 全职模板管理接口 ───────────────────────────────────────────────────────
 
 @router.get("/templates")
@@ -367,3 +385,246 @@ async def api_exclude_fulltime_problem_orders(
 
     updated = queue.record_problem_exclude(wid, task_id, message or "问题单剔除完成", logs)
     return {"success": True, "message": message or "问题单剔除完成", "logs": logs, "task": updated}
+
+
+# ─── 发薪名单导出 / 薪资方案导入 / 一键实时数据刷新 ─────────────────────────
+
+@router.get("/queue/{task_id}/roster-export")
+async def api_download_fulltime_roster_export(task_id: str, request: Request):
+    require_permission(request, "payroll")
+    wid = current_workspace()
+    try:
+        task = get_fulltime_queue().get_task(wid, task_id)
+    except SourceError as err:
+        raise HTTPException(404, str(err)) from err
+
+    roster_file = Path(str(task.get("roster_export_file") or ""))
+    if not roster_file.is_file():
+        out_dir = Path(str(task.get("output_dir") or ""))
+        if out_dir.is_dir():
+            cands = sorted(out_dir.glob("*发薪名单与方案判定*.xlsx"))
+            if cands:
+                roster_file = cands[0]
+    if not roster_file.is_file():
+        raise HTTPException(404, "未找到该批次的 5 表发薪名单文件（旧任务需重新生成一次）")
+    encoded = quote(roster_file.name)
+    return FileResponse(
+        roster_file,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded}"},
+    )
+
+
+@router.get("/salary-plans")
+async def api_list_fulltime_salary_plans(request: Request, month: Optional[str] = None):
+    from fulltime_plan_store import list_salary_plans
+
+    require_permission(request, "payroll")
+    wid = current_workspace()
+    plans = list_salary_plans(ROOT, wid=wid, month=month)
+    return {"success": True, "plans": plans}
+
+
+@router.post("/queue/{task_id}/import-salary-plan")
+async def api_import_fulltime_salary_plan(
+    task_id: str,
+    payload: FulltimeSalaryPlanImportPayload,
+    request: Request,
+):
+    import asyncio
+    import base64
+    import tempfile
+    from delivery_store import digest as file_digest, project_store
+    from fulltime_plan_store import apply_salary_plan_inplace, parse_salary_plan_file, save_salary_plan
+
+    require_permission(request, "payroll")
+    wid = current_workspace()
+    queue = get_fulltime_queue()
+    try:
+        task = queue.get_task(wid, task_id)
+    except SourceError as err:
+        raise HTTPException(404, str(err)) from err
+
+    if task.get("status") != "completed":
+        raise HTTPException(409, "仅支持对已完成的全职核算任务导入薪资方案")
+    salary_path = Path(str(task.get("output_file") or ""))
+    if not salary_path.is_file():
+        raise HTTPException(404, "未找到该批次的全职工资表文件")
+
+    try:
+        raw_bytes = base64.b64decode(payload.file_base64)
+    except Exception as exc:
+        raise HTTPException(400, "薪资方案文件编码无效") from exc
+    if not raw_bytes:
+        raise HTTPException(400, "上传的薪资方案文件为空")
+
+    suffix = Path(payload.filename or "salary_plan.xlsx").suffix.lower() or ".xlsx"
+    if suffix not in (".xlsx", ".xls", ".csv"):
+        raise HTTPException(400, "仅支持上传 .xlsx / .xls / .csv 格式的薪资方案文件")
+
+    def _do_import() -> dict:
+        with tempfile.TemporaryDirectory(prefix="ft_plan_") as tmp:
+            plan_path = Path(tmp) / f"salary_plan{suffix}"
+            plan_path.write_bytes(raw_bytes)
+            parsed = parse_salary_plan_file(plan_path)
+            save_salary_plan(
+                ROOT,
+                wid=wid,
+                city=task["city"],
+                month=task["month"],
+                filename=payload.filename or plan_path.name,
+                parsed=parsed,
+            )
+            apply_res = apply_salary_plan_inplace(
+                salary_path,
+                city=task["city"],
+                plan_map=parsed["records"],
+            )
+        store = project_store()
+        with store.db() as db:
+            db.execute(
+                "UPDATE artifacts SET sha256=?, bytes=? WHERE task_key=? AND file_id='fulltime_payroll'",
+                (file_digest(salary_path), salary_path.stat().st_size, f"fulltime:{wid}:{task_id}"),
+            )
+        return {
+            "filename": payload.filename or "salary_plan.xlsx",
+            "total_rows": parsed["total_rows"],
+            "filled_plan_rows": parsed["filled_plan_rows"],
+            "filled_date_rows": parsed["filled_date_rows"],
+            "matched_rows": apply_res.get("matched_rows", 0),
+            "updated_sheets": apply_res.get("updated_sheets", {}),
+        }
+
+    try:
+        info = await asyncio.to_thread(_do_import)
+    except ValueError as err:
+        raise HTTPException(400, str(err)) from err
+    except Exception as exc:
+        raise HTTPException(500, f"导入薪资方案失败：{exc}") from exc
+
+    updated_task = queue.record_salary_plan_import(wid, task_id, info)
+    return {
+        "success": True,
+        "message": f"已原位回填薪资方案 {info['filled_plan_rows']} 条、首跑日期 {info['filled_date_rows']} 条（未重新下载数据）",
+        "info": info,
+        "task": updated_task,
+    }
+
+
+@router.post("/queue/{task_id}/refresh-live")
+async def api_refresh_fulltime_live(
+    task_id: str,
+    payload: FulltimeLiveRefreshPayload,
+    request: Request,
+):
+    import asyncio
+    from delivery_store import digest as file_digest, project_store
+    from fulltime_live_refresh import refresh_fulltime_live_sheets
+
+    user = require_permission(request, "payroll")
+    wid = current_workspace()
+    queue = get_fulltime_queue()
+    try:
+        task = queue.get_task(wid, task_id)
+    except SourceError as err:
+        raise HTTPException(404, str(err)) from err
+
+    if task.get("status") != "completed":
+        raise HTTPException(409, "仅支持对已完成的全职核算任务执行实时数据刷新")
+    salary_path = Path(str(task.get("output_file") or ""))
+    if not salary_path.is_file():
+        raise HTTPException(404, "未找到该批次的全职工资表文件")
+
+    owner = str(task.get("owner") or user.get("username") or "admin")
+
+    def _do_refresh() -> dict:
+        res = refresh_fulltime_live_sheets(
+            owner=owner,
+            city=task["city"],
+            month=task["month"],
+            workbook_path=salary_path,
+            targets=payload.targets,
+            exclude_separation=bool(task.get("exclude_separation", True)),
+            log_cb=lambda msg, lvl="INFO": queue._append_log(task, f"[实时刷新] {msg}", lvl),
+        )
+        store = project_store()
+        with store.db() as db:
+            db.execute(
+                "UPDATE artifacts SET sha256=?, bytes=? WHERE task_key=? AND file_id='fulltime_payroll'",
+                (file_digest(salary_path), salary_path.stat().st_size, f"fulltime:{wid}:{task_id}"),
+            )
+        return res
+
+    try:
+        res = await asyncio.to_thread(_do_refresh)
+    except SourceError as err:
+        raise HTTPException(400, str(err)) from err
+    except Exception as exc:
+        raise HTTPException(500, f"实时刷新失败：{exc}") from exc
+
+    updated_task = queue.record_live_refresh(wid, task_id, res)
+    return {"success": True, "message": res.get("summary", "实时数据刷新完成"), "result": res, "task": updated_task}
+
+
+@router.post("/refresh-live-upload")
+async def api_refresh_fulltime_live_upload(
+    payload: FulltimeLiveRefreshUploadPayload,
+    request: Request,
+):
+    import asyncio
+    import base64
+    import io
+    import tempfile
+    from fastapi.responses import StreamingResponse
+    from fulltime_live_refresh import refresh_fulltime_live_sheets
+
+    user = require_permission(request, "payroll")
+    owner = str(user.get("username") or "admin")
+
+    try:
+        raw_bytes = base64.b64decode(payload.file_base64)
+    except Exception as exc:
+        raise HTTPException(400, "上传的工资表文件编码无效") from exc
+    if not raw_bytes:
+        raise HTTPException(400, "上传的工资表文件为空")
+
+    orig_name = Path(payload.filename or f"{payload.city}全职工资表.xlsx").name
+    if Path(orig_name).suffix.lower() != ".xlsx":
+        raise HTTPException(400, "仅支持上传 .xlsx 格式的全职工资表")
+
+    def _do_upload_refresh() -> tuple[bytes, str, str]:
+        with tempfile.TemporaryDirectory(prefix="ft_live_up_") as tmp:
+            tmp_dir = Path(tmp)
+            in_path = tmp_dir / orig_name
+            in_path.write_bytes(raw_bytes)
+            out_path = tmp_dir / f"{Path(orig_name).stem}_已刷新.xlsx"
+            res = refresh_fulltime_live_sheets(
+                owner=owner,
+                city=payload.city,
+                month=payload.month,
+                workbook_path=in_path,
+                output_path=out_path,
+                targets=payload.targets,
+                exclude_separation=bool(payload.exclude_separation),
+            )
+            stamp = res.get("date_suffix", "")
+            dl_name = f"{Path(orig_name).stem}_刷新{stamp}.xlsx"
+            return out_path.read_bytes(), dl_name, res.get("summary", "实时数据刷新完成")
+
+    try:
+        out_bytes, dl_name, summary = await asyncio.to_thread(_do_upload_refresh)
+    except SourceError as err:
+        raise HTTPException(400, str(err)) from err
+    except Exception as exc:
+        raise HTTPException(500, f"上传表实时刷新失败：{exc}") from exc
+
+    encoded = quote(dl_name)
+    return StreamingResponse(
+        io.BytesIO(out_bytes),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{encoded}",
+            "X-Refresh-Summary": quote(summary),
+            "Access-Control-Expose-Headers": "Content-Disposition, X-Refresh-Summary",
+        },
+    )

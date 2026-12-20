@@ -124,11 +124,11 @@ class FulltimeTemplateSpec:
 
 def _classify_source_role(sheet_name: str, all_names: list[str]) -> str:
     clean = sheet_name.strip()
-    if "风神账单" in clean or "风神骑手账单" in clean or "骑手风神账单" in clean:
+    if clean == "风神骑手账单" or re.fullmatch(r"风神骑手账单\d{4}", clean) or "风神账单" in clean or "风神骑手账单" in clean or "骑手风神账单" in clean:
         return "rider_monthly"
     if clean == "全城送订单" or "全城送订单" in clean:
         return "all_city_send_orders"
-    if clean == "配送单":
+    if clean in ("配送单", "考核配送明细"):
         return "delivery_fee"
     if clean.startswith("违规索赔"):
         return "penalty"
@@ -136,16 +136,27 @@ def _classify_source_role(sheet_name: str, all_names: list[str]) -> str:
         return "problem"
     if clean == "有效出勤天":
         return "rider_detail_curr"
-    if clean in ("次月骑手详情", "最新跑单详情", "最新出勤", "最新跑单"):
+    if (
+        clean in ("骑手详情", "次月骑手详情", "最新跑单详情", "最新出勤", "最新跑单")
+        or re.fullmatch(r"骑手详情\d{4}", clean)
+    ):
         return "rider_detail_next"
     if "骑手详情" in clean:
-        # 区分当月骑手详情 vs 次月骑手详情（例如 11月骑手详情 vs 12月骑手详情）
+        # 区分当月骑手详情 vs 次月骑手详情（例如 11月骑手详情 vs 12月骑手详情 / 次月骑手详情）
         if "鞋都" in clean or "新人奖" in clean or "统计" in clean:
             return ""
+        has_explicit_next = any(
+            n.strip() in ("次月骑手详情", "最新跑单详情", "最新出勤", "最新跑单")
+            for n in all_names
+        )
         detail_sheets = [
             n.strip() for n in all_names
-            if "骑手详情" in n and not any(k in n for k in ("鞋都", "新人奖", "统计"))
+            if "骑手详情" in n
+            and n.strip() != "次月骑手详情"
+            and not any(k in n for k in ("鞋都", "新人奖", "统计"))
         ]
+        if has_explicit_next and len(detail_sheets) == 1:
+            return "rider_detail_curr"
         has_valid_att = any(n.strip() == "有效出勤天" for n in all_names)
         if has_valid_att:
             return "rider_detail_next"
@@ -235,7 +246,7 @@ def inspect_fulltime_template(path: str | Path, city: str = "") -> FulltimeTempl
         city = p.name.replace("-全职template.xlsx", "").replace("-template.xlsx", "").replace(".xlsx", "").strip()
     stat = p.stat()
     cache_key = (str(p), stat.st_size, stat.st_mtime_ns)
-    disk_key = f"{p}|{stat.st_size}|{stat.st_mtime_ns}|v8"
+    disk_key = f"{p}|{stat.st_size}|{stat.st_mtime_ns}|v10"
 
     with _SPEC_CACHE_LOCK:
         cached = _SPEC_MEM_CACHE.get(cache_key)

@@ -99,6 +99,7 @@ NATIVE_FORMATTED_DATASETS = frozenset({
     'rider_monthly',
     'invitation_summary',
     'delivery_waybill',
+    'attendance_detail',
 })
 
 
@@ -2302,6 +2303,10 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                             else:
                                 downloads = runner.orders(plan, raw / "issue_orders", set(order_selected))
                                 batches = [(manifest["start"], manifest["end"]) for manifest in downloads]
+                            # 远程运单/奖惩采集已全部结束；若本任务不再有其他远程接口请求，立即释放平台通道锁
+                            if len(cities) == 1 and set(city_selected).issubset({"problem", "fraud"}):
+                                from download_pipeline import release_collection_for_local_work
+                                release_collection_for_local_work()
                             set_phase("validating")
                             generated = raw / "order_processed"
                             generated.mkdir(exist_ok=pipeline is not None)

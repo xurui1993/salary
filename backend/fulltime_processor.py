@@ -30,6 +30,8 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.formula import ArrayFormula
 import pandas as pd
 
+from fulltime_abnormal_exit import compute_abnormal_and_exit_remarks
+from fulltime_fast_writer import FAST_SHEET_MIN_ROWS, FulltimeFastSheetWriter
 from fulltime_template_spec import FulltimeTemplateSpec, SheetSpec, inspect_fulltime_template
 
 warnings.filterwarnings("ignore", category=UserWarning, module="openpyxl")
@@ -94,8 +96,138 @@ def _to_float(value: Any) -> float:
         return 0.0
 
 
+def rewrite_formula_sheet_refs(formula: str, rename_map: dict[str, str]) -> str:
+    """Safely rewrite sheet references in an Excel formula according to `rename_map`."""
+    if not formula or not rename_map:
+        return formula
+    out = formula
+    for old_name in sorted(rename_map.keys(), key=len, reverse=True):
+        new_name = rename_map[old_name]
+        if old_name == new_name:
+            continue
+        esc_old = re.escape(old_name)
+        need_quote = bool(re.search(r"[\s\-\+\&\(\)（）\.]", new_name))
+        new_ref = f"'{new_name}'!" if need_quote else f"{new_name}!"
+        out = re.sub(rf"'{esc_old}'!", new_ref, out)
+        out = re.sub(rf"(?<![\w\u4e00-\u9fff']){esc_old}!", new_ref, out)
+    return out
+
+
+def apply_live_sheet_date_suffix(wb, date_suffix: str, target_bases: tuple[str, ...] = ("风神骑手账单", "骑手支付绑定", "骑手详情")) -> dict[str, str]:
+    """Rename live-updating sheets (`风神骑手账单`/`骑手支付绑定`/`骑手详情`) to `{base}{MMDD}`
+    and rewrite all cross-sheet formula references across the workbook.
+    """
+    if not date_suffix or not re.fullmatch(r"\d{4}", date_suffix):
+        return {}
+    rename_map: dict[str, str] = {}
+    for sn in list(wb.sheetnames):
+        for base in target_bases:
+            if sn == base or re.fullmatch(rf"{re.escape(base)}\d{{4}}", sn):
+                new_name = f"{base}{date_suffix}"
+                if sn != new_name and new_name not in wb.sheetnames:
+                    rename_map[sn] = new_name
+                break
+    if not rename_map:
+        return {}
+    for old_name, new_name in rename_map.items():
+        wb[old_name].title = new_name
+    for sn in wb.sheetnames:
+        ws = wb[sn]
+        for row in ws.iter_rows():
+            for cell in row:
+                val = cell.value
+                if isinstance(val, ArrayFormula):
+                    new_t = rewrite_formula_sheet_refs(val.text, rename_map)
+                    if new_t != val.text:
+                        cell.value = ArrayFormula(val.ref, new_t)
+                elif isinstance(val, str) and val.startswith("="):
+                    new_t = rewrite_formula_sheet_refs(val, rename_map)
+                    if new_t != val:
+                        cell.value = new_t
+    return rename_map
+
+
 def _norm_header(value: Any) -> str:
     return re.sub(r"[\s\r\n]+", "", str(value or "")).strip().lower()
+
+
+def _norm_station_parens(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    if "（" in value or "）" in value:
+        return value.replace("（", "(").replace("）", ")")
+    return value
+
+
+def _norm_station_key(name: str) -> str:
+    """Normalized station key for fallback matching (unifies parentheses & strips -UB/_新专送)."""
+    s = _clean_text(name).replace("（", "(").replace("）", ")").replace(" ", "")
+    s = re.sub(r"(?:_新专送|-新专送|-UB|_UB)$", "", s, flags=re.IGNORECASE)
+    return s.replace("-", "").replace("_", "").lower()
+
+
+def _normalize_df_station_parens(df: pd.DataFrame | None) -> pd.DataFrame:
+    if df is None or df.empty:
+        return pd.DataFrame() if df is None else df
+    out = df
+    for col in df.columns:
+        cn = _norm_header(col)
+        if any(k in cn for k in ("团队名称", "站点名称", "所属站点", "站点", "团队")) and "id" not in cn:
+            series = df[col]
+            if (pd.api.types.is_string_dtype(series) or series.dtype == object) and series.astype(str).str.contains(r"[（）]", regex=True, na=False).any():
+                if out is df:
+                    out = df.copy()
+                out[col] = series.map(_norm_station_parens)
+    return out
+
+
+def _backfill_delivery_distance_if_needed(
+    delivery_df: pd.DataFrame,
+    waybill_df: pd.DataFrame,
+    spec: FulltimeTemplateSpec,
+) -> tuple[pd.DataFrame, int]:
+    """If template's delivery_fee sheet expects a distance column (e.g. 韶关 '订单距离(km)'),
+    backfill it from waybill_df by 运单号 (converting meters -> km when values > 50).
+    """
+    if delivery_df is None or delivery_df.empty or waybill_df is None or waybill_df.empty:
+        return delivery_df, 0
+    deliv_sheet = next((s for s in spec.source_sheets if s.role == "delivery_fee"), None)
+    if deliv_sheet is None:
+        return delivery_df, 0
+    target_dist_hdr = next((h for h in deliv_sheet.headers if "距离" in str(h)), None)
+    if not target_dist_hdr:
+        return delivery_df, 0
+    d_cols = [str(c) for c in delivery_df.columns]
+    if any("距离" in c for c in d_cols):
+        return delivery_df, 0
+    d_wb_col = _find_col(d_cols, ("运单号", "运单id", "配送单号"), ("运单号", "运单id"))
+    w_cols = [str(c) for c in waybill_df.columns]
+    w_wb_col = _find_col(w_cols, ("运单id", "运单ID", "运单号", "配送单号"), ("运单id", "运单号"))
+    w_dist_col = _find_col(w_cols, ("订单距离(km)", "配送距离", "骑手配送距离", "导航距离", "距离"), ("距离",))
+    if not (d_wb_col and w_wb_col and w_dist_col):
+        return delivery_df, 0
+    dist_map: dict[str, float] = {}
+    for raw_w, raw_d in zip(waybill_df[w_wb_col].tolist(), waybill_df[w_dist_col].tolist()):
+        w_no = _clean_order_no(raw_w)
+        if not w_no:
+            continue
+        val = _to_float(raw_d)
+        if val > 0:
+            km = round(val / 1000.0, 3) if val > 50.0 else round(val, 3)
+            dist_map[str(w_no)] = km
+    if not dist_map:
+        return delivery_df, 0
+    out = delivery_df.copy()
+    matched = 0
+    vals: list[Any] = []
+    for raw_w in out[d_wb_col].tolist():
+        w_no = _clean_order_no(raw_w)
+        km = dist_map.get(str(w_no)) if w_no else None
+        if km is not None:
+            matched += 1
+        vals.append(km)
+    out[target_dist_hdr] = vals
+    return out, matched
 
 
 def _parse_number_or_keep(value: Any) -> Any:
@@ -481,8 +613,15 @@ def _compute_fengshen_bill_orders(bill_df: pd.DataFrame) -> tuple[dict[str, floa
     return totals, team_totals
 
 
-def _build_lanorange_status_map(frames: dict[str, pd.DataFrame]) -> dict[str, dict[str, str]]:
-    """Build rider_id -> {employment_type, work_status, leave_info, change_info} from Lanorange data."""
+def _build_lanorange_status_map(
+    frames: dict[str, pd.DataFrame],
+    *,
+    month: str = "",
+) -> dict[str, dict[str, str]]:
+    """Build rider_id -> {employment_type, work_status, leave_info, change_info} from Lanorange data.
+    When `month` (YYYY-MM) is provided, `lcmdr_type_change` (兼全职变更) is strictly filtered to changes
+    occurring within that settlement month.
+    """
     status_map: dict[str, dict[str, str]] = {}
 
     def _entry(rid: str) -> dict[str, str]:
@@ -531,7 +670,7 @@ def _build_lanorange_status_map(frames: dict[str, pd.DataFrame]) -> dict[str, di
                     if kind and kind not in item["leave_info"].split("/"):
                         item["leave_info"] = kind if not item["leave_info"] else f"{item['leave_info']}/{kind}"
 
-    # 3. 蓝橙兼全职变更（新键 lcmdr_type_change，兼容旧键 lcmdr_employment_change）
+    # 3. 蓝橙兼全职变更（新键 lcmdr_type_change，兼容旧键 lcmdr_employment_change；按结算当月判定）
     ec = frames.get("lcmdr_type_change")
     if ec is None or ec.empty:
         ec = frames.get("lcmdr_employment_change")
@@ -539,11 +678,28 @@ def _build_lanorange_status_map(frames: dict[str, pd.DataFrame]) -> dict[str, di
         cols = [str(c) for c in ec.columns]
         rid_col = _find_col(cols, ("骑手ID", "骑手id", "人员ID"), ("骑手id",))
         chg_col = _find_col(cols, ("变更类型", "变更后类型", "变更说明", "调整类型"), ("变更", "兼全职"))
+        date_col = _find_col(
+            cols,
+            ("生效日期", "变更日期", "变更时间", "调整日期", "申请日期", "审批时间", "创建时间", "日期"),
+            ("生效", "变更日期", "变更时间", "日期", "时间"),
+        )
+        target_ym = str(month or "").strip()[:7]
         if rid_col:
             for _, row in ec.iterrows():
                 rid = _norm_rider_id(row.get(rid_col))
                 if not rid:
                     continue
+                if target_ym and date_col:
+                    raw_dt = row.get(date_col)
+                    parsed_d = _parse_excel_date(raw_dt, keep_time=False)
+                    if isinstance(parsed_d, dt.date):
+                        row_ym = parsed_d.strftime("%Y-%m")
+                    else:
+                        txt_d = _clean_text(raw_dt).replace("/", "-")
+                        m_ym = re.search(r"(\d{4}-\d{2})", txt_d)
+                        row_ym = m_ym.group(1) if m_ym else ""
+                    if row_ym and row_ym != target_ym:
+                        continue
                 item = _entry(rid)
                 chg = _clean_text(row.get(chg_col)) if chg_col else "兼全职变更"
                 if chg:
@@ -884,9 +1040,18 @@ def compute_delivery_metrics(
     empty_res: dict[str, Any] = {
         "has_data": False,
         "orders_by_team_rider": {},
+        "orders_by_norm_team_rider": {},
+        "split_by_team_rider": {},
+        "split_by_norm_team_rider": {},
+        "sep_orders_by_team_rider": {},
+        "sep_orders_by_norm_team_rider": {},
         "attendance_by_team_rider": {},
+        "attendance_by_norm_team_rider": {},
         "valid_rows": 0,
         "late_rows": 0,
+        "timeout_rows": 0,
+        "t10_rows": 0,
+        "sep_order_rows": 0,
         "fraud_excluded": 0,
     }
     if delivery_df is None or delivery_df.empty:
@@ -909,8 +1074,10 @@ def compute_delivery_metrics(
     if df.empty:
         return empty_res
 
-    # 提取问题单中的不准时运单号集合
+    # 提取问题单中的不准时 / 超时 / T10 运单号集合
     late_waybills: set[str] = set()
+    timeout_waybills: set[str] = set()
+    t10_waybills: set[str] = set()
     if problem_df is not None and not problem_df.empty:
         p_cols = [str(c) for c in problem_df.columns]
         p_type = _find_col(p_cols, ("类型", "问题类型"), ("类型",))
@@ -919,10 +1086,17 @@ def compute_delivery_metrics(
             p_types = problem_df[p_type].tolist()
             p_wbs = problem_df[p_wb].tolist()
             for t_val, w_val in zip(p_types, p_wbs):
-                if "不准时" in _clean_text(t_val):
-                    clean_w = _clean_order_no(w_val)
-                    if clean_w:
-                        late_waybills.add(str(clean_w))
+                t_txt = _clean_text(t_val)
+                clean_w = _clean_order_no(w_val)
+                if not clean_w:
+                    continue
+                w_str = str(clean_w)
+                if "不准时" in t_txt:
+                    late_waybills.add(w_str)
+                if "超时" in t_txt:
+                    timeout_waybills.add(w_str)
+                if "t10" in t_txt.lower():
+                    t10_waybills.add(w_str)
 
     # 提取欺诈单运单号集合
     fraud_waybills: set[str] = set()
@@ -939,16 +1113,28 @@ def compute_delivery_metrics(
     rids = df[rid_col].tolist()
     wbs = df[wb_col].tolist() if wb_col else [None] * len(df)
     dates = df[date_col].tolist() if date_col else [None] * len(df)
+    details = df[detail_col].tolist() if detail_col else [""] * len(df)
+    tag_col = _find_col(cols, ("订单标签", "标品", "业务类型", "备注"), ("标签", "标品"))
+    tags = df[tag_col].tolist() if tag_col else [""] * len(df)
 
     seen_wbs: set[str] = set()
-    orders_by_tr: dict[tuple[str, str], list[int]] = {}  # (team, rid) -> [valid_cnt, late_cnt]
-    team_order_counts: dict[str, dict[str, int]] = {}
-    rider_dates: dict[str, set[str]] = {}
+    orders_by_tr: dict[tuple[str, str], list[int]] = {}       # (team, rid) -> [valid_cnt, late_cnt]
+    orders_by_norm_tr: dict[tuple[str, str], list[int]] = {}  # (norm_team, rid) -> [valid_cnt, late_cnt]
+    # split_by_tr: [pure_valid_cnt, timeout_cnt, t10_cnt, weekday_cnt, weekend_cnt] (供东莞基本提成拆分列)
+    split_by_tr: dict[tuple[str, str], list[int]] = {}
+    split_by_norm_tr: dict[tuple[str, str], list[int]] = {}
+    sep_by_tr: dict[tuple[str, str], int] = {}
+    sep_by_norm_tr: dict[tuple[str, str], int] = {}
+    team_rider_dates: dict[tuple[str, str], set[str]] = {}
+    norm_team_rider_dates: dict[tuple[str, str], set[str]] = {}
     valid_total = 0
     late_total = 0
+    timeout_total = 0
+    t10_total = 0
+    sep_order_total = 0
     fraud_excluded = 0
 
-    for raw_team, raw_rid, raw_wb, raw_date in zip(teams, rids, wbs, dates):
+    for raw_team, raw_rid, raw_wb, raw_date, raw_detail, raw_tag in zip(teams, rids, wbs, dates, details, tags):
         rid = _norm_rider_id(raw_rid)
         team = _clean_text(raw_team)
         if not rid or not team:
@@ -962,54 +1148,95 @@ def compute_delivery_metrics(
         else:
             wb_str = ""
 
-        # 出勤天数统计包含当日实际跑单日期，欺诈单仅从有效完成单中剔除
+        parsed_d = _parse_excel_date(raw_date, keep_time=False) if raw_date is not None else None
+        if isinstance(parsed_d, dt.date):
+            d_key = parsed_d.isoformat()
+        else:
+            d_txt = _clean_text(raw_date)[:10] if raw_date is not None else ""
+            d_key = d_txt if d_txt else ""
+
+        norm_key = (_norm_station_key(team), rid)
+        key = (team, rid)
+
+        # 出勤天数按「骑手 + 实际跑单站点」统计，欺诈单仅从有效完成单中剔除
         if wb_str and wb_str in fraud_waybills:
             fraud_excluded += 1
-            d_str = _clean_text(raw_date)[:10]
-            if d_str:
-                rider_dates.setdefault(rid, set()).add(d_str)
+            if d_key:
+                team_rider_dates.setdefault(key, set()).add(d_key)
+                norm_team_rider_dates.setdefault(norm_key, set()).add(d_key)
             continue
 
         is_late = bool(wb_str and wb_str in late_waybills)
-        key = (team, rid)
-        pair = orders_by_tr.get(key)
-        if pair is None:
-            pair = [0, 0]
-            orders_by_tr[key] = pair
+        for target_map, target_k in ((orders_by_tr, key), (orders_by_norm_tr, norm_key)):
+            pair = target_map.get(target_k)
+            if pair is None:
+                pair = [0, 0]
+                target_map[target_k] = pair
+            if is_late:
+                pair[1] += 1
+            else:
+                pair[0] += 1
         if is_late:
-            pair[1] += 1
             late_total += 1
         else:
-            pair[0] += 1
             valid_total += 1
 
-        st_map = team_order_counts.setdefault(rid, {})
-        st_map[team] = st_map.get(team, 0) + 1
-
-        if raw_date is not None:
-            parsed_d = _parse_excel_date(raw_date, keep_time=False)
-            if isinstance(parsed_d, dt.date):
-                d_key = parsed_d.isoformat()
+        # 东莞拆分口径：T10 / 超时 / 纯完成单 + 工作日 / 周末
+        detail_txt = _clean_text(raw_detail)
+        is_t10 = bool(wb_str and wb_str in t10_waybills)
+        is_timeout = (not is_t10) and bool(
+            (wb_str and wb_str in timeout_waybills) or ("超时" in detail_txt) or ("不准时" in detail_txt)
+        )
+        is_weekend = isinstance(parsed_d, dt.date) and parsed_d.weekday() >= 5
+        for target_map, target_k in ((split_by_tr, key), (split_by_norm_tr, norm_key)):
+            sp = target_map.get(target_k)
+            if sp is None:
+                sp = [0, 0, 0, 0, 0]
+                target_map[target_k] = sp
+            if is_t10:
+                sp[2] += 1
+            elif is_timeout:
+                sp[1] += 1
             else:
-                d_txt = _clean_text(raw_date)[:10]
-                d_key = d_txt if d_txt else ""
-            if d_key:
-                rider_dates.setdefault(rid, set()).add(d_key)
+                sp[0] += 1
+            if is_weekend:
+                sp[4] += 1
+            elif isinstance(parsed_d, dt.date):
+                sp[3] += 1
+        if is_t10:
+            t10_total += 1
+        elif is_timeout:
+            timeout_total += 1
 
-    attendance_by_tr: dict[tuple[str, str], int] = {}
-    for rid, d_set in rider_dates.items():
-        st_map = team_order_counts.get(rid)
-        if not st_map:
-            continue
-        main_team = max(st_map.items(), key=lambda kv: (kv[1], kv[0]))[0]
-        attendance_by_tr[(main_team, rid)] = len(d_set)
+        # A-6: 识别「取分离单」（基于订单标签/标品/详情，与排除分离站点解耦）
+        tag_txt = _clean_text(raw_tag)
+        if "取分离" in tag_txt or "取送分离" in tag_txt or "取分离" in detail_txt or "取送分离" in detail_txt:
+            sep_by_tr[key] = sep_by_tr.get(key, 0) + 1
+            sep_by_norm_tr[norm_key] = sep_by_norm_tr.get(norm_key, 0) + 1
+            sep_order_total += 1
+
+        if d_key:
+            team_rider_dates.setdefault(key, set()).add(d_key)
+            norm_team_rider_dates.setdefault(norm_key, set()).add(d_key)
+
+    attendance_by_tr = {k: len(v) for k, v in team_rider_dates.items()}
+    attendance_by_norm_tr = {k: len(v) for k, v in norm_team_rider_dates.items()}
 
     return {
         "has_data": bool(orders_by_tr),
         "orders_by_team_rider": {k: (v[0], v[1]) for k, v in orders_by_tr.items()},
+        "orders_by_norm_team_rider": {k: (v[0], v[1]) for k, v in orders_by_norm_tr.items()},
+        "split_by_team_rider": {k: tuple(v) for k, v in split_by_tr.items()},
+        "split_by_norm_team_rider": {k: tuple(v) for k, v in split_by_norm_tr.items()},
+        "sep_orders_by_team_rider": sep_by_tr,
+        "sep_orders_by_norm_team_rider": sep_by_norm_tr,
         "attendance_by_team_rider": attendance_by_tr,
+        "attendance_by_norm_team_rider": attendance_by_norm_tr,
         "valid_rows": valid_total,
         "late_rows": late_total,
+        "timeout_rows": timeout_total,
+        "t10_rows": t10_total,
+        "sep_order_rows": sep_order_total,
         "fraud_excluded": fraud_excluded,
     }
 
@@ -1100,7 +1327,13 @@ def _build_formula_cell_value(formula_text: str, is_array: bool, src_row: int, d
     return translated
 
 
-def _write_dataframe_to_sheet(ws, sheet_spec: SheetSpec, df: pd.DataFrame) -> int:
+def _write_dataframe_to_sheet(
+    ws,
+    sheet_spec: SheetSpec,
+    df: pd.DataFrame,
+    *,
+    fast_writer: FulltimeFastSheetWriter | None = None,
+) -> int:
     """Write DataFrame rows into ws starting at data_start_row, preserving formula & array-formula columns."""
     start_row = sheet_spec.data_start_row
     max_col = max(ws.max_column, len(sheet_spec.headers))
@@ -1157,6 +1390,19 @@ def _write_dataframe_to_sheet(ws, sheet_spec: SheetSpec, df: pd.DataFrame) -> in
         for col_idx, src_col in zip(non_formula_cols, df.columns):
             col_mapping.append((col_idx, str(src_col)))
 
+    # 超过阈值的大底表走流式 XML 写入（保留样本行样式与公式列），避免 openpyxl 百万级 Cell 内存与序列化瓶颈
+    if fast_writer is not None and len(df) > FAST_SHEET_MIN_ROWS:
+        return fast_writer.stage_source_sheet(
+            ws,
+            sheet_name=sheet_spec.name,
+            start_row=start_row,
+            max_col=max_col,
+            col_mapping=col_mapping,
+            sample_formulas=sample_formulas,
+            df=df,
+            compile_formula_fn=_compile_formula_template,
+        )
+
     sample_styles = [ws.cell(row=start_row, column=c)._style for c in range(1, max_col + 1)]
     col_letters = {c_idx: get_column_letter(c_idx) for c_idx in sample_formulas}
     ws_cell = ws.cell
@@ -1196,6 +1442,8 @@ def _write_summary_roster_to_sheet(
     city: str = "",
     team_id_map: dict[str, Any] | None = None,
     delivery_metrics: dict[str, Any] | None = None,
+    salary_plan_map: dict[str, dict[str, Any]] | None = None,
+    abnormal_exit_map: dict[str, dict[str, Any]] | None = None,
 ) -> int:
     """Populate full-staff skeleton columns, delivery-derived order/attendance metrics, and translate built-in formulas."""
     start_row = sheet_spec.data_start_row
@@ -1243,21 +1491,64 @@ def _write_summary_roster_to_sheet(
     # 配送单聚合列（仅针对模板中的非公式空白列自动回填；已有公式列如韶关基本提成 G/H/I 保持不动）
     has_deliv = bool(delivery_metrics and delivery_metrics.get("has_data"))
     orders_map: dict[tuple[str, str], tuple[int, int]] = delivery_metrics.get("orders_by_team_rider", {}) if has_deliv else {}
+    orders_norm_map: dict[tuple[str, str], tuple[int, int]] = delivery_metrics.get("orders_by_norm_team_rider", {}) if has_deliv else {}
+    split_map: dict[tuple[str, str], tuple[int, int, int, int, int]] = delivery_metrics.get("split_by_team_rider", {}) if has_deliv else {}
+    split_norm_map: dict[tuple[str, str], tuple[int, int, int, int, int]] = delivery_metrics.get("split_by_norm_team_rider", {}) if has_deliv else {}
     att_days_map: dict[tuple[str, str], int] = delivery_metrics.get("attendance_by_team_rider", {}) if has_deliv else {}
+    att_days_norm_map: dict[tuple[str, str], int] = delivery_metrics.get("attendance_by_norm_team_rider", {}) if has_deliv else {}
+    sep_orders_map: dict[tuple[str, str], int] = delivery_metrics.get("sep_orders_by_team_rider", {}) if has_deliv else {}
+    sep_orders_norm_map: dict[tuple[str, str], int] = delivery_metrics.get("sep_orders_by_norm_team_rider", {}) if has_deliv else {}
 
     valid_done_col_idx: int | None = None
     late_done_col_idx: int | None = None
+    timeout_done_col_idx: int | None = None
+    t10_done_col_idx: int | None = None
+    weekday_col_idx: int | None = None
+    weekend_col_idx: int | None = None
+    sep_order_col_idx: int | None = None
     total_done_col_idx: int | None = None
     att_days_col_idx: int | None = None
 
     if has_deliv and sheet_spec.role == "basic_commission":
         valid_done_col_idx = _find_idx(lambda h, nh: "有效完成单" in nh and "不准时" not in nh)
-        late_done_col_idx = _find_idx(lambda h, nh: "完成单" in nh and ("不准时" in nh or "超时" in nh))
+        timeout_done_col_idx = _find_idx(lambda h, nh: "完成单" in nh and "超时" in nh)
+        t10_done_col_idx = _find_idx(lambda h, nh: "完成单" in nh and "t10" in nh)
+        late_done_col_idx = _find_idx(lambda h, nh: "完成单" in nh and "不准时" in nh)
+        weekday_col_idx = _find_idx(lambda h, nh: nh == "工作日")
+        weekend_col_idx = _find_idx(lambda h, nh: nh == "周末")
+        sep_order_col_idx = _find_idx(lambda h, nh: nh == "取分离单" or ("取分离" in nh and "提成" not in nh))
         total_done_col_idx = _find_idx(
             lambda h, nh: "总单量" in nh and not any(x in nh for x in ("账单", "线上", "麻豆人", "紫椴"))
         )
     elif has_deliv and sheet_spec.role == "safety_fund":
         att_days_col_idx = _find_idx(lambda h, nh: "出勤天" in nh and "已发" not in nh)
+
+    # 导入薪资方案 / 首跑日期 / 方案备注列（仅回填非公式列）
+    plan_col_idx: int | None = None
+    first_run_col_idx: int | None = None
+    plan_note_col_idx: int | None = None
+    if salary_plan_map:
+        plan_col_idx = _find_idx(
+            lambda h, nh: "薪资方案" in nh and not any(x in nh for x in ("线上", "名称id", "备注", "绑定"))
+        )
+        first_run_col_idx = _find_idx(lambda h, nh: "首跑" in nh)
+        plan_note_col_idx = _find_idx(lambda h, nh: "薪资方案备注" in nh or "方案备注" in nh)
+
+    # A-4: 三亚「所有补贴」非公式默认判断列（自离前 / 是否兼职转全职）
+    pre_resign_col_idx: int | None = None
+    part_to_full_col_idx: int | None = None
+    if sheet_spec.role == "all_subsidies":
+        pre_resign_col_idx = _find_idx(lambda h, nh: nh == "自离前")
+        part_to_full_col_idx = _find_idx(lambda h, nh: nh in ("是否兼职转全职", "兼职转全职"))
+
+    # 配送所得表「是否异常」与「蓝橙离职流程备注」列
+    abnormal_col_idx: int | None = None
+    exit_remark_col_idx: int | None = None
+    if abnormal_exit_map and sheet_spec.role == "delivery_income":
+        abnormal_col_idx = _find_idx(lambda h, nh: nh == "是否异常")
+        exit_remark_col_idx = _find_idx(lambda h, nh: nh == "蓝橙离职流程备注")
+
+    use_split_mode = bool(timeout_done_col_idx or t10_done_col_idx)
 
     sample_styles = [ws.cell(row=start_row, column=c)._style for c in range(1, max_col + 1)]
     compiled_formulas = [
@@ -1287,16 +1578,78 @@ def _write_summary_roster_to_sheet(
             tags = [t for t in (person.get("leave_info"), person.get("work_status"), person.get("change_info"), person.get("employment_type")) if t]
             ws_cell(row=r_idx, column=status_col_idx, value=" / ".join(tags))
         tr_key = (person["team"], person["rider_id"])
-        if valid_done_col_idx or late_done_col_idx or total_done_col_idx:
-            v_cnt, l_cnt = orders_map.get(tr_key, (0, 0))
+        norm_tr_key = (_norm_station_key(person["team"]), person["rider_id"])
+        if use_split_mode:
+            sp_vals = split_map.get(tr_key)
+            if sp_vals is None:
+                sp_vals = split_norm_map.get(norm_tr_key, (0, 0, 0, 0, 0))
+            pure_v, to_cnt, t10_cnt, wd_cnt, we_cnt = sp_vals
+            if valid_done_col_idx:
+                ws_cell(row=r_idx, column=valid_done_col_idx, value=pure_v)
+            if timeout_done_col_idx:
+                ws_cell(row=r_idx, column=timeout_done_col_idx, value=to_cnt)
+            if t10_done_col_idx:
+                ws_cell(row=r_idx, column=t10_done_col_idx, value=t10_cnt)
+            if weekday_col_idx:
+                ws_cell(row=r_idx, column=weekday_col_idx, value=wd_cnt)
+            if weekend_col_idx:
+                ws_cell(row=r_idx, column=weekend_col_idx, value=we_cnt)
+            if total_done_col_idx:
+                ws_cell(row=r_idx, column=total_done_col_idx, value=pure_v + to_cnt + t10_cnt)
+        elif valid_done_col_idx or late_done_col_idx or total_done_col_idx or weekday_col_idx or weekend_col_idx:
+            ord_pair = orders_map.get(tr_key)
+            if ord_pair is None:
+                ord_pair = orders_norm_map.get(norm_tr_key, (0, 0))
+            v_cnt, l_cnt = ord_pair
             if valid_done_col_idx:
                 ws_cell(row=r_idx, column=valid_done_col_idx, value=v_cnt)
             if late_done_col_idx:
                 ws_cell(row=r_idx, column=late_done_col_idx, value=l_cnt)
             if total_done_col_idx:
                 ws_cell(row=r_idx, column=total_done_col_idx, value=v_cnt + l_cnt)
+            if weekday_col_idx or weekend_col_idx:
+                sp_vals = split_map.get(tr_key) or split_norm_map.get(norm_tr_key, (0, 0, 0, 0, 0))
+                if weekday_col_idx:
+                    ws_cell(row=r_idx, column=weekday_col_idx, value=sp_vals[3])
+                if weekend_col_idx:
+                    ws_cell(row=r_idx, column=weekend_col_idx, value=sp_vals[4])
+        if sep_order_col_idx:
+            sep_v = sep_orders_map.get(tr_key)
+            if sep_v is None:
+                sep_v = sep_orders_norm_map.get(norm_tr_key, 0)
+            ws_cell(row=r_idx, column=sep_order_col_idx, value=sep_v)
         if att_days_col_idx:
-            ws_cell(row=r_idx, column=att_days_col_idx, value=att_days_map.get(tr_key, 0))
+            att_d = att_days_map.get(tr_key)
+            if att_d is None:
+                att_d = att_days_norm_map.get(norm_tr_key, 0)
+            ws_cell(row=r_idx, column=att_days_col_idx, value=att_d)
+        if salary_plan_map and (plan_col_idx or first_run_col_idx or plan_note_col_idx):
+            plan_rec = (
+                salary_plan_map.get(f"{person['rider_id']}|{person['team']}")
+                or salary_plan_map.get(f"{person['rider_id']}|{_norm_station_key(person['team'])}")
+                or salary_plan_map.get(person["rider_id"])
+            )
+            if plan_rec:
+                if plan_col_idx and plan_rec.get("salary_plan"):
+                    ws_cell(row=r_idx, column=plan_col_idx, value=plan_rec["salary_plan"])
+                if first_run_col_idx and plan_rec.get("first_run_date"):
+                    fr_val = _parse_excel_date(plan_rec["first_run_date"], keep_time=False)
+                    ws_cell(row=r_idx, column=first_run_col_idx, value=fr_val)
+                if plan_note_col_idx and plan_rec.get("plan_note"):
+                    ws_cell(row=r_idx, column=plan_note_col_idx, value=plan_rec["plan_note"])
+        if pre_resign_col_idx:
+            leave_txt = str(person.get("leave_info") or "")
+            ws_cell(row=r_idx, column=pre_resign_col_idx, value="是" if "自离" in leave_txt else "否")
+        if part_to_full_col_idx:
+            chg_txt = str(person.get("change_info") or "")
+            ws_cell(row=r_idx, column=part_to_full_col_idx, value="是" if ("兼职转全职" in chg_txt or "兼转全" in chg_txt) else "否")
+        if abnormal_exit_map and (abnormal_col_idx or exit_remark_col_idx):
+            abn_rec = abnormal_exit_map.get(person["rider_id"])
+            if abn_rec:
+                if abnormal_col_idx:
+                    ws_cell(row=r_idx, column=abnormal_col_idx, value=abn_rec.get("abnormal_status", ""))
+                if exit_remark_col_idx:
+                    ws_cell(row=r_idx, column=exit_remark_col_idx, value=abn_rec.get("exit_remark", ""))
         r_str = str(r_idx)
         for col_idx, f_parts, is_arr, col_l in compiled_formulas:
             translated = r_str.join(f_parts)
@@ -1605,7 +1958,7 @@ def _apply_nondestructive_layout_hygiene(wb, sheet_specs: list[SheetSpec]) -> No
 
             ws.column_dimensions[col_l].width = round(best_w, 1)
 
-        # 修正错位冻结窗格（保持正常冻结不动）
+        # 修正错位冻结窗格并清理残留 selection（避免 openpyxl 遗留孤立 <selection pane="topRight"/> 导致 Excel 报损坏修复）
         if s_spec.kind == "summary":
             if s_spec.role in ("bill_adjustment", "delivery_income"):
                 ws.freeze_panes = "E3"
@@ -1615,6 +1968,8 @@ def _apply_nondestructive_layout_hygiene(wb, sheet_specs: list[SheetSpec]) -> No
                 ws.freeze_panes = "D2"
         else:
             ws.freeze_panes = f"A{dr}"
+        if ws.sheet_view is not None:
+            ws.sheet_view.selection = []
 
 
 def run_fulltime_calculation(
@@ -1625,6 +1980,9 @@ def run_fulltime_calculation(
     source_files: dict[str, list[Path]],
     output_dir: str | Path,
     exclude_separation: bool = True,
+    salary_plan_map: dict[str, dict[str, Any]] | None = None,
+    date_suffix: str | None = None,
+    roster_export_path: str | Path | None = None,
     log_cb: Callable[[str, str], None] | None = None,
     progress_cb: Callable[[float, str], None] | None = None,
 ) -> dict[str, Any]:
@@ -1642,6 +2000,10 @@ def run_fulltime_calculation(
     log(f"开始全职核算：{city} / {month}，模板={Path(template_path).name}")
 
     frames = _load_source_frames(source_files)
+    # 统一站点名全角/半角括号（如韶关 麻豆人-大润发韶关店（淘鲜达店配）-> (淘鲜达店配)），确保跨表 XLOOKUP/SUMIFS 一致
+    for k_norm in ("rider_monthly", "delivery_fee", "delivery_waybill", "penalty", "problem", "rider_detail", "rider_detail_next", "attendance_detail"):
+        if k_norm in frames and not frames[k_norm].empty:
+            frames[k_norm] = _normalize_df_station_parens(frames[k_norm])
     progress(0.25, "数据源加载完成，正在构建全员名单与蓝橙状态索引...")
 
     bill_df = frames.get("rider_monthly", pd.DataFrame())
@@ -1649,7 +2011,12 @@ def run_fulltime_calculation(
         raise ValueError("核心「风神账单」未获取到有效数据（0 行），已中止生成（不会输出空表）")
     raw_delivery_df = frames.get("delivery_fee", pd.DataFrame())
     waybill_df = frames.get("delivery_waybill", pd.DataFrame())
-    lanorange_status = _build_lanorange_status_map(frames)
+    lanorange_status = _build_lanorange_status_map(frames, month=month)
+
+    # 若模板「配送单」底表含距离列（如韶关 订单距离(km)）且有运单数据，则自动按运单号回填距离
+    raw_delivery_df, dist_filled = _backfill_delivery_distance_if_needed(raw_delivery_df, waybill_df, spec)
+    if dist_filled > 0:
+        log(f"配送单距离列已从运单数据回填：{dist_filled} 条")
 
     # 1. 三亚全城送订单过滤与距离/状态/欺诈单回填
     problem_df = frames.get("problem", pd.DataFrame())
@@ -1727,6 +2094,26 @@ def run_fulltime_calculation(
             "WARNING",
         )
 
+    # 3.6 N-3 活跃异常三态判定与蓝橙离职流程备注（离职报备/骑手离职/批量离职）
+    abnormal_info = compute_abnormal_and_exit_remarks(roster, frames, month=month)
+    abn_counts = abnormal_info["counts"]
+    log(
+        f"活跃异常与蓝橙离职核验完成（最新有单日 N={abnormal_info['latest_date_n'] or '无'}）："
+        f"正常 {abn_counts['normal']} 人、异常-有离职流程 {abn_counts['abnormal_with_exit']} 人、"
+        f"异常-无离职流程(重点预警) {abn_counts['abnormal_no_exit']} 人、含离职备注 {abn_counts['with_remark']} 人"
+    )
+
+    # 3.7 考核配送明细轻量化子集（如韶关「考核配送明细」仅保留距离 >4km 或 <=1km 的考核订单）
+    delivery_sheet_df = raw_delivery_df
+    deliv_sheet_spec = next((s for s in spec.source_sheets if s.role == "delivery_fee"), None)
+    if deliv_sheet_spec is not None and deliv_sheet_spec.name == "考核配送明细" and not raw_delivery_df.empty:
+        dist_col = next((c for c in raw_delivery_df.columns if "距离" in str(c)), None)
+        if dist_col:
+            dist_num = pd.to_numeric(raw_delivery_df[dist_col], errors="coerce")
+            sub_mask = (dist_num > 4.0) | ((dist_num > 0.0) & (dist_num <= 1.0))
+            delivery_sheet_df = raw_delivery_df.loc[sub_mask].copy()
+            log(f"「考核配送明细」按距离考核条件(>4km 或 <=1km)轻量化筛选：{len(raw_delivery_df)} -> {len(delivery_sheet_df)} 行")
+
     # 4. 类型规整并填充模板工作簿（ID 整型化、时长小数小时化、日期 Excel Date 化、金额数值化）
     wb = openpyxl.load_workbook(template_path)
     updated_anchors = _update_month_anchor_cells(wb, month)
@@ -1735,7 +2122,7 @@ def run_fulltime_calculation(
     needed_source_roles = {s.role for s in spec.source_sheets if s.name in wb.sheetnames}
     raw_role_map: dict[str, pd.DataFrame] = {
         "rider_monthly": bill_df,
-        "delivery_fee": raw_delivery_df,
+        "delivery_fee": delivery_sheet_df,
         "all_city_send_orders": all_city_df,
         "penalty": frames.get("penalty", pd.DataFrame()),
         "problem": problem_df,
@@ -1753,45 +2140,78 @@ def run_fulltime_calculation(
         else:
             role_data[role_key] = _coerce_source_dataframe_types(role_key, raw_role_map.get(role_key, pd.DataFrame()))
 
-    written_counts: dict[str, int] = {}
-    for s_spec in spec.source_sheets:
-        if s_spec.name not in wb.sheetnames:
-            continue
-        df_to_write = role_data.get(s_spec.role, pd.DataFrame())
-        cnt = _write_dataframe_to_sheet(wb[s_spec.name], s_spec, df_to_write)
-        written_counts[s_spec.name] = cnt
-        log(f"已填充底表「{s_spec.name}」：{cnt} 行（公式列完整保留）")
-
-    progress(0.75, "底表填充完成，正在填充汇总骨架并延展内置公式...")
-    for s_spec in spec.summary_sheets:
-        if s_spec.name not in wb.sheetnames:
-            continue
-        cnt = _write_summary_roster_to_sheet(
-            wb[s_spec.name],
-            s_spec,
-            roster,
-            city=city,
-            team_id_map=team_id_map,
-            delivery_metrics=delivery_metrics,
-        )
-        written_counts[s_spec.name] = cnt
-
-    # 无损排版收尾：统一微软雅黑/基准字号/边框、按实际写入数据自适应列宽、修正冻结窗格（不动原配色与数字格式）
-    manual_sheet_specs = [
-        SheetSpec(name=sn, kind="manual", role="", header_row=1, data_start_row=2, headers=[])
-        for sn in spec.manual_sheets
-        if sn in wb.sheetnames and not any(k in sn for k in ("阶梯", "分析", "签字"))
-    ]
-    _apply_nondestructive_layout_hygiene(wb, [*spec.source_sheets, *spec.summary_sheets, *manual_sheet_specs])
-
     out_folder = Path(output_dir)
     out_folder.mkdir(parents=True, exist_ok=True)
-    month_short = month.split("-")[-1].lstrip("0") if "-" in month else month
-    stamp = dt.datetime.now().strftime("%m%d")
-    out_name = f"{month_short}月{city}全职骑手配送所得表{stamp}.xlsx"
-    out_path = out_folder / out_name
-    wb.save(out_path)
-    wb.close()
+    fast_writer = FulltimeFastSheetWriter(scratch_root=out_folder / ".fast_ws_tmp")
+    written_counts: dict[str, int] = {}
+    try:
+        for s_spec in spec.source_sheets:
+            if s_spec.name not in wb.sheetnames:
+                continue
+            df_to_write = role_data.get(s_spec.role, pd.DataFrame())
+            cnt = _write_dataframe_to_sheet(wb[s_spec.name], s_spec, df_to_write, fast_writer=fast_writer)
+            written_counts[s_spec.name] = cnt
+            mode_hint = "高速流式写入" if s_spec.name in fast_writer.staged_sheet_names else "公式列完整保留"
+            log(f"已填充底表「{s_spec.name}」：{cnt} 行（{mode_hint}）")
+
+        progress(0.75, "底表填充完成，正在填充汇总骨架并延展内置公式...")
+        for s_spec in spec.summary_sheets:
+            if s_spec.name not in wb.sheetnames:
+                continue
+            cnt = _write_summary_roster_to_sheet(
+                wb[s_spec.name],
+                s_spec,
+                roster,
+                city=city,
+                team_id_map=team_id_map,
+                delivery_metrics=delivery_metrics,
+                salary_plan_map=salary_plan_map,
+                abnormal_exit_map=abnormal_info["by_rid"],
+            )
+            written_counts[s_spec.name] = cnt
+
+        # 无损排版收尾：统一微软雅黑/基准字号/边框、按实际写入数据自适应列宽、修正冻结窗格（不动原配色与数字格式）
+        manual_sheet_specs = [
+            SheetSpec(name=sn, kind="manual", role="", header_row=1, data_start_row=2, headers=[])
+            for sn in spec.manual_sheets
+            if sn in wb.sheetnames and not any(k in sn for k in ("阶梯", "分析", "签字"))
+        ]
+        _apply_nondestructive_layout_hygiene(wb, [*spec.source_sheets, *spec.summary_sheets, *manual_sheet_specs])
+
+        month_short = month.split("-")[-1].lstrip("0") if "-" in month else month
+        stamp = date_suffix or dt.datetime.now().strftime("%m%d")
+        # 3 张实时更新底表自动追加当日 MMDD 后缀并同步重写全工作簿公式引用
+        renamed_live = apply_live_sheet_date_suffix(wb, stamp)
+        if renamed_live:
+            # 同步更新 fast_writer 中暂存的大表键名（若恰好命中）
+            for old_n, new_n in renamed_live.items():
+                if old_n in fast_writer._staged:
+                    fast_writer._staged[new_n] = fast_writer._staged.pop(old_n)
+            log(f"实时更新底表已同步追加日期后缀 {stamp}：{', '.join(f'{k}→{v}' for k, v in renamed_live.items())}")
+
+        out_name = f"{month_short}月{city}全职骑手配送所得表{stamp}.xlsx"
+        out_path = out_folder / out_name
+        fast_writer.save_workbook(wb, out_path, progress_cb=progress)
+        wb.close()
+    finally:
+        fast_writer.cleanup()
+
+    roster_export_summary: dict[str, Any] | None = None
+    if roster_export_path:
+        try:
+            from fulltime_roster_export import export_fulltime_roster_workbook
+            roster_export_summary = export_fulltime_roster_workbook(
+                city=city,
+                month=month,
+                roster=roster,
+                frames=frames,
+                abnormal_info=abnormal_info,
+                out_path=Path(roster_export_path),
+                existing_plan_map=salary_plan_map,
+            )
+            log(f"已同步生成 5 表发薪名单：{Path(roster_export_path).name}（{roster_export_summary.get('roster_rows', 0)} 行）")
+        except Exception as exc:
+            log(f"生成发薪名单失败（不影响主工资表）：{exc}", "WARN")
 
     progress(1.0, f"全职工资表已生成：{out_name}")
     log(f"全职核算完成，已输出：{out_name}", "SUCCESS")
@@ -1799,6 +2219,7 @@ def run_fulltime_calculation(
     return {
         "out_file": str(out_path),
         "filename": out_name,
+        "roster_export": roster_export_summary,
         "stats": {
             "riders": roster_stats["unique_riders"],
             "roster_rows": roster_stats["roster_rows"],
@@ -1814,6 +2235,8 @@ def run_fulltime_calculation(
             "delivery_attendance_riders": len(delivery_metrics["attendance_by_team_rider"]),
             "updated_month_anchors": updated_anchors,
             "distance_matched": all_city_stats["distance_matched"],
+            "abnormal_latest_date_n": abnormal_info["latest_date_n"],
+            "abnormal_counts": abnormal_info["counts"],
             "written_sheets": written_counts,
         },
         "spec": spec.to_dict(),

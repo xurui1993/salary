@@ -95,6 +95,22 @@ export interface FulltimeTaskItem {
     summary: string;
     logs?: Array<{ text?: string; msg?: string; level?: string }>;
   }>;
+  live_refresh_history?: Array<{
+    time: string;
+    date_suffix?: string;
+    targets?: string[];
+    summary: string;
+  }>;
+  salary_plan_info?: {
+    time?: string;
+    filename?: string;
+    filled_plan_rows?: number;
+    filled_date_rows?: number;
+    matched_rows?: number;
+    total_rows?: number;
+  } | null;
+  roster_export_file?: string;
+  roster_export_filename?: string;
   status: 'queued' | 'preparing' | 'calculating' | 'completed' | 'error' | 'interrupted';
   progress: number;
   current_action: string;
@@ -129,6 +145,7 @@ const DATASET_CN: Record<string, string> = {
   penalty: '违规扣款',
   problem: '问题单',
   rider_detail: '当月骑手详情',
+  rider_detail_prev: '上月骑手详情',
   rider_detail_next: '次月骑手详情',
   attendance_detail: '骑手出勤',
   payment_binding: '骑手支付绑定',
@@ -136,12 +153,32 @@ const DATASET_CN: Record<string, string> = {
   material_rental: '物资租用登记',
   lcmdr_archive: '蓝橙骑手档案',
   lcmdr_exit: '蓝橙骑手离职',
+  lcmdr_batch_exit: '蓝橙批量离职',
+  lcmdr_exit_report: '蓝橙离职报备',
+  lcmdr_part_price: '蓝橙兼职价格档案',
   lcmdr_leave: '蓝橙骑手请假',
   lcmdr_type_change: '蓝橙兼全职变更',
   lcmdr_rider_archive: '蓝橙骑手档案',
   lcmdr_resign_leave: '蓝橙离职请假',
   lcmdr_employment_change: '蓝橙兼全职变更',
 };
+
+const LIVE_REFRESH_OPTIONS: Array<{ key: string; label: string; desc: string }> = [
+  { key: 'rider_monthly', label: '风神骑手账单', desc: '刷新当月账单并更新 MMDD 后缀与公式引用' },
+  { key: 'payment_binding', label: '骑手支付绑定', desc: '刷新收款银行卡/绑定信息并更新 MMDD 后缀' },
+  { key: 'rider_detail_next', label: '骑手详情（次月）', desc: '刷新次月跑单详情并同步重算 N-3 是否异常' },
+  { key: 'lcmdr_exit_live', label: '蓝橙离职流程', desc: '刷新档案/骑手离职/批量离职/离职报备并更新离职备注' },
+];
+
+async function fileToBase64(file: File): Promise<string> {
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
 
 function formatDateTime(iso?: string | null): string {
   if (!iso) return '—';
@@ -240,6 +277,23 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
   const [uploadCity, setUploadCity] = useState('');
   const [uploadingTpl, setUploadingTpl] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // 二期：薪资方案导入 / 队列一键实时刷新 / 上传本地表实时刷新
+  const [planImportTask, setPlanImportTask] = useState<FulltimeTaskItem | null>(null);
+  const [importingPlan, setImportingPlan] = useState(false);
+  const planFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [liveRefreshTask, setLiveRefreshTask] = useState<FulltimeTaskItem | null>(null);
+  const [liveRefreshTargets, setLiveRefreshTargets] = useState<string[]>(() => LIVE_REFRESH_OPTIONS.map(o => o.key));
+  const [refreshingLive, setRefreshingLive] = useState(false);
+
+  const [uploadRefreshOpen, setUploadRefreshOpen] = useState(false);
+  const [uploadRefreshCity, setUploadRefreshCity] = useState('');
+  const [uploadRefreshMonth, setUploadRefreshMonth] = useState('');
+  const [uploadRefreshFile, setUploadRefreshFile] = useState<File | null>(null);
+  const [uploadRefreshTargets, setUploadRefreshTargets] = useState<string[]>(() => LIVE_REFRESH_OPTIONS.map(o => o.key));
+  const [uploadingRefresh, setUploadingRefresh] = useState(false);
+  const uploadRefreshFileRef = useRef<HTMLInputElement | null>(null);
 
   const stationDir = useStationDirectory('fengshen', apiFetch, active);
 
@@ -463,6 +517,124 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
     }
   };
 
+  const handleDownloadRoster = async (task: FulltimeTaskItem) => {
+    try {
+      const res = await apiRef.current(`/api/fulltime/queue/${encodeURIComponent(task.id)}/roster-export`);
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.detail || '未找到该批次的发薪名单文件');
+      }
+      const blob = await res.blob();
+      saveDownloadBlob(blob, task.roster_export_filename || `${task.month}_${task.city}发薪名单与方案判定.xlsx`);
+      showToast(`已下载「${task.city}」5 表发薪名单`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '导出发薪名单失败', 'error');
+    }
+  };
+
+  const handleImportSalaryPlan = async (task: FulltimeTaskItem, file: File) => {
+    setImportingPlan(true);
+    try {
+      const b64 = await fileToBase64(file);
+      const res = await apiRef.current(`/api/fulltime/queue/${encodeURIComponent(task.id)}/import-salary-plan`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: file.name, file_base64: b64 }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '导入薪资方案失败');
+      showToast(data.message || '薪资方案已原位回填', 'success');
+      if (data.task && detailTask?.id === task.id) setDetailTask(data.task);
+      await loadTasks(true);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '导入薪资方案失败', 'error');
+    } finally {
+      setImportingPlan(false);
+      setPlanImportTask(null);
+      if (planFileInputRef.current) planFileInputRef.current.value = '';
+    }
+  };
+
+  const handleConfirmLiveRefresh = async () => {
+    if (!liveRefreshTask) return;
+    if (!liveRefreshTargets.length) {
+      showToast('请至少勾选 1 项需要刷新的实时数据', 'error');
+      return;
+    }
+    setRefreshingLive(true);
+    try {
+      const res = await apiRef.current(`/api/fulltime/queue/${encodeURIComponent(liveRefreshTask.id)}/refresh-live`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targets: liveRefreshTargets }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '实时数据刷新失败');
+      showToast(data.message || '实时数据刷新完成', 'success');
+      if (data.task && detailTask?.id === liveRefreshTask.id) setDetailTask(data.task);
+      setLiveRefreshTask(null);
+      await loadTasks(true);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '实时数据刷新失败', 'error');
+    } finally {
+      setRefreshingLive(false);
+    }
+  };
+
+  const handleConfirmUploadLiveRefresh = async () => {
+    const targetCity = uploadRefreshCity.trim();
+    const targetMonth = uploadRefreshMonth.trim() || selectedMonth;
+    if (!targetCity) {
+      showToast('请选择工资表对应的城市', 'error');
+      return;
+    }
+    if (!targetMonth) {
+      showToast('请选择结算月份', 'error');
+      return;
+    }
+    if (!uploadRefreshFile) {
+      showToast('请先选择需要刷新的本地全职工资表（.xlsx）', 'error');
+      return;
+    }
+    if (!uploadRefreshTargets.length) {
+      showToast('请至少勾选 1 项需要刷新的实时数据', 'error');
+      return;
+    }
+    setUploadingRefresh(true);
+    try {
+      const b64 = await fileToBase64(uploadRefreshFile);
+      const res = await apiRef.current('/api/fulltime/refresh-live-upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          city: targetCity,
+          month: targetMonth,
+          filename: uploadRefreshFile.name,
+          file_base64: b64,
+          targets: uploadRefreshTargets,
+          exclude_separation: excludeSeparation,
+        }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.detail || '上传表实时刷新失败');
+      }
+      const blob = await res.blob();
+      const summaryHdr = res.headers.get('X-Refresh-Summary');
+      const summaryText = summaryHdr ? decodeURIComponent(summaryHdr) : '本地表实时数据刷新完成，已开始下载';
+      const stem = uploadRefreshFile.name.replace(/\.xlsx$/i, '');
+      saveDownloadBlob(blob, `${stem}_已刷新.xlsx`);
+      showToast(summaryText, 'success');
+      setUploadRefreshOpen(false);
+      setUploadRefreshFile(null);
+      if (uploadRefreshFileRef.current) uploadRefreshFileRef.current.value = '';
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '上传表实时刷新失败', 'error');
+    } finally {
+      setUploadingRefresh(false);
+    }
+  };
+
   const handleBatchDownload = async (targetTasks: FulltimeTaskItem[]) => {
     const completedIds = targetTasks.filter(t => t.status === 'completed').map(t => t.id);
     if (!completedIds.length) {
@@ -656,6 +828,21 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
               />
               <span>跳过支付绑定</span>
             </label>
+            <button
+              type="button"
+              onClick={() => {
+                setUploadRefreshCity(readyCities[0] || '');
+                setUploadRefreshMonth(selectedMonth);
+                setUploadRefreshFile(null);
+                setUploadRefreshTargets(LIVE_REFRESH_OPTIONS.map(o => o.key));
+                setUploadRefreshOpen(true);
+              }}
+              className="h-8 px-3 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-subtle)] text-xs font-medium text-[var(--wbx-text-secondary)] inline-flex items-center gap-1.5"
+              title="上传本地已手工编辑的全职工资表，仅刷新实时底表与蓝橙离职备注"
+            >
+              <RefreshCw size={13} />
+              <span>上传表刷新</span>
+            </button>
             <button
               type="button"
               onClick={() => setTemplateModalOpen(true)}
@@ -1014,6 +1201,58 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                         )}
                         {task.status === 'completed' && !showTrash && (
                           <>
+                            <button
+                              type="button"
+                              onClick={() => void handleDownloadRoster(task)}
+                              className="h-7 px-2 rounded-md border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface-subtle)] inline-flex items-center gap-1"
+                              title="导出 5 表发薪名单与薪资方案判定表"
+                            >
+                              <ListChecks size={11.5} />
+                              <span>发薪名单</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={importingPlan}
+                              onClick={() => {
+                                setPlanImportTask(task);
+                                planFileInputRef.current?.click();
+                              }}
+                              className={`h-7 px-2 rounded-md border inline-flex items-center gap-1 ${
+                                task.salary_plan_info
+                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                  : 'border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface-subtle)]'
+                              }`}
+                              title={
+                                task.salary_plan_info
+                                  ? `已导入方案（方案 ${task.salary_plan_info.filled_plan_rows || 0} 条 / 首跑 ${task.salary_plan_info.filled_date_rows || 0} 条），点击可覆盖更新`
+                                  : '上传整理好的薪资方案与首跑日期，原位回填（免重下载）'
+                              }
+                            >
+                              {importingPlan && planImportTask?.id === task.id ? (
+                                <Loader2 size={11.5} className="animate-spin" />
+                              ) : task.salary_plan_info ? (
+                                <Check size={11.5} />
+                              ) : (
+                                <Upload size={11.5} />
+                              )}
+                              <span>
+                                {task.salary_plan_info
+                                  ? `已导方案(${task.salary_plan_info.filled_plan_rows || 0})`
+                                  : '导入方案'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setLiveRefreshTargets(LIVE_REFRESH_OPTIONS.map(o => o.key));
+                                setLiveRefreshTask(task);
+                              }}
+                              className="h-7 px-2 rounded-md border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 inline-flex items-center gap-1"
+                              title="一键刷新风神账单 / 支付绑定 / 次月骑手详情 / 蓝橙离职流程"
+                            >
+                              <RefreshCw size={11.5} />
+                              <span>实时刷新</span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => {
@@ -1801,6 +2040,230 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                   </div>
                 </div>
               ))}
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
+
+      {/* 隐藏的薪资方案文件选择器 */}
+      <input
+        ref={planFileInputRef}
+        type="file"
+        accept=".xlsx,.xls,.csv"
+        className="hidden"
+        onChange={e => {
+          const f = e.target.files?.[0];
+          if (f && planImportTask) void handleImportSalaryPlan(planImportTask, f);
+        }}
+      />
+
+      {/* 队列任务一键实时刷新弹窗 */}
+      {liveRefreshTask && createPortal(
+        <div
+          className="fixed inset-0 z-[1000] bg-black/35 flex items-center justify-center p-4"
+          onClick={() => !refreshingLive && setLiveRefreshTask(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-[var(--wbx-surface)] border border-[var(--wbx-border)] shadow-xl overflow-hidden"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-[var(--wbx-border)] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <RefreshCw size={15} className="text-[var(--wbx-primary)]" />
+                <h3 className="text-sm font-semibold text-[var(--wbx-text)]">
+                  一键刷新实时数据 · {liveRefreshTask.city}（{liveRefreshTask.month}）
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={refreshingLive}
+                onClick={() => setLiveRefreshTask(null)}
+                className="h-7 w-7 rounded-lg hover:bg-[var(--wbx-surface-subtle)] inline-flex items-center justify-center text-[var(--wbx-text-muted)]"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              <p className="text-xs text-[var(--wbx-text-muted)] leading-relaxed">
+                仅原位替换勾选的实时底表并自动更新当日 MMDD 后缀与公式引用；所有手工列与已导入薪资方案均 100% 保留，刷新前自动留存备份。
+              </p>
+              <div className="space-y-2">
+                {LIVE_REFRESH_OPTIONS.map(opt => {
+                  const checked = liveRefreshTargets.includes(opt.key);
+                  return (
+                    <label
+                      key={opt.key}
+                      className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition ${
+                        checked
+                          ? 'border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)]/50'
+                          : 'border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/40'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={refreshingLive}
+                        onChange={() =>
+                          setLiveRefreshTargets(prev =>
+                            checked ? prev.filter(k => k !== opt.key) : [...prev, opt.key],
+                          )
+                        }
+                        className="mt-0.5 accent-[var(--wbx-primary)] h-3.5 w-3.5"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-[var(--wbx-text)]">{opt.label}</div>
+                        <div className="text-[11px] text-[var(--wbx-text-muted)] mt-0.5">{opt.desc}</div>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="px-5 py-3 border-t border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={refreshingLive}
+                onClick={() => setLiveRefreshTask(null)}
+                className="h-8 px-3 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-xs text-[var(--wbx-text-secondary)]"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={refreshingLive || !liveRefreshTargets.length}
+                onClick={() => void handleConfirmLiveRefresh()}
+                className="h-8 px-3.5 rounded-lg bg-[var(--wbx-primary)] text-white text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {refreshingLive ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
+                <span>{refreshingLive ? '正在拉取并刷新...' : '开始刷新'}</span>
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
+
+      {/* 上传本地已编辑工资表刷新实时数据弹窗 */}
+      {uploadRefreshOpen && createPortal(
+        <div
+          className="fixed inset-0 z-[1000] bg-black/35 flex items-center justify-center p-4"
+          onClick={() => !uploadingRefresh && setUploadRefreshOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-[var(--wbx-surface)] border border-[var(--wbx-border)] shadow-xl overflow-hidden"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-[var(--wbx-border)] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Upload size={15} className="text-[var(--wbx-primary)]" />
+                <h3 className="text-sm font-semibold text-[var(--wbx-text)]">上传本地工资表刷新实时数据</h3>
+              </div>
+              <button
+                type="button"
+                disabled={uploadingRefresh}
+                onClick={() => setUploadRefreshOpen(false)}
+                className="h-7 w-7 rounded-lg hover:bg-[var(--wbx-surface-subtle)] inline-flex items-center justify-center text-[var(--wbx-text-muted)]"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-[var(--wbx-text-muted)]">城市</label>
+                  <select
+                    value={uploadRefreshCity}
+                    disabled={uploadingRefresh}
+                    onChange={e => setUploadRefreshCity(e.target.value)}
+                    className="w-full h-8 px-2.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-xs"
+                  >
+                    {readyCities.map(c => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-[var(--wbx-text-muted)]">结算月份</label>
+                  <select
+                    value={uploadRefreshMonth}
+                    disabled={uploadingRefresh}
+                    onChange={e => setUploadRefreshMonth(e.target.value)}
+                    className="w-full h-8 px-2.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-xs tabular-nums"
+                  >
+                    {recentMonths.slice(0, 12).map(m => (
+                      <option key={m} value={m}>{m}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-medium text-[var(--wbx-text-muted)]">本地已编辑的全职工资表（.xlsx）</label>
+                <input
+                  ref={uploadRefreshFileRef}
+                  type="file"
+                  accept=".xlsx"
+                  className="hidden"
+                  onChange={e => setUploadRefreshFile(e.target.files?.[0] || null)}
+                />
+                <button
+                  type="button"
+                  disabled={uploadingRefresh}
+                  onClick={() => uploadRefreshFileRef.current?.click()}
+                  className="w-full h-9 px-3 rounded-lg border border-dashed border-[var(--wbx-border-strong)] bg-[var(--wbx-surface-subtle)]/50 hover:bg-[var(--wbx-surface-subtle)] text-xs text-[var(--wbx-text-secondary)] flex items-center justify-between gap-2"
+                >
+                  <span className="truncate">
+                    {uploadRefreshFile ? uploadRefreshFile.name : '点击选择本地 .xlsx 工资表...'}
+                  </span>
+                  <Upload size={13} className="shrink-0 text-[var(--wbx-text-muted)]" />
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-medium text-[var(--wbx-text-muted)]">勾选需刷新的实时项</div>
+                {LIVE_REFRESH_OPTIONS.map(opt => {
+                  const checked = uploadRefreshTargets.includes(opt.key);
+                  return (
+                    <label
+                      key={opt.key}
+                      className="flex items-center gap-2 px-2.5 py-2 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/40 cursor-pointer text-xs"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={uploadingRefresh}
+                        onChange={() =>
+                          setUploadRefreshTargets(prev =>
+                            checked ? prev.filter(k => k !== opt.key) : [...prev, opt.key],
+                          )
+                        }
+                        className="accent-[var(--wbx-primary)] h-3.5 w-3.5"
+                      />
+                      <span className="font-medium text-[var(--wbx-text)]">{opt.label}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="px-5 py-3 border-t border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={uploadingRefresh}
+                onClick={() => setUploadRefreshOpen(false)}
+                className="h-8 px-3 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-xs text-[var(--wbx-text-secondary)]"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={uploadingRefresh || !uploadRefreshFile || !uploadRefreshTargets.length}
+                onClick={() => void handleConfirmUploadLiveRefresh()}
+                className="h-8 px-3.5 rounded-lg bg-[var(--wbx-primary)] text-white text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {uploadingRefresh ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
+                <span>{uploadingRefresh ? '正在刷新并生成...' : '刷新并下载'}</span>
+              </button>
             </div>
           </div>
         </div>,

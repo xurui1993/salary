@@ -2056,8 +2056,10 @@ class DownloadManager:
                 lanes.add('lanorange_mdr')
             elif ds == 'baize_employees':
                 lanes.add('baize')
+            elif ds in ('problem', 'fraud', 'delivery_waybill'):
+                lanes.add('fengshen_orders')
             else:
-                lanes.add('fengshen')
+                lanes.add('fengshen_bills')
         return next(iter(lanes)) if len(lanes) == 1 else 'fengshen'
 
     def _lane_lock(self, lane: str) -> threading.Lock:
