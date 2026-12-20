@@ -131,7 +131,14 @@ def apply_live_sheet_date_suffix(wb, date_suffix: str, target_bases: tuple[str, 
         return {}
     for old_name, new_name in rename_map.items():
         wb[old_name].title = new_name
+    # 跳过纯数据底表（动辄数万行且无跨表公式），仅扫描汇总/规则/手工表以大幅提速
+    _pure_data_prefixes = (
+        "风神骑手账单", "骑手支付绑定", "骑手详情", "有效出勤天",
+        "问题单", "违规索赔", "骑手考勤", "全城送订单", "配送单", "考核配送明细", "线上内推",
+    )
     for sn in wb.sheetnames:
+        if any(sn == p or sn.startswith(p) for p in _pure_data_prefixes):
+            continue
         ws = wb[sn]
         for row in ws.iter_rows():
             for cell in row:
@@ -369,11 +376,14 @@ def _read_tabular_file(path: Path) -> pd.DataFrame:
                 import polars as pl
                 pl_df = pl.read_csv(
                     path,
-                    encoding="utf8",
+                    encoding="utf8-lossy",
                     infer_schema_length=0,
                     truncate_ragged_lines=True,
+                    ignore_errors=True,
                 )
-                return pl_df.to_pandas(use_pyarrow_extension_array=False)
+                pdf = pl_df.to_pandas(use_pyarrow_extension_array=False)
+                pdf.columns = [str(c).lstrip("\ufeff") for c in pdf.columns]
+                return pdf
         except Exception:
             pass
         for enc in ("utf-8-sig", "utf-8", "gb18030", "gbk"):
@@ -2213,6 +2223,10 @@ def run_fulltime_calculation(
         except Exception as exc:
             log(f"生成发薪名单失败（不影响主工资表）：{exc}", "WARN")
 
+    bill_orders_map, _ = _compute_fengshen_bill_orders(frames.get("rider_monthly", pd.DataFrame()))
+    active_rids = {p["rider_id"] for p in roster if p.get("rider_id")}
+    bill_total_orders = int(round(sum(bill_orders_map.get(rid, 0.0) for rid in active_rids))) if bill_orders_map else 0
+
     progress(1.0, f"全职工资表已生成：{out_name}")
     log(f"全职核算完成，已输出：{out_name}", "SUCCESS")
 
@@ -2223,6 +2237,7 @@ def run_fulltime_calculation(
         "stats": {
             "riders": roster_stats["unique_riders"],
             "roster_rows": roster_stats["roster_rows"],
+            "bill_total_orders": bill_total_orders,
             "excluded_zero_bill_riders": roster_stats["excluded_zero_bill_riders"],
             "excluded_zero_station_rows": roster_stats.get("excluded_zero_station_rows", 0),
             "raw_attendance_rows": raw_att_rows,

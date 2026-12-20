@@ -945,6 +945,7 @@ function AuthenticatedWorkbench({
       payrollSourceMode: "fengshen",
       payrollExcludeSeparation: true,
       payrollMatchMode: "auto",
+      payrollSkipPaymentBinding: false,
       sourcePath: "./uploads",
       basePath: "",
       cities: [],

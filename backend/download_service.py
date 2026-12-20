@@ -1249,6 +1249,14 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             if cancelled.is_set():
                 update(items, "cancelled", phase="failed", **failure_context(exc))
                 raise DownloadCancelled("下载任务已取消") from None
+            if not isinstance(exc, BillCollectionError):
+                import sys, traceback
+                print(
+                    f"[download_service] run_step unexpected {type(exc).__name__} on "
+                    f"{[it.get('dataset') for it in items]}: {exc}\n{traceback.format_exc()}",
+                    file=sys.stderr,
+                    flush=True,
+                )
             message = str(_failure(exc, "collect"))
             log(message)
             update(items, "error", message, phase="failed", **failure_context(exc))
@@ -1277,6 +1285,14 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             if cancelled.is_set():
                 update(items, "cancelled", phase="failed", **failure_context(exc))
                 raise DownloadCancelled("下载任务已取消") from None
+            if not isinstance(exc, BillCollectionError):
+                import sys, traceback
+                print(
+                    f"[download_service] run_prepare unexpected {type(exc).__name__} on "
+                    f"{[it.get('dataset') for it in items]}: {exc}\n{traceback.format_exc()}",
+                    file=sys.stderr,
+                    flush=True,
+                )
             message = str(_failure(exc, "collect"))
             log(message)
             update(items, "error", message, phase="failed", **failure_context(exc))
@@ -2304,7 +2320,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                 downloads = runner.orders(plan, raw / "issue_orders", set(order_selected))
                                 batches = [(manifest["start"], manifest["end"]) for manifest in downloads]
                             # 远程运单/奖惩采集已全部结束；若本任务不再有其他远程接口请求，立即释放平台通道锁
-                            if len(cities) == 1 and set(city_selected).issubset({"problem", "fraud"}):
+                            if len(config.get("cities") or ()) == 1 and set(city_selected).issubset({"problem", "fraud"}):
                                 from download_pipeline import release_collection_for_local_work
                                 release_collection_for_local_work()
                             set_phase("validating")

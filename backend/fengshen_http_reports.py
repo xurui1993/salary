@@ -279,14 +279,40 @@ def order_recovery_manifests(plan, source, selected):
     return result
 
 
+STALLED_EXPORT_RESUBMIT_SECONDS = 240
+STALLED_EXPORT_MAX_RESUBMITS = 1
+
+
 class ReportHttpCollector:
-    def __init__(self, client, *, timeout=900, poll_interval=4, log=lambda _: None):
+    def __init__(self, client, *, timeout=900, poll_interval=4, log=lambda _: None,
+                 stall_resubmit_seconds=STALLED_EXPORT_RESUBMIT_SECONDS):
         if any(not math.isfinite(float(v)) or v <= 0 for v in (timeout, poll_interval)):
             raise ValueError("超时和轮询间隔必须为正数")
         self.client, self.timeout, self.poll_interval, self.log = client, timeout, poll_interval, log
+        self.stall_resubmit_seconds = float(stall_resubmit_seconds or 0)
         self.scope_recheck_delay = 3.0
         self.export_interval = ORDER_EXPORT_MIN_INTERVAL if poll_interval >= 1.0 else 0.0
         self._last_export_at = None
+
+    @staticmethod
+    def _archive_stalled_receipts(directory: Path, attempt: int) -> None:
+        for fname in ("http_submission.json", "task.json"):
+            src = directory / fname
+            if src.exists():
+                stem, suf = src.stem, src.suffix
+                dst = directory / f"{stem}_stalled_{attempt}{suf}"
+                try:
+                    src.replace(dst)
+                except OSError:
+                    src.unlink(missing_ok=True)
+
+    def _should_resubmit_stalled(self, submitted_at: float, resubmit_count: int) -> bool:
+        limit = self.stall_resubmit_seconds
+        if limit <= 0 or limit >= self.timeout:
+            return False
+        if resubmit_count >= STALLED_EXPORT_MAX_RESUBMITS:
+            return False
+        return (time.monotonic() - submitted_at) >= limit
 
     @measured("platform_poll_wait_seconds")
     def _wait(self, deadline, started=None):
@@ -815,7 +841,7 @@ class ReportHttpCollector:
             state.update(failure_phase="waiting_export", submission_state="submitted")
             item.update(receipt=receipt, baseline_ids={str(row["id"]) for row in baseline},
                         matched=None, deadline=time.monotonic() + self.timeout,
-                        submitted_at=time.monotonic())
+                        submitted_at=time.monotonic(), resubmit_count=0)
             return None
         except Exception as exc:
             self._fail_item(item, exc)
@@ -844,6 +870,43 @@ class ReportHttpCollector:
         except Exception as exc:
             self._fail_item(item, exc)
 
+    def _resubmit_stalled_order_batch(self, item):
+        request, directory, state = item["request"], item["directory"], item["state"]
+        old_task_id = state.get("task_id", "")
+        attempt = int(item.get("resubmit_count", 0)) + 1
+        mins = max(1, int(round(self.stall_resubmit_seconds / 60)))
+        self.log(
+            f"[重试] 本批运单导出（{request.start} 至 {request.end}，旧任务 {old_task_id or '未知'}）"
+            f"超过 {mins} 分钟未生成，自动放弃旧导出并重新提交（第 {attempt}/{STALLED_EXPORT_MAX_RESUBMITS} 次）"
+        )
+        self._archive_stalled_receipts(directory, attempt)
+        baseline = self._tasks()
+        atomic_json(directory / "http_baseline.json", {"task_ids": [str(row["id"]) for row in baseline]})
+        self._wait_export_slot()
+        self.client.assert_city(request.agency_id)
+        state.update(failure_phase="submitting", submission_state="unknown")
+        state.pop("task_id", None)
+        try:
+            _, receipt = self.client.submit_once(
+                EXPORT_URL, order_body(request, export=True),
+                directory / "http_submission.json",
+                {"agency_id": request.agency_id, "start": request.start,
+                 "end": request.end, "dataset": "issue_orders"},
+            )
+        finally:
+            self._last_export_at = time.monotonic()
+        now = time.monotonic()
+        state.update(failure_phase="waiting_export", submission_state="submitted")
+        item.update(
+            receipt=receipt,
+            baseline_ids={str(row["id"]) for row in baseline},
+            matched=None,
+            deadline=now + self.timeout,
+            submitted_at=now,
+            resubmit_count=attempt,
+        )
+        self._associate(item)
+
     def _poll_batches(self, active):
         self.client.checkpoint()
         started = time.perf_counter()
@@ -865,6 +928,9 @@ class ReportHttpCollector:
                     if type(matched.get("status")) is not int or matched["status"] != 1:
                         raise BillCollectionError("运单导出成功状态与已核实协议不符")
                     finished.append(index)
+                elif self._should_resubmit_stalled(item.get("submitted_at", time.monotonic()),
+                                                   int(item.get("resubmit_count", 0))):
+                    self._resubmit_stalled_order_batch(item)
                 elif time.monotonic() >= item["deadline"]:
                     raise HttpTransportError("本批运单生成超时，已保留原任务编号",
                                              "waiting_export", "submitted")
@@ -1362,6 +1428,7 @@ class ReportHttpCollector:
                     item["matched"] = None
                     item["started"] = last_submit_at
                     item["deadline"] = last_submit_at + self.timeout
+                    item["resubmit_count"] = 0
                     active.append(item)
                 except Exception as exc:
                     manifest["task_id"] = state.get("task_id")
@@ -1433,6 +1500,38 @@ class ReportHttpCollector:
                                 atomic_json(path, manifest)
                                 results.append(manifest)
                                 progressed = True
+                                continue
+                            if self._should_resubmit_stalled(item["started"], int(item.get("resubmit_count", 0))):
+                                attempt = int(item.get("resubmit_count", 0)) + 1
+                                old_tid = state.get("task_id", "")
+                                mins = max(1, int(round(self.stall_resubmit_seconds / 60)))
+                                self.log(
+                                    f"[重试] 全城送运单第 {item['number']}/{len(queue)} 批（{item['first']} 至 {item['last']}，"
+                                    f"旧任务 {old_tid or '未知'}）超过 {mins} 分钟未生成，自动放弃旧导出并重新提交"
+                                    f"（第 {attempt}/{STALLED_EXPORT_MAX_RESUBMITS} 次）"
+                                )
+                                self._archive_stalled_receipts(directory, attempt)
+                                baseline = self._tasks()
+                                atomic_json(directory / "http_baseline.json", {"task_ids": [str(row["id"]) for row in baseline]})
+                                self.client.assert_city(req.agency_id)
+                                state.update(failure_phase="submitting", submission_state="unknown")
+                                state.pop("task_id", None)
+                                _, receipt = self.client.submit_once(
+                                    EXPORT_URL,
+                                    order_body(req, export=True, created=dates_created, product_id=product_id),
+                                    directory / "http_submission.json",
+                                    {"agency_id": req.agency_id, "start": req.start, "end": req.end, "dataset": "delivery_waybill"},
+                                )
+                                last_submit_at = time.monotonic()
+                                state.update(failure_phase="waiting_export", submission_state="submitted")
+                                item["baseline_ids"] = {str(row["id"]) for row in baseline}
+                                item["receipt"] = receipt
+                                item["matched"] = None
+                                item["started"] = last_submit_at
+                                item["deadline"] = last_submit_at + self.timeout
+                                item["resubmit_count"] = attempt
+                                progressed = True
+                                still_active.append(item)
                                 continue
                         if time.monotonic() >= item["deadline"]:
                             raise HttpTransportError("本批运单生成超时，已保留原任务编号", "waiting_export", "submitted")

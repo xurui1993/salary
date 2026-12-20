@@ -166,6 +166,7 @@ class ConfigRequest(BaseModel):
     payrollSourceMode: str = "fengshen"
     payrollOnlySeparation: bool = False
     payrollExcludeSeparation: bool = True
+    payrollSkipPaymentBinding: bool = False
     payrollMatchMode: str = "station_id"
     payrollPreparationId: str = ""
     preparationOnly: bool = False

@@ -139,6 +139,9 @@ async def run_remove_problem_orders_gen(salary_file, problem_file):
 
         with pd.ExcelFile(problem_file) as xls:
             for sheet_name in xls.sheet_names:
+                sn_clean = str(sheet_name or "").strip()
+                if sn_clean == "问题单" or any(skip_k in sn_clean for skip_k in ("汇总", "配送所得", "基本提成", "风神", "支付绑定")):
+                    continue
                 try:
                     df = pd.read_excel(xls, sheet_name=sheet_name, dtype=object)
                     for c in df.columns: df[c] = df[c].apply(_safe_str_apply)

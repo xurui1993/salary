@@ -29,6 +29,7 @@ class FulltimeSubmitPayload(BaseModel):
     month: str
     exclude_separation: bool = True
     skip_payment_binding: bool = False
+    use_cache: bool = False
 
 
 class FulltimeTemplateUploadPayload(BaseModel):
@@ -202,6 +203,7 @@ async def api_submit_fulltime_queue(payload: FulltimeSubmitPayload, request: Req
             month=payload.month,
             exclude_separation=payload.exclude_separation,
             skip_payment_binding=payload.skip_payment_binding,
+            use_cache=payload.use_cache,
         )
         return {"success": True, "tasks": tasks}
     except (SourceError, TemplateError) as err:
@@ -289,6 +291,107 @@ async def api_open_fulltime_dir(task_id: str, request: Request):
             target_dir = out_file.parent
     if not target_dir.is_dir():
         raise HTTPException(404, "结果目录尚未生成")
+    opened = False
+    client_host = request.client.host if request.client else ""
+    if sys.platform == "win32" and client_host in ("127.0.0.1", "::1", "localhost", ""):
+        try:
+            os.startfile(str(target_dir))
+            opened = True
+        except OSError:
+            opened = False
+    return {"success": True, "opened": opened, "path": str(target_dir)}
+
+
+@router.get("/queue/{task_id}/materials/download-all")
+async def api_download_all_fulltime_materials(task_id: str, request: Request):
+    import zipfile
+    from download_jobs import get_manager
+
+    require_permission(request, "payroll")
+    wid = current_workspace()
+    try:
+        task = get_fulltime_queue().get_task(wid, task_id)
+    except SourceError as err:
+        raise HTTPException(404, str(err)) from err
+
+    manager = get_manager()
+    collected_files: list[tuple[Path, str]] = []
+    seen_paths: set[str] = set()
+    for mat in task.get("materials") or []:
+        if not isinstance(mat, dict) or mat.get("status") != "ready":
+            continue
+        label = str(mat.get("label") or mat.get("key") or "资料")
+        added_this = False
+        for raw_p in mat.get("file_paths") or []:
+            p = Path(str(raw_p))
+            if p.is_file() and str(p) not in seen_paths:
+                seen_paths.add(str(p))
+                collected_files.append((p, f"{label}_{p.name}" if label not in p.name else p.name))
+                added_this = True
+        if not added_this and mat.get("run_id") and mat.get("file_id"):
+            try:
+                p_str, fname = manager.get_file(task["owner"], mat["run_id"], mat["file_id"], verify_integrity=False)
+                p = Path(p_str)
+                if p.is_file() and str(p) not in seen_paths:
+                    seen_paths.add(str(p))
+                    collected_files.append((p, f"{label}_{fname}" if label not in fname else fname))
+            except Exception:
+                continue
+
+    if not collected_files:
+        raise HTTPException(404, "当前批次暂无已就绪的原始资料文件可打包")
+
+    buf = io.BytesIO()
+    used_names: set[str] = set()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+        for fpath, arc in collected_files:
+            arc_name = arc
+            idx = 2
+            while arc_name in used_names:
+                arc_name = f"{Path(arc).stem}_{idx}{Path(arc).suffix}"
+                idx += 1
+            used_names.add(arc_name)
+            zf.write(fpath, arcname=arc_name)
+    buf.seek(0)
+    zip_name = f"{task.get('city', '全职')}_{task.get('month', '')}_全职原始资料包.zip"
+    encoded = quote(zip_name)
+    return StreamingResponse(
+        buf,
+        media_type="application/zip",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded}"},
+    )
+
+
+@router.post("/queue/{task_id}/materials/open-dir")
+async def api_open_fulltime_materials_dir(task_id: str, request: Request):
+    import os
+    import sys
+
+    require_permission(request, "payroll")
+    wid = current_workspace()
+    try:
+        task = get_fulltime_queue().get_task(wid, task_id)
+    except SourceError as err:
+        raise HTTPException(404, str(err)) from err
+
+    target_dir: Path | None = None
+    for mat in task.get("materials") or []:
+        if not isinstance(mat, dict):
+            continue
+        for raw_p in mat.get("file_paths") or []:
+            p = Path(str(raw_p))
+            if p.is_file():
+                target_dir = p.parent
+                break
+        if target_dir is not None:
+            break
+    if target_dir is None or not target_dir.is_dir():
+        out_dir = Path(str(task.get("output_dir") or ""))
+        if out_dir.is_dir():
+            target_dir = out_dir
+    if target_dir is None or not target_dir.is_dir():
+        raise HTTPException(404, "该批次尚未生成本地资料目录")
+
     opened = False
     client_host = request.client.host if request.client else ""
     if sys.platform == "win32" and client_host in ("127.0.0.1", "::1", "localhost", ""):

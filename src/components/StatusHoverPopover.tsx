@@ -163,13 +163,15 @@ export function StatusHoverPopover({
               </div>
             )}
 
-            <div className="wbx-status-popover__node">
-              <span className="wbx-status-popover__node-label">
-                <Activity size={11} aria-hidden="true" />
-                <span>当前处理节点</span>
-              </span>
-              <p className="wbx-status-popover__node-text">{resolvedModel.currentNode}</p>
-            </div>
+            {Boolean(resolvedModel.currentNode?.trim()) && (
+              <div className="wbx-status-popover__node">
+                <span className="wbx-status-popover__node-label">
+                  <Activity size={11} aria-hidden="true" />
+                  <span>当前处理节点</span>
+                </span>
+                <p className="wbx-status-popover__node-text">{resolvedModel.currentNode}</p>
+              </div>
+            )}
 
             {resolvedModel.metrics.length > 0 && (
               <dl className="wbx-status-popover__metrics">

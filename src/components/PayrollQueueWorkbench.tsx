@@ -743,6 +743,7 @@ export function FlashPayrollWorkbench({
   const mounted = useRef(true);
   const focusBatchRef = useRef('');
   const excludeSeparation = config.payrollExcludeSeparation ?? true;
+  const skipPaymentBinding = Boolean(config.payrollSkipPaymentBinding);
   const enableInterceptor = Boolean(config.enableInterceptor);
   const matchMode = normalizePayrollMatchModePreference(config.payrollMatchMode);
 
@@ -1630,6 +1631,19 @@ export function FlashPayrollWorkbench({
                       onChange={event => onConfigChange({ payrollExcludeSeparation: event.target.checked })}
                     />
                     <span>排除取分离</span>
+                  </label>
+                  <label
+                    className="pq-intake-option"
+                    title="勾选后跳过骑手支付绑定拉取且无需商翼认证，绑定相关列留空（默认不勾选）。"
+                  >
+                    <input
+                      type="checkbox"
+                      aria-label="跳过支付绑定"
+                      checked={skipPaymentBinding}
+                      disabled={uploading}
+                      onChange={event => onConfigChange({ payrollSkipPaymentBinding: event.target.checked })}
+                    />
+                    <span>跳过支付绑定</span>
                   </label>
                   <label
                     className="pq-intake-option"

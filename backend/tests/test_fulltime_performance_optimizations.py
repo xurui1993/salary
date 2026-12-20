@@ -131,6 +131,7 @@ class TestFulltimePerformanceOptimizations(unittest.TestCase):
                 "month": "2026-11",
                 "required_datasets": ["rider_monthly", "delivery_fee", "payment_binding"],
                 "skip_payment_binding": True,
+                "use_cache": True,
                 "status": "error",
                 "hidden": False,
                 "created_ts": 1.0,
@@ -172,6 +173,15 @@ class TestFulltimePerformanceOptimizations(unittest.TestCase):
             self.assertEqual(by_key["rider_monthly"]["file_paths"], [str(ready_file)])
             self.assertEqual(by_key["delivery_fee"]["status"], "pending")
             self.assertEqual(by_key["payment_binding"]["status"], "skipped")
+
+            # When use_cache=False (default), retry must NOT reuse old ready materials
+            task_nocache = {**task, "id": "ft_test_retry_nocache", "use_cache": False}
+            q._save(task_nocache)
+            retried_nc = q.retry_task("w1", "ft_test_retry_nocache")
+            by_key_nc = {m["key"]: m for m in retried_nc["materials"]}
+            self.assertEqual(by_key_nc["rider_monthly"]["status"], "pending")
+            self.assertEqual(by_key_nc["delivery_fee"]["status"], "pending")
+            self.assertEqual(by_key_nc["payment_binding"]["status"], "skipped")
 
     def test_a5_role_detection_and_station_parens(self):
         # 韶关同时存在「次月骑手详情」和「11月骑手详情」，11月骑手详情必须归为当月 rider_detail_curr

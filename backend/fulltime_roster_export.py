@@ -89,7 +89,7 @@ def _index_price_archive(price_df: pd.DataFrame | None) -> dict[str, str]:
     return out
 
 
-def _write_df_sheet(wb, name: str, df: pd.DataFrame | None, hdr_fmt) -> None:
+def _write_df_sheet(wb, name: str, df: pd.DataFrame | None, hdr_fmt, cell_fmt) -> None:
     ws = wb.add_worksheet(name[:31])
     if df is None or df.empty:
         ws.write(0, 0, "暂无数据", hdr_fmt)
@@ -99,10 +99,10 @@ def _write_df_sheet(wb, name: str, df: pd.DataFrame | None, hdr_fmt) -> None:
     ws.freeze_panes(1, 0)
     for ci, h in enumerate(headers):
         w = 24 if any(k in h for k in ("站点", "团队", "方案", "日期", "时间", "身份证")) else 14
-        ws.set_column(ci, ci, w)
+        ws.set_column(ci, ci, w, cell_fmt)
     cols_data = [df[c].where(pd.notna(df[c]), None).tolist() for c in df.columns]
     for r_idx, row_vals in enumerate(zip(*cols_data), 1):
-        ws.write_row(r_idx, 0, row_vals)
+        ws.write_row(r_idx, 0, row_vals, cell_fmt)
 
 
 def export_fulltime_roster_workbook(
@@ -157,10 +157,12 @@ def export_fulltime_roster_workbook(
             })
             cell_fmt = wb.add_format({
                 "font_name": "微软雅黑", "font_size": 10, "align": "center", "valign": "vcenter",
+                "border": 1, "border_color": "#E5E7EB",
             })
             edit_cell_fmt = wb.add_format({
                 "font_name": "微软雅黑", "font_size": 10, "bg_color": "#FFFDF0",
                 "align": "center", "valign": "vcenter",
+                "border": 1, "border_color": "#E5E7EB",
             })
 
             ws = wb.add_worksheet("发薪名单")
@@ -215,13 +217,14 @@ def export_fulltime_roster_workbook(
                     (plan_rec or {}).get("first_run_date", ""),
                     (plan_rec or {}).get("plan_note", ""),
                 ]
-                ws.write_row(r_idx, 0, row_vals)
+                for ci, val in enumerate(row_vals):
+                    ws.write(r_idx, ci, val, edit_cell_fmt if ci >= edit_start_idx else cell_fmt)
 
-            # 4 auxiliary decision sheets
-            _write_df_sheet(wb, "上月骑手详情", prev_df, hdr_fmt)
-            _write_df_sheet(wb, "蓝橙价格档案", price_df, hdr_fmt)
-            _write_df_sheet(wb, "蓝橙员工档案", arc_df, hdr_fmt)
-            _write_df_sheet(wb, "风神骑手账单", bill_df, hdr_fmt)
+            # 4 auxiliary decision sheets (unified 微软雅黑 10pt formatting)
+            _write_df_sheet(wb, "上月骑手详情", prev_df, hdr_fmt, cell_fmt)
+            _write_df_sheet(wb, "蓝橙价格档案", price_df, hdr_fmt, cell_fmt)
+            _write_df_sheet(wb, "蓝橙员工档案", arc_df, hdr_fmt, cell_fmt)
+            _write_df_sheet(wb, "风神骑手账单", bill_df, hdr_fmt, cell_fmt)
         finally:
             wb.close()
         os.replace(tmp_path, out_path)

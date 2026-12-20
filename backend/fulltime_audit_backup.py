@@ -11,12 +11,200 @@ from __future__ import annotations
 
 import hashlib
 import io
+import math
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 from typing import Any, Callable
 
 import pandas as pd
+
+EXCEL_SAFE_SPLIT_ROWS = 900_000
+
+
+def _cleanup_split_variants(base_path: Path) -> None:
+    stem, suf = base_path.stem, base_path.suffix
+    if base_path.exists():
+        base_path.unlink(missing_ok=True)
+    if base_path.parent.is_dir():
+        for old in base_path.parent.glob(f"{stem}_第*部分{suf}"):
+            old.unlink(missing_ok=True)
+
+
+def _write_xlsx_split_df(
+    df: pd.DataFrame,
+    out_xlsx: Path,
+    sheet_name: str,
+    max_rows: int = EXCEL_SAFE_SPLIT_ROWS,
+) -> list[Path]:
+    import xlsxwriter
+
+    out_xlsx.parent.mkdir(parents=True, exist_ok=True)
+    _cleanup_split_variants(out_xlsx)
+    total = len(df)
+    if total == 0:
+        return []
+    parts = max(1, math.ceil(total / max_rows))
+    headers = [str(c) for c in df.columns]
+    written: list[Path] = []
+    for p_idx in range(parts):
+        chunk = df if parts == 1 else df.iloc[p_idx * max_rows : (p_idx + 1) * max_rows]
+        target_p = out_xlsx if parts == 1 else out_xlsx.with_name(f"{out_xlsx.stem}_第{p_idx + 1}部分{out_xlsx.suffix}")
+        tmp_path = target_p.with_name(f".{target_p.name}.{os.getpid()}.part")
+        try:
+            wb = xlsxwriter.Workbook(
+                str(tmp_path),
+                {
+                    "constant_memory": True,
+                    "strings_to_numbers": False,
+                    "strings_to_urls": False,
+                    "strings_to_formulas": False,
+                },
+            )
+            try:
+                ws = wb.add_worksheet(sheet_name[:31])
+                hdr_fmt = wb.add_format({
+                    "font_name": "微软雅黑",
+                    "font_size": 10,
+                    "bold": True,
+                    "bg_color": "#FCE4D3",
+                    "align": "center",
+                    "valign": "vcenter",
+                })
+                ws.write_row(0, 0, headers, hdr_fmt)
+                ws.freeze_panes(1, 0)
+                for col_idx, h in enumerate(headers):
+                    w = 24 if any(k in h for k in ("站点", "团队", "时间", "日期", "运单")) else 14
+                    ws.set_column(col_idx, col_idx, w)
+                cols_list = [chunk[c].where(pd.notna(chunk[c]), None).tolist() for c in chunk.columns]
+                for r_idx, row_vals in enumerate(zip(*cols_list), 1):
+                    ws.write_row(r_idx, 0, row_vals)
+            finally:
+                wb.close()
+            os.replace(tmp_path, target_p)
+            written.append(target_p)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+    return written
+
+
+def _write_xlsx_split_polars(
+    pl_df,
+    out_xlsx: Path,
+    sheet_name: str,
+    max_rows: int = EXCEL_SAFE_SPLIT_ROWS,
+) -> list[Path]:
+    import xlsxwriter
+
+    out_xlsx.parent.mkdir(parents=True, exist_ok=True)
+    _cleanup_split_variants(out_xlsx)
+    total = pl_df.height
+    if total == 0:
+        return []
+    parts = max(1, math.ceil(total / max_rows))
+    headers = [str(c) for c in pl_df.columns]
+    written: list[Path] = []
+    for p_idx in range(parts):
+        chunk = pl_df if parts == 1 else pl_df.slice(p_idx * max_rows, max_rows)
+        target_p = out_xlsx if parts == 1 else out_xlsx.with_name(f"{out_xlsx.stem}_第{p_idx + 1}部分{out_xlsx.suffix}")
+        tmp_path = target_p.with_name(f".{target_p.name}.{os.getpid()}.part")
+        try:
+            wb = xlsxwriter.Workbook(
+                str(tmp_path),
+                {
+                    "constant_memory": True,
+                    "strings_to_numbers": False,
+                    "strings_to_urls": False,
+                    "strings_to_formulas": False,
+                },
+            )
+            try:
+                ws = wb.add_worksheet(sheet_name[:31])
+                hdr_fmt = wb.add_format({
+                    "font_name": "微软雅黑",
+                    "font_size": 10,
+                    "bold": True,
+                    "bg_color": "#FCE4D3",
+                    "align": "center",
+                    "valign": "vcenter",
+                })
+                ws.write_row(0, 0, headers, hdr_fmt)
+                ws.freeze_panes(1, 0)
+                for col_idx, h in enumerate(headers):
+                    w = 24 if any(k in h for k in ("站点", "团队", "时间", "日期", "运单")) else 14
+                    ws.set_column(col_idx, col_idx, w)
+                for r_idx, row_vals in enumerate(chunk.iter_rows(), 1):
+                    ws.write_row(r_idx, 0, row_vals)
+            finally:
+                wb.close()
+            os.replace(tmp_path, target_p)
+            written.append(target_p)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+    return written
+
+
+def _write_pandas_csv_split(df: pd.DataFrame, out_csv: Path, max_rows: int = EXCEL_SAFE_SPLIT_ROWS) -> list[Path]:
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
+    _cleanup_split_variants(out_csv)
+    total = len(df)
+    if total == 0:
+        return []
+    if total <= max_rows:
+        tmp_path = out_csv.with_name(f".{out_csv.name}.{os.getpid()}.part")
+        try:
+            df.to_csv(tmp_path, index=False, encoding="utf-8-sig")
+            os.replace(tmp_path, out_csv)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        return [out_csv]
+    parts = math.ceil(total / max_rows)
+    written: list[Path] = []
+    for idx in range(parts):
+        chunk = df.iloc[idx * max_rows : (idx + 1) * max_rows]
+        part_path = out_csv.with_name(f"{out_csv.stem}_第{idx + 1}部分{out_csv.suffix}")
+        tmp_path = part_path.with_name(f".{part_path.name}.{os.getpid()}.part")
+        try:
+            chunk.to_csv(tmp_path, index=False, encoding="utf-8-sig")
+            os.replace(tmp_path, part_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        written.append(part_path)
+    return written
+
+
+def _write_polars_csv_split(pl_df, out_csv: Path, max_rows: int = EXCEL_SAFE_SPLIT_ROWS) -> list[Path]:
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
+    _cleanup_split_variants(out_csv)
+    total = pl_df.height
+    if total == 0:
+        return []
+    if total <= max_rows:
+        tmp_path = out_csv.with_name(f".{out_csv.name}.{os.getpid()}.part")
+        try:
+            with open(tmp_path, "wb") as fp:
+                fp.write(b"\xef\xbb\xbf")
+                pl_df.write_csv(fp)
+            os.replace(tmp_path, out_csv)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        return [out_csv]
+    parts = math.ceil(total / max_rows)
+    written: list[Path] = []
+    for idx in range(parts):
+        chunk = pl_df.slice(idx * max_rows, max_rows)
+        part_path = out_csv.with_name(f"{out_csv.stem}_第{idx + 1}部分{out_csv.suffix}")
+        tmp_path = part_path.with_name(f".{part_path.name}.{os.getpid()}.part")
+        try:
+            with open(tmp_path, "wb") as fp:
+                fp.write(b"\xef\xbb\xbf")
+                chunk.write_csv(fp)
+            os.replace(tmp_path, part_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        written.append(part_path)
+    return written
 
 from fulltime_processor import (
     _clean_order_no,
@@ -130,15 +318,12 @@ def export_cleaned_delivery_bill_csv(
     else:
         df["配送单分类"] = categories
 
-    out_csv.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = out_csv.with_name(f".{out_csv.name}.{os.getpid()}.part")
-    try:
-        df.to_csv(tmp_path, index=False, encoding="utf-8-sig")
-        os.replace(tmp_path, out_csv)
-    finally:
-        tmp_path.unlink(missing_ok=True)
-
+    if out_csv.suffix.lower() == ".xlsx":
+        written_files = _write_xlsx_split_df(df, out_csv, "整月配送账单")
+    else:
+        written_files = _write_pandas_csv_split(df, out_csv)
     stats["total_rows"] = len(df)
+    stats["files"] = [str(p) for p in written_files]
     return stats
 
 
@@ -155,42 +340,48 @@ def export_cleaned_attendance_xlsx(att_df: pd.DataFrame | None, out_xlsx: Path) 
     import xlsxwriter
 
     out_xlsx.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = out_xlsx.with_name(f".{out_xlsx.name}.{os.getpid()}.part")
-    try:
-        wb = xlsxwriter.Workbook(
-            str(tmp_path),
-            {
-                "constant_memory": True,
-                "strings_to_numbers": False,
-                "strings_to_urls": False,
-                "strings_to_formulas": False,
-            },
-        )
+    _cleanup_split_variants(out_xlsx)
+    total = len(df)
+    parts = max(1, math.ceil(total / EXCEL_SAFE_SPLIT_ROWS))
+    headers = [str(c) for c in df.columns]
+    for p_idx in range(parts):
+        chunk = df if parts == 1 else df.iloc[p_idx * EXCEL_SAFE_SPLIT_ROWS : (p_idx + 1) * EXCEL_SAFE_SPLIT_ROWS]
+        target_p = out_xlsx if parts == 1 else out_xlsx.with_name(f"{out_xlsx.stem}_第{p_idx + 1}部分{out_xlsx.suffix}")
+        tmp_path = target_p.with_name(f".{target_p.name}.{os.getpid()}.part")
         try:
-            ws = wb.add_worksheet("整月骑手考勤")
-            hdr_fmt = wb.add_format({
-                "font_name": "微软雅黑",
-                "font_size": 10,
-                "bold": True,
-                "bg_color": "#FCE4D3",
-                "align": "center",
-                "valign": "vcenter",
-            })
-            headers = [str(c) for c in df.columns]
-            ws.write_row(0, 0, headers, hdr_fmt)
-            ws.freeze_panes(1, 0)
-            for col_idx, h in enumerate(headers):
-                w = 24 if any(k in h for k in ("站点", "团队", "时间", "日期")) else 14
-                ws.set_column(col_idx, col_idx, w)
-            cols_list = [df[c].where(pd.notna(df[c]), None).tolist() for c in df.columns]
-            for r_idx, row_vals in enumerate(zip(*cols_list), 1):
-                ws.write_row(r_idx, 0, row_vals)
+            wb = xlsxwriter.Workbook(
+                str(tmp_path),
+                {
+                    "constant_memory": True,
+                    "strings_to_numbers": False,
+                    "strings_to_urls": False,
+                    "strings_to_formulas": False,
+                },
+            )
+            try:
+                ws = wb.add_worksheet("整月骑手考勤")
+                hdr_fmt = wb.add_format({
+                    "font_name": "微软雅黑",
+                    "font_size": 10,
+                    "bold": True,
+                    "bg_color": "#FCE4D3",
+                    "align": "center",
+                    "valign": "vcenter",
+                })
+                ws.write_row(0, 0, headers, hdr_fmt)
+                ws.freeze_panes(1, 0)
+                for col_idx, h in enumerate(headers):
+                    w = 24 if any(k in h for k in ("站点", "团队", "时间", "日期")) else 14
+                    ws.set_column(col_idx, col_idx, w)
+                cols_list = [chunk[c].where(pd.notna(chunk[c]), None).tolist() for c in chunk.columns]
+                for r_idx, row_vals in enumerate(zip(*cols_list), 1):
+                    ws.write_row(r_idx, 0, row_vals)
+            finally:
+                wb.close()
+            os.replace(tmp_path, target_p)
         finally:
-            wb.close()
-        os.replace(tmp_path, out_xlsx)
-    finally:
-        tmp_path.unlink(missing_ok=True)
-    return len(df)
+            tmp_path.unlink(missing_ok=True)
+    return total
 
 
 def _resolve_agency_id(city: str) -> str | None:
@@ -288,16 +479,10 @@ def export_cleaned_waybills_csv(
             pl_df = pl_df.filter(~pl.col("__wb_norm").is_in(list(fraud_wbs)))
         pl_df = pl_df.unique(subset=["__wb_norm"], keep="first", maintain_order=True).drop("__wb_norm")
 
-    out_csv.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = out_csv.with_name(f".{out_csv.name}.{os.getpid()}.part")
-    try:
-        # Write UTF-8 BOM + polars CSV for fast Excel-friendly output
-        with open(tmp_path, "wb") as fp:
-            fp.write(b"\xef\xbb\xbf")
-            pl_df.write_csv(fp)
-        os.replace(tmp_path, out_csv)
-    finally:
-        tmp_path.unlink(missing_ok=True)
+    if out_csv.suffix.lower() == ".xlsx":
+        _write_xlsx_split_polars(pl_df, out_csv, "整月运单详情")
+    else:
+        _write_polars_csv_split(pl_df, out_csv)
     return pl_df.height
 
 
@@ -320,6 +505,8 @@ def generate_monthly_audit_backups(
 
     month_short = month.split("-")[-1].lstrip("0") if "-" in month else month
     target_dir.mkdir(parents=True, exist_ok=True)
+    backup_dir = target_dir / "查账底表"
+    backup_dir.mkdir(parents=True, exist_ok=True)
     frames = _load_source_frames({
         k: source_files.get(k, [])
         for k in ("delivery_fee", "problem", "fraud", "attendance_detail", "delivery_waybill")
@@ -328,8 +515,8 @@ def generate_monthly_audit_backups(
 
     backups: list[dict[str, Any]] = []
 
-    # 1. 整月配送账单.csv（保留完成单 + 完成单-不准时，剔除欺诈单）
-    deliv_path = target_dir / f"{month_short}月{city}整月配送账单.csv"
+    # 1. 整月配送账单.xlsx（超 90 万行自动拆分为 _第1部分.xlsx / _第2部分.xlsx，存放于「查账底表/」）
+    deliv_path = backup_dir / f"{month_short}月{city}整月配送账单.xlsx"
     try:
         d_stats = export_cleaned_delivery_bill_csv(
             frames.get("delivery_fee"),
@@ -338,26 +525,28 @@ def generate_monthly_audit_backups(
             fraud_df=frames.get("fraud"),
         )
         if d_stats["total_rows"] > 0:
+            part_count = len(d_stats.get("files") or [])
             backups.append({"key": "delivery_fee", "filename": deliv_path.name, "path": str(deliv_path), **d_stats})
+            part_tip = f"（已按 90 万行拆分为 {part_count} 份）" if part_count > 1 else ""
             log(
-                f"已备份整月配送账单：{deliv_path.name}（共 {d_stats['total_rows']} 条：完成单 {d_stats['valid_rows']} / "
+                f"已备份整月配送账单至「查账底表」{part_tip}：共 {d_stats['total_rows']} 条（完成单 {d_stats['valid_rows']} / "
                 f"完成单-不准时 {d_stats['late_rows']}，已剔除欺诈单 {d_stats['fraud_excluded']} 条）"
             )
     except Exception as exc:
         log(f"整月配送账单备份失败（不影响工资表）：{exc}", "WARN")
 
-    # 2. 整月骑手考勤.xlsx（全量清洗，不做全天+排班+达成截断）
-    att_path = target_dir / f"{month_short}月{city}整月骑手考勤.xlsx"
+    # 2. 整月骑手考勤.xlsx（全量清洗，超 90 万行自动拆分，存放于「查账底表/」）
+    att_path = backup_dir / f"{month_short}月{city}整月骑手考勤.xlsx"
     try:
         att_rows = export_cleaned_attendance_xlsx(frames.get("attendance_detail"), att_path)
         if att_rows > 0:
             backups.append({"key": "attendance_detail", "filename": att_path.name, "path": str(att_path), "total_rows": att_rows})
-            log(f"已备份整月骑手考勤：{att_path.name}（全量清洗 {att_rows} 条）")
+            log(f"已备份整月骑手考勤至「查账底表」：{att_path.name}（全量清洗 {att_rows} 条）")
     except Exception as exc:
         log(f"整月骑手考勤备份失败（不影响工资表）：{exc}", "WARN")
 
-    # 3. 整月运单详情.csv（复用 OrderCache 或 delivery_waybill，零重复下载，剔除欺诈单与分离站点）
-    wb_path = target_dir / f"{month_short}月{city}整月运单详情.csv"
+    # 3. 整月运单详情.xlsx（复用 OrderCache 或 delivery_waybill，超 90 万行自动拆分，存放于「查账底表/」）
+    wb_path = backup_dir / f"{month_short}月{city}整月运单详情.xlsx"
     try:
         wb_rows = export_cleaned_waybills_csv(
             owner=owner,
@@ -371,8 +560,47 @@ def generate_monthly_audit_backups(
         )
         if wb_rows > 0:
             backups.append({"key": "waybill_detail", "filename": wb_path.name, "path": str(wb_path), "total_rows": wb_rows})
-            log(f"已备份整月运单详情：{wb_path.name}（单文件汇总清洗 {wb_rows} 条）")
+            log(f"已备份整月运单详情至「查账底表」：{wb_path.name}（共 {wb_rows} 条）")
     except Exception as exc:
         log(f"整月运单详情备份失败（不影响工资表）：{exc}", "WARN")
+
+    # 4. 问题单明细.xlsx（存放于「查账底表/」，与主工资表分开；若原文件为 CSV 则自动转为 XLSX 方便写公式）
+    prob_sources = [Path(p) for p in (source_files.get("problem") or []) if Path(p).is_file()]
+    prob_xlsx_sources = [p for p in prob_sources if p.suffix.lower() == ".xlsx"]
+    if prob_xlsx_sources:
+        try:
+            copied_prob: list[str] = []
+            for idx, src_p in enumerate(prob_xlsx_sources, 1):
+                dst_name = (
+                    f"{month_short}月{city}问题单明细.xlsx"
+                    if len(prob_xlsx_sources) == 1
+                    else f"{month_short}月{city}问题单明细_{idx}.xlsx"
+                )
+                dst_p = backup_dir / dst_name
+                shutil.copy2(src_p, dst_p)
+                copied_prob.append(str(dst_p))
+            backups.append({
+                "key": "problem_detail",
+                "filename": Path(copied_prob[0]).name,
+                "path": copied_prob[0],
+                "files": copied_prob,
+            })
+            log(f"已备份问题单明细至「查账底表」：{', '.join(Path(p).name for p in copied_prob)}")
+        except Exception as exc:
+            log(f"问题单明细备份失败（不影响工资表）：{exc}", "WARN")
+    elif frames.get("problem") is not None and not frames["problem"].empty:
+        try:
+            prob_xlsx = backup_dir / f"{month_short}月{city}问题单明细.xlsx"
+            prob_written = _write_xlsx_split_df(frames["problem"], prob_xlsx, "问题单明细")
+            backups.append({
+                "key": "problem_detail",
+                "filename": prob_xlsx.name,
+                "path": str(prob_xlsx),
+                "total_rows": len(frames["problem"]),
+                "files": [str(p) for p in prob_written],
+            })
+            log(f"已备份问题单明细至「查账底表」：{prob_xlsx.name}（共 {len(frames['problem'])} 条）")
+        except Exception as exc:
+            log(f"问题单明细备份失败（不影响工资表）：{exc}", "WARN")
 
     return backups

@@ -59,7 +59,7 @@ def resolve_platform_match_mode(raw_match,actual_mode):
 
 def frozen_config(value,mode):
     value=value if isinstance(value,dict) else {}
-    for key in ('enableInterceptor','enableCrossStationMerge','payrollExcludeSeparation'):
+    for key in ('enableInterceptor','enableCrossStationMerge','payrollExcludeSeparation','payrollSkipPaymentBinding'):
         if key in value and type(value[key]) is not bool:raise SourceError('核算选项必须为布尔值：'+key)
     raw_match=value.get('payrollMatchMode','auto')
     if raw_match is None or raw_match=='':raw_match='auto'
@@ -76,6 +76,7 @@ def frozen_config(value,mode):
             'enableInterceptor':bool(value.get('enableInterceptor',False)),
             'enableCrossStationMerge':raw_match == 'cross_station',
             'payrollExcludeSeparation':value.get('payrollExcludeSeparation',True) is not False,
+            'payrollSkipPaymentBinding':bool(value.get('payrollSkipPaymentBinding',False)),
             'payrollMatchMode':raw_match,
             'payrollSourceMode':mode,'action':'core'}
 

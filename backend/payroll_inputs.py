@@ -565,9 +565,10 @@ def start_xiaoxiang_download(folder, state, manager):
                                          'start': first.isoformat(), 'end': last.isoformat(),
                                          'lanorange_months': months, 'mdr_projects': ['小象超市'],
                                          'task_kind': 'payroll_source'}))
-    configs.append(('baize_employees', {'cities': [ALL_CITIES], 'datasets': ['baize_employees'],
-                                        'start': datetime.now(SHANGHAI).date().isoformat(),
-                                        'end': datetime.now(SHANGHAI).date().isoformat()}))
+    if not state.get('skip_baize'):
+        configs.append(('baize_employees', {'cities': [ALL_CITIES], 'datasets': ['baize_employees'],
+                                            'start': datetime.now(SHANGHAI).date().isoformat(),
+                                            'end': datetime.now(SHANGHAI).date().isoformat()}))
     for index, (dataset, payload) in enumerate(configs):
         try:
             config = validate_request(payload)
@@ -936,7 +937,7 @@ def checked_inputs(folder, state):
         return inputs(folder,state)
     if state['status'] != 'ready':
         raise SourceError('资料尚未准备齐全，核算已暂停')
-    if state['mode'] == 'fengshen' and state['items'].get('payment_binding', {}).get('status') != 'ready':
+    if state['mode'] == 'fengshen' and not state.get('skip_baize') and state['items'].get('payment_binding', {}).get('status') != 'ready':
         raise SourceError('支付绑定未获取成功，核算已暂停，请完成登录或重试')
     for path, (checksum, message) in verified_hashes(folder, state).items():
         if digest(path) != checksum:
@@ -1022,6 +1023,15 @@ async def _run_payroll_in_slot(config, request, *, context=None):
         state['match_mode'] = normalize_match_mode(raw_match)
         if mode=='fengshen':
             state.update(exclude_separation=bool(getattr(config,'payrollExcludeSeparation',True)), download_scope='single_selection')
+        if bool(getattr(config, 'payrollSkipPaymentBinding', False)):
+            state['skip_baize'] = True
+            pb_item = state.get('items', {}).get('payment_binding')
+            if isinstance(pb_item, dict) and pb_item.get('status') == 'pending':
+                state['items']['payment_binding'] = {
+                    'label': pb_item.get('label', '骑手支付绑定'),
+                    'status': 'omitted',
+                    'note': '已按选项跳过支付绑定',
+                }
         save(folder,state)
     with batch_lock(folder):
         folder, state = load(wid, state['id'], owner)
@@ -1091,7 +1101,7 @@ def _relaxed_failure_message(state):
     if state.get('mode') == 'fengshen':
         delivery_ready = (items.get('delivery_fee') or {}).get('status') == 'ready'
         binding_item = items.get('payment_binding') or {}
-        if delivery_ready and binding_item.get('status') != 'ready':
+        if delivery_ready and not state.get('skip_baize') and binding_item.get('status') != 'ready':
             detail = str(binding_item.get('note') or binding_item.get('error') or '').strip()
             return f'骑手支付绑定未就绪，本次任务结束：{detail}' if detail else '骑手支付绑定未就绪，本次任务结束'
     return '模板或配送费无法读取，本次任务结束'
@@ -1249,7 +1259,7 @@ async def _run_payroll(config, request, folder, state, cancelled, *, context=Non
             save(folder, state)
             yield 'data: ' + json.dumps({'type':'payroll_preparation','preparation':public(state)},ensure_ascii=False) + '\n\n'
             await asyncio.to_thread(collect_finished, folder, state, manager)
-            if any(run.get('payroll_verification_required') for run in runs) and state['items']['payment_binding']['status'] != 'ready':
+            if any(run.get('payroll_verification_required') for run in runs) and not state.get('skip_baize') and state['items']['payment_binding']['status'] != 'ready':
                 raise SourceError('骑手支付绑定的平台验证或导出未完成，本次未生成工资表；已有资料保留')
             state['downloads'] = material_progress(state, runs)
             state.setdefault('performance', {})['download_seconds'] = round(time.perf_counter() - download_started, 2)

@@ -420,6 +420,82 @@ class TestFulltimePhase2(unittest.TestCase):
             finally:
                 wb2.close()
 
+    def test_stalled_fengshen_batch_auto_resubmits_once(self):
+        import threading
+        import time
+        from types import SimpleNamespace
+        from fengshen_http_reports import ReportHttpCollector
+        from fengshen_orders import OrderRequest
+
+        with tempfile.TemporaryDirectory() as tmp:
+            batch_dir = Path(tmp) / "2026-11-01_2026-11-07"
+            batch_dir.mkdir(parents=True)
+            (batch_dir / "http_submission.json").write_text('{"old":1}', encoding="utf-8")
+            (batch_dir / "task.json").write_text('{"task_id":"10001"}', encoding="utf-8")
+
+            submit_calls = []
+            logs = []
+            now_ms = int(time.time() * 1000)
+
+            class FakeClient:
+                cancelled = threading.Event()
+                def checkpoint(self):
+                    pass
+                def assert_city(self, agency_id):
+                    pass
+                def submit_once(self, url, body, receipt_path, scope):
+                    submit_calls.append(scope)
+                    receipt = {"started_at": now_ms / 1000.0 - 1.0, "finished_at": now_ms / 1000.0 + 1.0}
+                    Path(receipt_path).write_text('{"new":2}', encoding="utf-8")
+                    return {}, receipt
+
+            collector = ReportHttpCollector(
+                FakeClient(), timeout=60, poll_interval=0.1, log=logs.append, stall_resubmit_seconds=0.05
+            )
+            task_list_state = {
+                "rows": [
+                    {"id": 10001, "exportTime": now_ms - 5000, "fileName": "old.xlsx", "statusDesc": "导出中", "status": 0}
+                ]
+            }
+            def fake_tasks():
+                if submit_calls and len(task_list_state["rows"]) == 1:
+                    task_list_state["rows"].append(
+                        {"id": 10002, "exportTime": now_ms, "fileName": "new.xlsx", "statusDesc": "导出成功", "status": 1}
+                    )
+                return list(task_list_state["rows"])
+
+            collector._tasks = fake_tasks
+
+            req = OrderRequest("2026-11-01", "2026-11-07", "31030156")
+            item = {
+                "request": req,
+                "directory": batch_dir,
+                "state": {"task_id": "10001", "failure_phase": "waiting_export", "submission_state": "submitted"},
+                "manifest": {},
+                "manifest_path": batch_dir / "manifest.json",
+                "matched": task_list_state["rows"][0],
+                "submitted_at": time.monotonic() - 1.0,  # already past 0.05s stall threshold
+                "deadline": time.monotonic() + 60,
+                "resubmit_count": 0,
+                "timings": {},
+            }
+            active = {0: item}
+
+            # First poll triggers stalled auto-resubmit and associates new task 10002
+            finished1 = collector._poll_batches(active)
+            self.assertEqual(finished1, [])
+            self.assertEqual(len(submit_calls), 1)
+            self.assertEqual(item["resubmit_count"], 1)
+            self.assertEqual(item["state"]["task_id"], "10002")
+            self.assertTrue((batch_dir / "http_submission_stalled_1.json").is_file())
+            self.assertTrue((batch_dir / "task_stalled_1.json").is_file())
+            self.assertTrue(any("自动放弃旧导出并重新提交" in m for m in logs))
+
+            # Second poll sees 10002 succeeded!
+            finished2 = collector._poll_batches(active)
+            self.assertEqual(finished2, [0])
+            self.assertEqual(len(submit_calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

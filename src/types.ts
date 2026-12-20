@@ -15,6 +15,7 @@ export interface AppConfig {
   taskTypes?: string[];
   payrollSourceMode?: 'fengshen' | 'manual' | 'xiaoxiang';
   payrollMatchMode?: 'auto' | 'station_id' | 'id_only' | 'cross_station';
+  payrollSkipPaymentBinding?: boolean;
   enableInterceptor?: boolean;
   enableCrossStationMerge?: boolean;
   payrollPreparationId?: string;

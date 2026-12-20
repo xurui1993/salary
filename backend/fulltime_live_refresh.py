@@ -127,7 +127,7 @@ def _submit_and_wait_download(
         if status in ("error", "failed", "cancelled"):
             msg = str(latest.get("error") or latest.get("message") or f"{label}拉取失败")
             raise SourceError(f"「{label}」实时拉取失败：{msg}")
-        time.sleep(0.8)
+        time.sleep(0.3)
     raise SourceError(f"「{label}」实时拉取超时")
 
 

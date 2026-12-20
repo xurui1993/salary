@@ -30,9 +30,123 @@ import {
 } from 'lucide-react';
 import { buildRecentMonths } from '../lib/workbench';
 import { copyTextToClipboard } from '../lib/payrollQueue';
+import { businessLogEntries } from '../lib/payrollBusinessLogs';
 import { saveDownloadBlob } from '../lib/outputDownload';
 import { useStationDirectory } from '../lib/useStationDirectory';
 import { WorkbenchDrawer } from './WorkbenchDrawer';
+import { StatusHoverPopover, type StatusPopoverModel, type StatusPopoverTone } from './StatusHoverPopover';
+import { toneClass, type SemanticTone } from '../lib/statusSemantics';
+
+function fulltimeTone(status: FulltimeTaskItem['status']): { pill: SemanticTone; pop: StatusPopoverTone; label: string } {
+  switch (status) {
+    case 'completed':
+      return { pill: 'success', pop: 'success', label: '已完成' };
+    case 'preparing':
+      return { pill: 'info', pop: 'active', label: '准备资料' };
+    case 'calculating':
+      return { pill: 'info', pop: 'active', label: '核算中' };
+    case 'queued':
+      return { pill: 'neutral', pop: 'waiting', label: '排队中' };
+    case 'interrupted':
+      return { pill: 'warn', pop: 'muted', label: '已中断' };
+    case 'error':
+      return { pill: 'danger', pop: 'error', label: '失败' };
+    default:
+      return { pill: 'neutral', pop: 'muted', label: status };
+  }
+}
+
+function buildFulltimePopoverModel(task: FulltimeTaskItem): StatusPopoverModel {
+  const toneInfo = fulltimeTone(task.status);
+  const running = isTaskRunning(task);
+  const pct = Number.isFinite(task.progress) ? Math.max(0, Math.min(100, Math.round(task.progress))) : 0;
+  const readyMats = (task.materials || []).filter(m => m.status === 'ready').length;
+  const totalMats = (task.materials || []).length;
+  const totalOrders = resolveTaskTotalOrders(task);
+
+  let elapsedVal = formatDuration(task.timing?.total_seconds);
+  if (running && elapsedVal === '—' && task.created_at) {
+    const sec = Math.max(0, (Date.now() - new Date(task.created_at).getTime()) / 1000);
+    if (Number.isFinite(sec)) elapsedVal = formatDuration(sec);
+  }
+
+  const metrics: StatusPopoverModel['metrics'] = [];
+  if (task.timing?.download_seconds != null) {
+    metrics.push({ label: '资料下载', value: formatDuration(task.timing.download_seconds) });
+  }
+  if (task.timing?.calc_seconds != null) {
+    metrics.push({ label: '核算生成', value: formatDuration(task.timing.calc_seconds) });
+  }
+  if (totalMats > 0) {
+    metrics.push({
+      label: '资料齐套',
+      value: `${readyMats} / ${totalMats}`,
+      tone: readyMats === totalMats ? 'success' : 'accent',
+    });
+  }
+  if (totalOrders != null) {
+    metrics.push({ label: '总单量', value: `${formatOrderCountW(totalOrders)}（${totalOrders.toLocaleString('zh-CN')}）` });
+  }
+  if (task.stats?.riders != null) {
+    metrics.push({ label: '发薪人数', value: String(task.stats.riders) });
+  }
+  if ((task.warnings?.length || 0) > 0) {
+    metrics.push({ label: '注意事项', value: `${task.warnings?.length} 项`, tone: 'warn' });
+  }
+
+  return {
+    badgeLabel: toneInfo.label,
+    tone: toneInfo.pop,
+    percent: running && task.status !== 'queued' ? pct : null,
+    elapsedLabel: running ? '已用时' : '总耗时',
+    elapsedValue: elapsedVal,
+    currentNode: '',
+    metrics,
+  };
+}
+
+function inferCityAndMonthFromFilename(
+  filename: string,
+  cities: string[],
+  months: string[],
+): { city?: string; month?: string } {
+  const name = String(filename || '').trim();
+  if (!name) return {};
+  const sortedCities = [...cities].sort((a, b) => b.length - a.length);
+  const matchedCity = sortedCities.find(c => c && name.includes(c));
+  let matchedMonth: string | undefined;
+  const isoMatch = name.match(/(20\d{2})[-._年](\d{1,2})/);
+  if (isoMatch) {
+    const cand = `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}`;
+    if (months.includes(cand)) matchedMonth = cand;
+  }
+  if (!matchedMonth) {
+    const cnMatch = name.match(/(?:^|[^\d])(\d{1,2})\s*月/);
+    if (cnMatch) {
+      const mNum = Number(cnMatch[1]);
+      if (mNum >= 1 && mNum <= 12) {
+        const suffix = `-${String(mNum).padStart(2, '0')}`;
+        matchedMonth = months.find(m => m.endsWith(suffix));
+      }
+    }
+  }
+  return { city: matchedCity, month: matchedMonth };
+}
+
+function formatOrderCountW(val?: number | null): string {
+  if (val == null || !Number.isFinite(val) || val < 0) return '—';
+  if (val >= 10000) return `${(val / 10000).toFixed(1)}w`;
+  return Math.round(val).toLocaleString('zh-CN');
+}
+
+function resolveTaskTotalOrders(task: FulltimeTaskItem): number | null {
+  const s = task.stats;
+  if (!s) return null;
+  if (typeof s.bill_total_orders === 'number' && s.bill_total_orders > 0) return s.bill_total_orders;
+  if (typeof s.delivery_valid_orders === 'number' && s.delivery_valid_orders > 0) return s.delivery_valid_orders;
+  if (typeof s.orders === 'number' && s.orders > 0) return s.orders;
+  return null;
+}
 
 function todayShanghai(): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -119,6 +233,8 @@ export interface FulltimeTaskItem {
   stats?: {
     riders?: number;
     roster_rows?: number;
+    bill_total_orders?: number;
+    delivery_valid_orders?: number;
     excluded_zero_bill_riders?: number;
     cross_riders?: number;
     merged_cross_days?: number;
@@ -249,6 +365,7 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
   const [selectedCities, setSelectedCities] = useState<string[]>([]);
   const [excludeSeparation, setExcludeSeparation] = useState(true);
   const [skipPaymentBinding, setSkipPaymentBinding] = useState(true);
+  const [useCache, setUseCache] = useState(false);
 
   const [templates, setTemplates] = useState<FulltimeTemplateItem[]>([]);
   const [tasks, setTasks] = useState<FulltimeTaskItem[]>([]);
@@ -268,7 +385,10 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
   const [copiedId, setCopiedId] = useState(false);
   const [copiedLogs, setCopiedLogs] = useState(false);
   const [excluding, setExcluding] = useState(false);
+  const [inlineExcludeStates, setInlineExcludeStates] = useState<Record<string, 'running' | 'done' | 'error'>>({});
   const excludeFileRef = useRef<HTMLInputElement | null>(null);
+  const inlineExcludeInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingExcludeTaskRef = useRef<FulltimeTaskItem | null>(null);
 
   const [deleteTargets, setDeleteTargets] = useState<FulltimeTaskItem[]>([]);
   const [deleteFilesFlag, setDeleteFilesFlag] = useState(true);
@@ -318,6 +438,8 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
     }
   }, []);
 
+  const prevStatusMapRef = useRef<Map<string, string>>(new Map());
+
   const loadTasks = useCallback(async (silent = false, trashMode = showTrash) => {
     if (!silent) setLoading(true);
     try {
@@ -325,13 +447,50 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
       if (!res.ok) return;
       const data = await res.json();
       const list: FulltimeTaskItem[] = Array.isArray(data.tasks) ? data.tasks : [];
+
+      if (!trashMode) {
+        const prevMap = prevStatusMapRef.current;
+        if (prevMap.size > 0) {
+          for (const t of list) {
+            const oldStatus = prevMap.get(t.id);
+            const wasActive = oldStatus === 'queued' || oldStatus === 'preparing' || oldStatus === 'calculating';
+            if (wasActive && (t.status === 'completed' || t.status === 'error')) {
+              const ok = t.status === 'completed';
+              const title = `${t.city} ${t.month} 全职核算${ok ? '已完成' : '失败'}`;
+              const dur = formatDuration(t.timing?.total_seconds);
+              const subtitle = ok
+                ? `${t.output_filename || '工资表已生成'}${dur !== '—' ? ` · 耗时 ${dur}` : ''}`
+                : (t.current_action || '请点击任务查看详细日志');
+              window.dispatchEvent(
+                new CustomEvent('workbench:task-alert', {
+                  detail: {
+                    key: `fulltime:${t.id}:${t.status}:${Date.now()}`,
+                    taskId: t.id,
+                    kind: ok ? 'completed' : 'blocked',
+                    title,
+                    subtitle,
+                    status: t.status,
+                    canOpenDir: ok && Boolean(t.output_dir),
+                    createdAt: Date.now(),
+                  },
+                }),
+              );
+              showToast(`${title}${ok ? '' : `：${subtitle}`}`, ok ? 'success' : 'error');
+            }
+          }
+        }
+        const nextMap = new Map<string, string>();
+        for (const t of list) nextMap.set(t.id, t.status);
+        prevStatusMapRef.current = nextMap;
+      }
+
       setTasks(list);
       setHiddenCount(Number(data.hidden_count || 0));
       setDetailTask(prev => (prev ? list.find(t => t.id === prev.id) || prev : null));
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [showTrash]);
+  }, [showTrash, showToast]);
 
   useEffect(() => {
     if (!active) return;
@@ -399,6 +558,7 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
           month: selectedMonth,
           exclude_separation: excludeSeparation,
           skip_payment_binding: skipPaymentBinding,
+          use_cache: useCache,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -679,8 +839,52 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
     }
   };
 
+  const handleDownloadAllMaterials = async (task: FulltimeTaskItem) => {
+    try {
+      showToast('正在打包已就绪的原始资料...', 'success');
+      const res = await apiRef.current(
+        `/api/fulltime/queue/${encodeURIComponent(task.id)}/materials/download-all`,
+      );
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.detail || '当前暂无可打包的原始资料');
+      }
+      const blob = await res.blob();
+      saveDownloadBlob(blob, `${task.city}_${task.month}_全职原始资料包.zip`);
+      showToast('原始资料打包下载已开始', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '打包下载资料失败', 'error');
+    }
+  };
+
+  const handleOpenMaterialsDir = async (task: FulltimeTaskItem) => {
+    try {
+      const res = await apiRef.current(
+        `/api/fulltime/queue/${encodeURIComponent(task.id)}/materials/open-dir`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '无法打开资料目录');
+      if (data.opened) {
+        showToast('已打开资料目录', 'success');
+      } else if (data.path) {
+        await copyTextToClipboard(data.path);
+        showToast(`已复制资料目录路径：${data.path}`, 'success');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '打开目录失败', 'error');
+    }
+  };
+
   const handleExcludeProblems = async (task: FulltimeTaskItem, file: File) => {
     setExcluding(true);
+    setInlineExcludeStates(prev => ({ ...prev, [task.id]: 'running' }));
+    setDetailTask(task);
+    setDetailTab('exclude');
     try {
       const buf = await file.arrayBuffer();
       const bytes = new Uint8Array(buf);
@@ -695,14 +899,47 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || '问题单剔除失败');
-      showToast(data.message || '问题单剔除完成', 'success');
+      const okMsg = data.message || '问题单剔除完成';
+      setInlineExcludeStates(prev => ({ ...prev, [task.id]: 'done' }));
+      showToast(okMsg, 'success');
+      window.dispatchEvent(
+        new CustomEvent('workbench:task-alert', {
+          detail: {
+            key: `fulltime:exclude:${task.id}:${Date.now()}`,
+            taskId: task.id,
+            kind: 'completed',
+            title: `${task.city} ${task.month} 问题单剔除已完成`,
+            subtitle: okMsg,
+            status: 'completed',
+            canOpenDir: Boolean(task.output_dir),
+            createdAt: Date.now(),
+          },
+        }),
+      );
       if (data.task) setDetailTask(data.task);
       await loadTasks(true);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '问题单剔除失败', 'error');
+      const errMsg = err instanceof Error ? err.message : '问题单剔除失败';
+      setInlineExcludeStates(prev => ({ ...prev, [task.id]: 'error' }));
+      showToast(errMsg, 'error');
+      window.dispatchEvent(
+        new CustomEvent('workbench:task-alert', {
+          detail: {
+            key: `fulltime:exclude:${task.id}:${Date.now()}`,
+            taskId: task.id,
+            kind: 'blocked',
+            title: `${task.city} ${task.month} 问题单剔除失败`,
+            subtitle: errMsg,
+            status: 'error',
+            canOpenDir: false,
+            createdAt: Date.now(),
+          },
+        }),
+      );
     } finally {
       setExcluding(false);
       if (excludeFileRef.current) excludeFileRef.current.value = '';
+      if (inlineExcludeInputRef.current) inlineExcludeInputRef.current.value = '';
     }
   };
 
@@ -790,44 +1027,24 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
       )}
 
       {/* 顶部发起全职核算卡片 */}
-      <section className="wbx-card p-4 space-y-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)]">
-              <Users size={15} />
+      <section className="wbx-card overflow-hidden">
+        {/* 头部：标题左对齐 + 主操作右对齐 */}
+        <div className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--wbx-border)]/80">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] border border-[var(--wbx-primary-border)]/50">
+              <Users size={16} />
             </span>
-            <div>
-              <h2 className="text-[14.5px] font-semibold text-[var(--wbx-text)] leading-tight">
+            <div className="min-w-0">
+              <h2 className="text-[15px] font-semibold text-[var(--wbx-text)] leading-tight">
                 全职薪资自动核算
               </h2>
-              <p className="text-[11.5px] text-[var(--wbx-text-muted)] mt-0.5">
-                淘宝闪购全员账单自动齐套（风神账单 + 配送费 + 新蓝橙档案/离职请假/兼全职变更），保留模板内置公式，排除风神账单 0 单骑手
+              <p className="text-[12px] text-[var(--wbx-text-muted)] mt-0.5 truncate">
+                淘宝闪购全员账单自动齐套，保留模板内置公式，自动排除 0 单骑手
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
-            <label className="inline-flex items-center gap-1.5 text-xs text-[var(--wbx-text-secondary)] cursor-pointer select-none px-2.5 py-1.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]">
-              <input
-                type="checkbox"
-                checked={excludeSeparation}
-                onChange={e => setExcludeSeparation(e.target.checked)}
-                className="accent-[var(--wbx-primary)] h-3.5 w-3.5"
-              />
-              <span>排除取分离</span>
-            </label>
-            <label
-              className="inline-flex items-center gap-1.5 text-xs text-[var(--wbx-text-secondary)] cursor-pointer select-none px-2.5 py-1.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]"
-              title="勾选后跳过骑手支付绑定（无需商翼认证）"
-            >
-              <input
-                type="checkbox"
-                checked={skipPaymentBinding}
-                onChange={e => setSkipPaymentBinding(e.target.checked)}
-                className="accent-[var(--wbx-primary)] h-3.5 w-3.5"
-              />
-              <span>跳过支付绑定</span>
-            </label>
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => {
@@ -837,7 +1054,7 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                 setUploadRefreshTargets(LIVE_REFRESH_OPTIONS.map(o => o.key));
                 setUploadRefreshOpen(true);
               }}
-              className="h-8 px-3 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-subtle)] text-xs font-medium text-[var(--wbx-text-secondary)] inline-flex items-center gap-1.5"
+              className="h-8 px-3 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-subtle)] text-[12.5px] font-medium text-[var(--wbx-text-secondary)] inline-flex items-center gap-1.5 transition"
               title="上传本地已手工编辑的全职工资表，仅刷新实时底表与蓝橙离职备注"
             >
               <RefreshCw size={13} />
@@ -846,16 +1063,19 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
             <button
               type="button"
               onClick={() => setTemplateModalOpen(true)}
-              className="h-8 px-3 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-subtle)] text-xs font-medium text-[var(--wbx-text-secondary)] inline-flex items-center gap-1.5"
+              className="h-8 px-3 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-subtle)] text-[12.5px] font-medium text-[var(--wbx-text-secondary)] inline-flex items-center gap-1.5 transition"
             >
               <FileSpreadsheet size={13.5} />
-              <span>全职模板（{readyCities.length}）</span>
+              <span>全职模板</span>
+              <span className="px-1.5 py-0.2 rounded-full text-[11px] bg-[var(--wbx-surface-subtle)] text-[var(--wbx-text-muted)] tabular-nums">
+                {readyCities.length}
+              </span>
             </button>
             <button
               type="button"
               disabled={submitting || !selectedCities.length}
               onClick={handleSubmit}
-              className="h-8 px-3.5 rounded-lg bg-[var(--wbx-primary)] hover:opacity-95 disabled:opacity-45 text-white text-xs font-medium inline-flex items-center gap-1.5"
+              className="h-8 px-4 rounded-lg bg-[var(--wbx-primary)] hover:opacity-95 disabled:opacity-45 text-white text-[12.5px] font-medium inline-flex items-center gap-1.5 shadow-xs transition"
             >
               {submitting ? <Loader2 size={13.5} className="animate-spin" /> : <Play size={13.5} />}
               <span>开始全职核算{selectedCities.length ? `（${selectedCities.length}城）` : ''}</span>
@@ -863,19 +1083,23 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
           </div>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 pt-2 border-t border-[var(--wbx-border)]">
-          <div className="lg:col-span-4 space-y-1.5">
-            <div className="text-[11.5px] font-medium text-[var(--wbx-text-muted)]">结算月份（自然月）</div>
+        {/* 中部：结算月份 + 核算城市双栏平衡排布 */}
+        <div className="px-5 py-3.5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <div className="lg:col-span-4 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[12px] font-medium text-[var(--wbx-text-muted)]">结算月份</span>
+              <span className="text-[11.5px] text-[var(--wbx-text-subtle)] tabular-nums">已选 {selectedMonth}</span>
+            </div>
             <div className="grid grid-cols-4 gap-1.5">
               {recentMonths.slice(0, 8).map(m => (
                 <button
                   key={m}
                   type="button"
                   onClick={() => setSelectedMonth(m)}
-                  className={`h-7 rounded-lg border text-xs tabular-nums transition ${
+                  className={`h-8 rounded-lg border text-[12.5px] tabular-nums transition ${
                     selectedMonth === m
-                      ? 'border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] font-semibold'
-                      : 'border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface)]'
+                      ? 'border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] font-semibold shadow-2xs'
+                      : 'border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface-subtle)]'
                   }`}
                 >
                   {m}
@@ -884,10 +1108,13 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
             </div>
           </div>
 
-          <div className="lg:col-span-8 space-y-1.5">
+          <div className="lg:col-span-8 space-y-2 lg:border-l lg:border-[var(--wbx-border)]/70 lg:pl-5">
             <div className="flex items-center justify-between">
-              <span className="text-[11.5px] font-medium text-[var(--wbx-text-muted)]">
-                核算城市（已配置全职模板 {readyCities.length} 城）
+              <span className="text-[12px] font-medium text-[var(--wbx-text-muted)]">
+                核算城市
+                <span className="ml-1.5 text-[11.5px] text-[var(--wbx-text-subtle)] font-normal">
+                  （已配模板 {readyCities.length} 城{selectedCities.length ? ` · 已选 ${selectedCities.length} 城` : ''}）
+                </span>
               </span>
               <button
                 type="button"
@@ -895,7 +1122,7 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                 onClick={() =>
                   setSelectedCities(selectedCities.length === readyCities.length ? [] : [...readyCities])
                 }
-                className="text-[11.5px] text-[var(--wbx-primary)] hover:underline disabled:opacity-40"
+                className="text-[12px] font-medium text-[var(--wbx-primary)] hover:underline disabled:opacity-40"
               >
                 {selectedCities.length === readyCities.length && readyCities.length > 0 ? '清空选择' : '全选已配模板城市'}
               </button>
@@ -915,24 +1142,68 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                         ? `模板：${tpl.filename}${tpl.uses_all_city_send ? '（含全城送订单优化）' : ''}`
                         : '该城市尚未配置全职模板，请点击右上角「全职模板」上传'
                     }
-                    className={`h-8 px-3 rounded-lg border text-xs inline-flex items-center gap-1.5 transition ${
+                    className={`h-8 px-3 rounded-lg border text-[12.5px] inline-flex items-center gap-1.5 transition ${
                       !tpl
-                        ? 'border-dashed border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] text-[var(--wbx-text-subtle)] opacity-60 cursor-not-allowed'
+                        ? 'border-dashed border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/60 text-[var(--wbx-text-subtle)] opacity-55 cursor-not-allowed'
                         : selected
-                          ? 'border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] font-semibold'
-                          : 'border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text)] hover:border-[var(--wbx-border-strong)]'
+                          ? 'border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] font-semibold shadow-2xs'
+                          : 'border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text)] hover:border-[var(--wbx-border-strong)] hover:bg-[var(--wbx-surface-subtle)]/50'
                     }`}
                   >
                     <span>{city}</span>
                     {tpl?.uses_all_city_send && (
-                      <span className="text-[10px] px-1 py-0.5 rounded bg-sky-100 text-sky-700 font-normal">全城送</span>
+                      <span className="text-[10px] px-1.5 py-0.2 rounded bg-sky-100/90 text-sky-700 font-normal">全城送</span>
                     )}
-                    {!tpl && <span className="text-[10px]">未配模板</span>}
+                    {!tpl && <span className="text-[10px]">未配</span>}
                   </button>
                 );
               })}
             </div>
           </div>
+        </div>
+
+        {/* 底部选项栏：与兼职核算一致的轻量开关条 */}
+        <div className="px-5 py-2.5 bg-[var(--wbx-surface-subtle)]/55 border-t border-[var(--wbx-border)]/70 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-4 flex-wrap">
+            <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--wbx-text-secondary)] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={excludeSeparation}
+                onChange={e => setExcludeSeparation(e.target.checked)}
+                className="accent-[var(--wbx-primary)] h-3.5 w-3.5"
+              />
+              <span>排除取分离</span>
+            </label>
+            <label
+              className="inline-flex items-center gap-1.5 text-[12px] text-[var(--wbx-text-secondary)] cursor-pointer select-none"
+              title="勾选后跳过骑手支付绑定（无需商翼认证）"
+            >
+              <input
+                type="checkbox"
+                checked={skipPaymentBinding}
+                onChange={e => setSkipPaymentBinding(e.target.checked)}
+                className="accent-[var(--wbx-primary)] h-3.5 w-3.5"
+              />
+              <span>跳过支付绑定</span>
+            </label>
+            <label
+              className="inline-flex items-center gap-1.5 text-[12px] text-[var(--wbx-text-secondary)] cursor-pointer select-none"
+              title="默认关闭：每次直拉平台最新数据且重试不复用旧资料；开启后复用本地运单缓存与已就绪资料"
+            >
+              <input
+                type="checkbox"
+                checked={useCache}
+                onChange={e => setUseCache(e.target.checked)}
+                className="accent-[var(--wbx-primary)] h-3.5 w-3.5"
+              />
+              <span>启用缓存</span>
+            </label>
+          </div>
+          <span className="text-[11.5px] text-[var(--wbx-text-muted)]">
+            {selectedCities.length
+              ? `即将核算：${selectedMonth} · ${selectedCities.slice(0, 5).join('、')}${selectedCities.length > 5 ? ` 等 ${selectedCities.length} 城` : ''}`
+              : '请选择至少 1 个已配模板的城市'}
+          </span>
         </div>
       </section>
 
@@ -1082,11 +1353,11 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
           </div>
         )}
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
+        <div className="wbx-payroll__table-wrap">
+          <table className="wbx-payroll__table">
             <thead>
-              <tr className="border-b border-[var(--wbx-border)] text-[var(--wbx-text-muted)]">
-                <th className="py-2.5 px-2.5 w-8">
+              <tr>
+                <th className="pq-check">
                   <input
                     type="checkbox"
                     checked={allChecked}
@@ -1096,34 +1367,37 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                     }
                   />
                 </th>
-                <th className="py-2.5 px-2.5 font-medium">编号</th>
-                <th className="py-2.5 px-2.5 font-medium">城市</th>
-                <th className="py-2.5 px-2.5 font-medium">结算月份</th>
-                <th className="py-2.5 px-2.5 font-medium">模板</th>
-                <th className="py-2.5 px-2.5 font-medium">全员人数</th>
-                <th className="py-2.5 px-2.5 font-medium">生成时间</th>
-                <th className="py-2.5 px-2.5 font-medium">状态与进度</th>
-                <th className="py-2.5 px-2.5 font-medium text-right">操作</th>
+                <th className="pq-col-approval">编号</th>
+                <th className="pq-col-city">城市</th>
+                <th className="pq-col-period">结算月份</th>
+                <th className="pq-col-type">结算类型</th>
+                <th className="pq-col-applicants">总单量</th>
+                <th className="pq-col-applicants">人数</th>
+                <th className="pq-col-generated">生成时间</th>
+                <th className="pq-col-progress">核算进度</th>
+                <th className="pq-col-ops">操作</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[var(--wbx-border)]">
+            <tbody>
               {filteredTasks.map(task => {
-                const sm = statusMeta(task.status);
                 const running = isTaskRunning(task);
                 const checked = checkedIds.includes(task.id);
                 const code = shortTaskCode(task.id);
+                const totalOrders = resolveTaskTotalOrders(task);
+                const toneInfo = fulltimeTone(task.status);
+                const pct = Number.isFinite(task.progress) ? Math.max(0, Math.min(100, Math.round(task.progress))) : 0;
+                const showProgressBar = running && task.status !== 'queued' && pct > 0;
+                const popoverModel = buildFulltimePopoverModel(task);
                 return (
                   <tr
                     key={task.id}
-                    className={`hover:bg-[var(--wbx-surface-subtle)]/70 transition-colors cursor-pointer ${
-                      detailTask?.id === task.id ? 'bg-[var(--wbx-primary-soft)]/35' : ''
-                    }`}
+                    className={`pq-row${detailTask?.id === task.id ? ' is-detail-open' : ''}`}
                     onClick={() => {
                       setDetailTask(task);
                       setDetailTab('activity');
                     }}
                   >
-                    <td className="py-2.5 px-2.5" onClick={e => e.stopPropagation()}>
+                    <td className="pq-check" onClick={e => e.stopPropagation()}>
                       <input
                         type="checkbox"
                         checked={checked}
@@ -1132,70 +1406,81 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                         }
                       />
                     </td>
-                    <td className="py-2.5 px-2.5 font-mono text-[11px] text-[var(--wbx-text-muted)]">
-                      {code}
+                    <td className="pq-col-approval">
+                      <span className="font-mono text-[12px] text-[var(--wbx-text-muted)]">{code}</span>
                     </td>
-                    <td className="py-2.5 px-2.5 font-medium text-[var(--wbx-text)]">{task.city}</td>
-                    <td className="py-2.5 px-2.5 tabular-nums text-[var(--wbx-text-secondary)]">{task.month}</td>
-                    <td className="py-2.5 px-2.5 text-[var(--wbx-text-secondary)]">
-                      <span>{task.template}</span>
-                      {task.uses_all_city_send && (
-                        <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200">
-                          全城送
-                        </span>
+                    <td className="pq-col-city">
+                      <span className="pq-city-text">{task.city}</span>
+                    </td>
+                    <td className="pq-col-period">
+                      <span className="pq-period-inline tabular-nums">{task.month}</span>
+                    </td>
+                    <td className="pq-col-type">
+                      <span className="pq-type-text is-fengshen">全职月结</span>
+                      {task.uses_all_city_send && <small className="pq-type-legacy">全城送</small>}
+                    </td>
+                    <td
+                      className="pq-col-applicants tabular-nums"
+                      title={totalOrders != null ? `精确总单量：${totalOrders.toLocaleString('zh-CN')}` : undefined}
+                    >
+                      {totalOrders != null ? (
+                        <span className="pq-num-text">{formatOrderCountW(totalOrders)}</span>
+                      ) : (
+                        <span className="pq-empty-val">—</span>
                       )}
                     </td>
-                    <td className="py-2.5 px-2.5 tabular-nums">
-                      {task.stats?.riders != null ? `${task.stats.riders} 人` : '—'}
+                    <td className="pq-col-applicants tabular-nums">
+                      {task.stats?.riders != null ? (
+                        <span className="pq-num-text">{task.stats.riders}</span>
+                      ) : (
+                        <span className="pq-empty-val">—</span>
+                      )}
                     </td>
-                    <td className="py-2.5 px-2.5 tabular-nums text-[var(--wbx-text-muted)]">
-                      {formatDateTime(task.finished_at || task.created_at)}
+                    <td className="pq-col-generated tabular-nums">
+                      <span className="pq-generated-text">
+                        {formatDateTime(task.finished_at || task.created_at)}
+                      </span>
                     </td>
-                    <td className="py-2.5 px-2.5">
-                      <div className="space-y-1 min-w-[200px]">
-                        <div className="flex items-center gap-1.5">
-                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium shrink-0 ${sm.cls}`}>
-                            {running && <Loader2 size={10.5} className="animate-spin" />}
-                            {sm.label}
-                          </span>
-                          {running && (
-                            <span className="text-[11px] font-semibold tabular-nums text-[var(--wbx-primary)]">
-                              {Math.max(0, Math.min(100, Math.round(task.progress || 0)))}%
+                    <td className="pq-col-progress">
+                      <div className="pq-progress-top">
+                        <StatusHoverPopover model={popoverModel}>
+                          <span
+                            className={`wbx-pill ${toneClass(toneInfo.pill)}${showProgressBar ? ' wbx-pill--has-progress' : ''}`}
+                            aria-label={showProgressBar ? `${toneInfo.label} ${pct}%` : toneInfo.label}
+                          >
+                            {showProgressBar && (
+                              <span
+                                className="wbx-pill__fill"
+                                style={{ width: `${pct}%` }}
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span className="wbx-pill__content">
+                              <span className="wbx-pill__lead">
+                                {running && task.status !== 'queued' ? (
+                                  <Loader2 size={11.5} className="animate-spin wbx-pill__icon" aria-hidden="true" />
+                                ) : (
+                                  <span className="wbx-pill__dot" aria-hidden="true" />
+                                )}
+                                <span className="wbx-pill__label">{toneInfo.label}</span>
+                              </span>
+                              {showProgressBar && (
+                                <span className="wbx-pill__pct tabular-nums">{pct}%</span>
+                              )}
                             </span>
-                          )}
-                          {(task.warnings?.length || 0) > 0 && task.status === 'completed' && (
-                            <span
-                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-700 text-[10.5px]"
-                              title={task.warnings?.join('\n')}
-                            >
-                              <AlertTriangle size={10} />
-                              {task.warnings?.length}
-                            </span>
-                          )}
-                          <span className="text-[11px] text-[var(--wbx-text-muted)] truncate max-w-[210px]" title={task.current_action}>
-                            {task.current_action}
                           </span>
-                        </div>
-                        {running && (
-                          <div className="h-1.5 w-full rounded-full bg-[var(--wbx-surface-subtle)] overflow-hidden">
-                            <div
-                              className="h-full rounded-full bg-[var(--wbx-primary)] transition-all duration-300"
-                              style={{ width: `${Math.max(4, Math.min(100, Math.round(task.progress || 0)))}%` }}
-                            />
-                          </div>
-                        )}
+                        </StatusHoverPopover>
                       </div>
                     </td>
-                    <td className="py-2.5 px-2.5 text-right whitespace-nowrap" onClick={e => e.stopPropagation()}>
-                      <div className="inline-flex items-center gap-1">
+                    <td className="pq-col-ops" onClick={e => e.stopPropagation()}>
+                      <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
                         {running && (
                           <button
                             type="button"
                             onClick={() => void handleStop(task.id)}
-                            className="h-7 px-2 rounded-md border border-amber-200 bg-amber-50 text-amber-700 font-medium inline-flex items-center gap-1 hover:bg-amber-100"
+                            className="pq-op-cta is-warn"
                             title="暂停/停止当前任务"
                           >
-                            <Square size={10.5} />
                             <span>暂停</span>
                           </button>
                         )}
@@ -1203,82 +1488,61 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                           <>
                             <button
                               type="button"
-                              onClick={() => void handleDownloadRoster(task)}
-                              className="h-7 px-2 rounded-md border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface-subtle)] inline-flex items-center gap-1"
-                              title="导出 5 表发薪名单与薪资方案判定表"
-                            >
-                              <ListChecks size={11.5} />
-                              <span>发薪名单</span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={importingPlan}
-                              onClick={() => {
-                                setPlanImportTask(task);
-                                planFileInputRef.current?.click();
-                              }}
-                              className={`h-7 px-2 rounded-md border inline-flex items-center gap-1 ${
-                                task.salary_plan_info
-                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                                  : 'border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface-subtle)]'
-                              }`}
-                              title={
-                                task.salary_plan_info
-                                  ? `已导入方案（方案 ${task.salary_plan_info.filled_plan_rows || 0} 条 / 首跑 ${task.salary_plan_info.filled_date_rows || 0} 条），点击可覆盖更新`
-                                  : '上传整理好的薪资方案与首跑日期，原位回填（免重下载）'
-                              }
-                            >
-                              {importingPlan && planImportTask?.id === task.id ? (
-                                <Loader2 size={11.5} className="animate-spin" />
-                              ) : task.salary_plan_info ? (
-                                <Check size={11.5} />
-                              ) : (
-                                <Upload size={11.5} />
-                              )}
-                              <span>
-                                {task.salary_plan_info
-                                  ? `已导方案(${task.salary_plan_info.filled_plan_rows || 0})`
-                                  : '导入方案'}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
                               onClick={() => {
                                 setLiveRefreshTargets(LIVE_REFRESH_OPTIONS.map(o => o.key));
                                 setLiveRefreshTask(task);
                               }}
-                              className="h-7 px-2 rounded-md border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 inline-flex items-center gap-1"
-                              title="一键刷新风神账单 / 支付绑定 / 次月骑手详情 / 蓝橙离职流程"
+                              className="pq-op-mini-btn"
+                              title="一键刷新实时底表与蓝橙离职流程"
                             >
-                              <RefreshCw size={11.5} />
+                              <RefreshCw size={11.5} aria-hidden="true" />
                               <span>实时刷新</span>
                             </button>
                             <button
                               type="button"
+                              disabled={inlineExcludeStates[task.id] === 'running'}
                               onClick={() => {
-                                setDetailTask(task);
-                                setDetailTab('exclude');
+                                pendingExcludeTaskRef.current = task;
+                                inlineExcludeInputRef.current?.click();
                               }}
-                              className="h-7 px-2 rounded-md border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface-subtle)] inline-flex items-center gap-1"
-                              title="问题单剔除"
+                              className={`pq-op-mini-btn${
+                                inlineExcludeStates[task.id] === 'running'
+                                  ? ' is-refreshing'
+                                  : inlineExcludeStates[task.id] === 'done'
+                                    ? ' is-refresh-done'
+                                    : inlineExcludeStates[task.id] === 'error'
+                                      ? ' is-refresh-error'
+                                      : ''
+                              }`}
+                              title="点击选择财务问题单剔除表（按类型分表，自动跳过问题单汇总表）"
                             >
-                              <Scissors size={11.5} />
-                              <span>问题单剔除</span>
+                              {inlineExcludeStates[task.id] === 'running' ? (
+                                <Loader2 size={11.5} className="animate-spin" aria-hidden="true" />
+                              ) : inlineExcludeStates[task.id] === 'done' ? (
+                                <Check size={11.5} aria-hidden="true" />
+                              ) : inlineExcludeStates[task.id] === 'error' ? (
+                                <AlertTriangle size={11.5} aria-hidden="true" />
+                              ) : (
+                                <Scissors size={11.5} aria-hidden="true" />
+                              )}
+                              <span>
+                                {inlineExcludeStates[task.id] === 'running' ? '剔除中' : '问题单剔除'}
+                              </span>
                             </button>
                             <button
                               type="button"
                               onClick={() => void handleOpenDir(task)}
-                              className="h-7 w-7 rounded-md border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface-subtle)] inline-flex items-center justify-center"
+                              className="pq-icon-btn"
                               title="打开本地结果目录"
+                              aria-label="打开本地结果目录"
                             >
-                              <FolderOpen size={13} />
+                              <FolderOpen size={13.5} aria-hidden="true" />
                             </button>
                             <button
                               type="button"
                               onClick={() => void handleDownload(task)}
-                              className="h-7 px-2.5 rounded-md border border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] font-medium inline-flex items-center gap-1 hover:opacity-90"
+                              className="pq-op-cta is-primary"
                             >
-                              <Download size={12} />
                               <span>下载</span>
                             </button>
                           </>
@@ -1287,9 +1551,8 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                           <button
                             type="button"
                             onClick={() => void handleRetry(task.id)}
-                            className="h-7 px-2 rounded-md border border-[var(--wbx-border)] hover:bg-[var(--wbx-surface-subtle)] text-[var(--wbx-text-secondary)] inline-flex items-center gap-1"
+                            className="pq-op-cta is-primary"
                           >
-                            <RotateCcw size={11.5} />
                             <span>重试</span>
                           </button>
                         )}
@@ -1298,43 +1561,36 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                             <button
                               type="button"
                               onClick={() => void handleVisibility([task.id], true)}
-                              className="h-7 px-2 rounded-md border border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] text-xs"
+                              className="pq-op-cta is-primary"
                             >
-                              恢复
+                              <span>恢复</span>
                             </button>
+                            <span className="pq-op-sep" aria-hidden="true" />
                             <button
                               type="button"
                               onClick={() => {
                                 setDeleteFilesFlag(true);
                                 setDeleteTargets([task]);
                               }}
-                              className="h-7 w-7 rounded-md border border-transparent hover:border-rose-200 hover:bg-rose-50 text-[var(--wbx-text-muted)] hover:text-rose-600 inline-flex items-center justify-center"
+                              className="pq-icon-btn pq-delete-btn"
                               title="彻底删除"
+                              aria-label="彻底删除"
                             >
-                              <Trash2 size={13} />
+                              <Trash2 size={13.5} aria-hidden="true" />
                             </button>
                           </>
                         ) : (
                           !running && (
                             <>
+                              <span className="pq-op-sep" aria-hidden="true" />
                               <button
                                 type="button"
                                 onClick={() => void handleVisibility([task.id], false)}
-                                className="h-7 w-7 rounded-md border border-transparent hover:bg-[var(--wbx-surface-subtle)] text-[var(--wbx-text-muted)] inline-flex items-center justify-center"
+                                className="pq-icon-btn"
                                 title="移入已移除"
+                                aria-label="移入已移除"
                               >
-                                <X size={13.5} />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setDeleteFilesFlag(true);
-                                  setDeleteTargets([task]);
-                                }}
-                                className="h-7 w-7 rounded-md border border-transparent hover:border-rose-200 hover:bg-rose-50 text-[var(--wbx-text-muted)] hover:text-rose-600 inline-flex items-center justify-center"
-                                title="彻底删除"
-                              >
-                                <Trash2 size={13} />
+                                <X size={13.5} aria-hidden="true" />
                               </button>
                             </>
                           )
@@ -1346,7 +1602,7 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
               })}
               {!filteredTasks.length && (
                 <tr>
-                  <td colSpan={9} className="py-10 text-center text-xs text-[var(--wbx-text-muted)]">
+                  <td colSpan={10} className="py-10 text-center text-xs text-[var(--wbx-text-muted)]">
                     {showTrash
                       ? '已移除回收站为空。'
                       : '暂无全职核算任务，请在上方选择城市和结算月份后点击「开始全职核算」。'}
@@ -1422,6 +1678,36 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                 <div className="pq-drawer__nav-actions">
                   {isDoneDetail && (
                     <>
+                      <button
+                        type="button"
+                        className="wbx-btn wbx-btn--sm"
+                        onClick={() => void handleDownloadRoster(detailTask)}
+                        title="导出 5 表发薪名单与薪资方案判定表"
+                      >
+                        <ListChecks size={13} aria-hidden="true" />
+                        <span>导出发薪名单</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="wbx-btn wbx-btn--sm"
+                        disabled={importingPlan}
+                        onClick={() => {
+                          setPlanImportTask(detailTask);
+                          planFileInputRef.current?.click();
+                        }}
+                        title="上传整理好的薪资方案与首跑日期，原位回填（免重下载）"
+                      >
+                        {importingPlan && planImportTask?.id === detailTask.id ? (
+                          <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Upload size={13} aria-hidden="true" />
+                        )}
+                        <span>
+                          {detailTask.salary_plan_info
+                            ? `更新薪资方案(${detailTask.salary_plan_info.filled_plan_rows || 0})`
+                            : '导入薪资方案'}
+                        </span>
+                      </button>
                       <button
                         type="button"
                         className="wbx-btn wbx-btn--sm"
@@ -1511,7 +1797,7 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
               <dl className="pq-drawer__facts pq-drawer__facts--six">
                 <div>
                   <dt>城市</dt>
-                  <dd>{detailTask.city}</dd>
+                  <dd className="font-semibold">{detailTask.city}</dd>
                 </div>
                 <div>
                   <dt>结算周期</dt>
@@ -1520,24 +1806,30 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                   </dd>
                 </div>
                 <div>
-                  <dt>核算类型</dt>
+                  <dt>结算类型</dt>
                   <dd>
-                    <span>全职</span>
+                    <span>全职月结</span>
                     <span className="pq-fact-chip is-id-only">
-                      {detailTask.uses_all_city_send ? '全城送订单' : '全量账单'}
+                      {detailTask.uses_all_city_send ? '全城送' : '全量账单'}
                     </span>
                   </dd>
                 </div>
                 <div>
-                  <dt>全员人数</dt>
-                  <dd className="tabular-nums">
-                    {detailTask.stats?.riders != null ? `${detailTask.stats.riders} 人` : '—'}
+                  <dt>总单量</dt>
+                  <dd
+                    className="tabular-nums font-semibold"
+                    title={(() => {
+                      const o = resolveTaskTotalOrders(detailTask);
+                      return o != null ? `精确总单量：${o.toLocaleString('zh-CN')}` : undefined;
+                    })()}
+                  >
+                    {formatOrderCountW(resolveTaskTotalOrders(detailTask))}
                   </dd>
                 </div>
                 <div>
-                  <dt>生成时间</dt>
-                  <dd className="tabular-nums">
-                    {formatDateTime(detailTask.finished_at || detailTask.created_at)}
+                  <dt>人数</dt>
+                  <dd className="tabular-nums font-semibold">
+                    {detailTask.stats?.riders != null ? detailTask.stats.riders : '—'}
                   </dd>
                 </div>
                 <div>
@@ -1638,10 +1930,37 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                     </div>
                   </div>
 
-                  {/* 资料下载与准备清单表格（支持逐项下载原始资料） */}
-                  <div className="rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface)] overflow-hidden">
-                    <div className="px-4 py-2.5 border-b border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/60 text-xs font-semibold text-[var(--wbx-text)]">
-                      资料下载与准备清单（{materials.length} 项）
+                  {/* 资料下载与准备清单表格（支持逐项下载、打包下载、打开本地目录） */}
+                  <div className="rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface)] overflow-hidden shadow-xs">
+                    <div className="px-4 py-2.5 border-b border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/70 flex items-center justify-between gap-2 flex-wrap">
+                      <div className="text-[12.5px] font-semibold text-[var(--wbx-text)] inline-flex items-center gap-2">
+                        <span>资料下载与准备清单</span>
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--wbx-surface)] border border-[var(--wbx-border)] text-[var(--wbx-text-muted)] tabular-nums">
+                          {readyCount} / {materials.length} 就绪
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={readyCount === 0}
+                          onClick={() => void handleDownloadAllMaterials(detailTask)}
+                          className="h-7 px-2.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-subtle)] disabled:opacity-45 text-[11.5px] font-medium text-[var(--wbx-text-secondary)] inline-flex items-center gap-1 transition"
+                          title="将本批次所有已就绪的原始资料打包为 ZIP 下载"
+                        >
+                          <Download size={12} />
+                          <span>打包下载</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={readyCount === 0 && !detailTask.output_dir}
+                          onClick={() => void handleOpenMaterialsDir(detailTask)}
+                          className="h-7 px-2.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-subtle)] disabled:opacity-45 text-[11.5px] font-medium text-[var(--wbx-text-secondary)] inline-flex items-center gap-1 transition"
+                          title="打开原始资料所在目录"
+                        >
+                          <FolderOpen size={12} />
+                          <span>打开目录</span>
+                        </button>
+                      </div>
                     </div>
                     <div className="overflow-x-auto max-h-72 overflow-y-auto">
                       <table className="w-full text-left border-collapse text-xs">
@@ -1694,55 +2013,70 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                     </div>
                   </div>
 
-                  {/* 关键节点与执行日志（支持一键复制完整日志） */}
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-[var(--wbx-text)]">
-                        关键节点与执行日志（{(detailTask.logs || []).length} 条）
-                      </span>
-                      {(detailTask.logs || []).length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const text = (detailTask.logs || []).map(l => `[${l.time}] [${l.level}] ${l.text}`).join('\n');
-                            void copyTextToClipboard(text).then(ok => {
-                              if (ok) {
-                                setCopiedLogs(true);
-                                showToast('已复制完整执行日志', 'success');
-                                window.setTimeout(() => setCopiedLogs(false), 1600);
-                              }
-                            });
-                          }}
-                          className="text-[11.5px] text-[var(--wbx-primary)] hover:underline inline-flex items-center gap-1"
-                        >
-                          {copiedLogs ? <Check size={12} /> : <Copy size={12} />}
-                          <span>{copiedLogs ? '已复制' : '复制日志'}</span>
-                        </button>
-                      )}
-                    </div>
-                    <div className="rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/70 p-3 space-y-1.5 max-h-64 overflow-y-auto font-mono text-[11.5px]">
-                      {(detailTask.logs || []).map((l, idx) => (
-                        <div
-                          key={idx}
-                          className={
-                            l.level === 'ERROR'
-                              ? 'text-rose-600'
-                              : l.level === 'WARN'
-                                ? 'text-amber-600'
-                                : l.level === 'SUCCESS'
-                                  ? 'text-emerald-700'
-                                  : 'text-[var(--wbx-text-secondary)]'
-                          }
-                        >
-                          <span className="text-[var(--wbx-text-subtle)] mr-2">• {l.time}</span>
-                          <span>{l.text}</span>
+                  {/* 关键节点与执行日志（复用兼职去重折叠逻辑，支持一键复制） */}
+                  {(() => {
+                    const { business: cleanLogs } = businessLogEntries(detailTask.logs || []);
+                    return (
+                      <div className="rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface)] overflow-hidden shadow-xs">
+                        <div className="px-4 py-2.5 border-b border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/70 flex items-center justify-between">
+                          <span className="text-[12.5px] font-semibold text-[var(--wbx-text)] inline-flex items-center gap-2">
+                            <span>关键节点与执行日志</span>
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--wbx-surface)] border border-[var(--wbx-border)] text-[var(--wbx-text-muted)] tabular-nums">
+                              {cleanLogs.length} 条
+                            </span>
+                          </span>
+                          {cleanLogs.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const text = cleanLogs
+                                  .map(l => `[${l.time || ''}] [${l.level}] ${l.text}${l.count > 1 ? ` (×${l.count})` : ''}`)
+                                  .join('\n');
+                                void copyTextToClipboard(text).then(ok => {
+                                  if (ok) {
+                                    setCopiedLogs(true);
+                                    showToast('已复制执行日志', 'success');
+                                    window.setTimeout(() => setCopiedLogs(false), 1600);
+                                  }
+                                });
+                              }}
+                              className="text-[11.5px] text-[var(--wbx-primary)] hover:underline inline-flex items-center gap-1"
+                            >
+                              {copiedLogs ? <Check size={12} /> : <Copy size={12} />}
+                              <span>{copiedLogs ? '已复制' : '复制日志'}</span>
+                            </button>
+                          )}
                         </div>
-                      ))}
-                      {!(detailTask.logs || []).length && (
-                        <div className="text-[var(--wbx-text-muted)]">暂无日志记录</div>
-                      )}
-                    </div>
-                  </div>
+                        <div className="p-3.5 space-y-1.5 max-h-64 overflow-y-auto font-mono text-[12px] leading-relaxed bg-[var(--wbx-surface-subtle)]/40">
+                          {cleanLogs.map((l, idx) => (
+                            <div
+                              key={idx}
+                              className={`flex items-start gap-2 ${
+                                l.level === 'ERROR'
+                                  ? 'text-rose-600'
+                                  : l.level === 'WARN'
+                                    ? 'text-amber-600'
+                                    : l.level === 'SUCCESS'
+                                      ? 'text-emerald-700 font-medium'
+                                      : 'text-[var(--wbx-text-secondary)]'
+                              }`}
+                            >
+                              <span className="text-[var(--wbx-text-subtle)] shrink-0 tabular-nums">• {l.time}</span>
+                              <span className="min-w-0 break-words flex-1">{l.text}</span>
+                              {l.count > 1 && (
+                                <span className="shrink-0 px-1.5 py-0.2 rounded-full text-[10.5px] bg-[var(--wbx-surface)] border border-[var(--wbx-border)] text-[var(--wbx-text-muted)] tabular-nums">
+                                  ×{l.count}
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                          {!cleanLogs.length && (
+                            <div className="text-[var(--wbx-text-muted)]">暂无日志记录</div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
 
@@ -2048,6 +2382,17 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
 
       {/* 隐藏的薪资方案文件选择器 */}
       <input
+        ref={inlineExcludeInputRef}
+        type="file"
+        accept=".xlsx,.xls"
+        className="hidden"
+        onChange={e => {
+          const f = e.target.files?.[0];
+          const t = pendingExcludeTaskRef.current;
+          if (f && t) void handleExcludeProblems(t, f);
+        }}
+      />
+      <input
         ref={planFileInputRef}
         type="file"
         accept=".xlsx,.xls,.csv"
@@ -2169,43 +2514,24 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
               </button>
             </div>
             <div className="p-5 space-y-3">
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-[var(--wbx-text-muted)]">城市</label>
-                  <select
-                    value={uploadRefreshCity}
-                    disabled={uploadingRefresh}
-                    onChange={e => setUploadRefreshCity(e.target.value)}
-                    className="w-full h-8 px-2.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-xs"
-                  >
-                    {readyCities.map(c => (
-                      <option key={c} value={c}>{c}</option>
-                    ))}
-                  </select>
-                </div>
-                <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-[var(--wbx-text-muted)]">结算月份</label>
-                  <select
-                    value={uploadRefreshMonth}
-                    disabled={uploadingRefresh}
-                    onChange={e => setUploadRefreshMonth(e.target.value)}
-                    className="w-full h-8 px-2.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-xs tabular-nums"
-                  >
-                    {recentMonths.slice(0, 12).map(m => (
-                      <option key={m} value={m}>{m}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
               <div className="space-y-1">
-                <label className="text-[11px] font-medium text-[var(--wbx-text-muted)]">本地已编辑的全职工资表（.xlsx）</label>
+                <label className="text-[11px] font-medium text-[var(--wbx-text-muted)]">
+                  本地已编辑的全职工资表（.xlsx，选择后自动识别城市与月份）
+                </label>
                 <input
                   ref={uploadRefreshFileRef}
                   type="file"
                   accept=".xlsx"
                   className="hidden"
-                  onChange={e => setUploadRefreshFile(e.target.files?.[0] || null)}
+                  onChange={e => {
+                    const f = e.target.files?.[0] || null;
+                    setUploadRefreshFile(f);
+                    if (f) {
+                      const inferred = inferCityAndMonthFromFilename(f.name, readyCities, recentMonths.slice(0, 12));
+                      if (inferred.city) setUploadRefreshCity(inferred.city);
+                      if (inferred.month) setUploadRefreshMonth(inferred.month);
+                    }
+                  }}
                 />
                 <button
                   type="button"
@@ -2218,6 +2544,45 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                   </span>
                   <Upload size={13} className="shrink-0 text-[var(--wbx-text-muted)]" />
                 </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-[var(--wbx-text-muted)] flex items-center justify-between">
+                    <span>城市</span>
+                    {uploadRefreshFile && (
+                      <span className="text-[10px] text-emerald-700 font-normal">自动识别</span>
+                    )}
+                  </label>
+                  <select
+                    value={uploadRefreshCity}
+                    disabled={uploadingRefresh}
+                    onChange={e => setUploadRefreshCity(e.target.value)}
+                    className="w-full h-8 px-2.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-xs"
+                  >
+                    {readyCities.map(c => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-[var(--wbx-text-muted)] flex items-center justify-between">
+                    <span>结算月份</span>
+                    {uploadRefreshFile && (
+                      <span className="text-[10px] text-emerald-700 font-normal">自动识别</span>
+                    )}
+                  </label>
+                  <select
+                    value={uploadRefreshMonth}
+                    disabled={uploadingRefresh}
+                    onChange={e => setUploadRefreshMonth(e.target.value)}
+                    className="w-full h-8 px-2.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-xs tabular-nums"
+                  >
+                    {recentMonths.slice(0, 12).map(m => (
+                      <option key={m} value={m}>{m}</option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div className="space-y-1.5">
