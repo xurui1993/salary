@@ -132,6 +132,7 @@ def material_progress(state, runs):
             item_elapsed = round(sum(sub_elapsed), 2) if sub_elapsed else None
             seen_runs = set()
             group_files = []
+            group_bytes = 0
             for e_run, e_item in entries:
                 rid = e_run.get('id')
                 ds_candidates = {kind, e_item.get('dataset')}
@@ -141,14 +142,18 @@ def material_progress(state, runs):
                 for f in e_run.get('files', []):
                     if f.get('dataset') in ds_candidates and not f.get('artifact_role') and f.get('name'):
                         group_files.append(f['name'])
+                        if isinstance(f.get('bytes'), (int, float)) and f['bytes'] > 0:
+                            group_bytes += int(f['bytes'])
             group_files = list(dict.fromkeys(group_files))
             group_err = next((e_item.get('error', '') for _, e_item in entries if e_item.get('error')), '')
             groups.append({'scope':scope,'label':'普通资料' if scope=='normal' else '取分离资料','status':status,'detail':detail,
                            'error':group_err,'elapsed_seconds':item_elapsed,
-                           'files':group_files})
+                           'files':group_files,'file_bytes':group_bytes or None})
         statuses = [g['status'] for g in groups]
         elapsed_values = [g['elapsed_seconds'] for g in groups if isinstance(g.get('elapsed_seconds'), (int, float))]
         row_elapsed = round(sum(elapsed_values), 2) if elapsed_values else None
+        bytes_values = [g['file_bytes'] for g in groups if isinstance(g.get('file_bytes'), (int, float)) and g['file_bytes'] > 0]
+        row_bytes = int(value['bytes']) if isinstance(value.get('bytes'), (int, float)) and value['bytes'] > 0 else (int(sum(bytes_values)) if bytes_values else None)
         if not any(g.get('files') for g in groups):
             recorded_files = _item_recorded_files(value)
             if recorded_files:
@@ -184,6 +189,6 @@ def material_progress(state, runs):
             merged_err = next((g['error'] for g in groups if g.get('error')), '')
             groups=[{'scope':'all','label':scope_label,'status':group_status,'detail':detail,'error':merged_err,'elapsed_seconds':row_elapsed,'files':list(dict.fromkeys(f for g in groups for f in g['files']))}]
             completed=int(completed==len(scopes));scopes=['all']
-        result.append({'key':kind,'label':value['label'],'status':status,'detail':detail,'elapsed_seconds':row_elapsed,'groups':groups,
+        result.append({'key':kind,'label':value['label'],'status':status,'detail':detail,'elapsed_seconds':row_elapsed,'file_bytes':row_bytes,'groups':groups,
                        'completed_groups':completed,'total_groups':len(scopes)})
     return result

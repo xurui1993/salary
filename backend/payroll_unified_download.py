@@ -106,7 +106,7 @@ def execute(config, run_dir, log, cancelled, update_item, runner_factory=None):
     from download_archive import archive_filename
     from payroll_source_notes import source_reason
     root=Path(run_dir).resolve();root.mkdir(parents=True,exist_ok=True)
-    available={};failures={};published={}
+    available={};failures={};published={};reported_failed=set()
     state_lock=threading.RLock()
     def safe_log(*args,**kwargs):
         with state_lock:return log(*args,**kwargs)
@@ -125,16 +125,19 @@ def execute(config, run_dir, log, cancelled, update_item, runner_factory=None):
         if isinstance(raw_key,tuple) and len(raw_key)>=2:
             return parent_key_by_city_dataset.get((raw_key[0],raw_key[1]),raw_key)
         return raw_key
-    def publish_available(final=False):
+    def publish_available(final=False,only_datasets=None):
         with state_lock:
             for description in requested:
+                if only_datasets is not None and description['dataset'] not in only_datasets:continue
                 key=_item_key(description)
-                if key in published:continue
+                if key in published or key in reported_failed:continue
                 sources=list(available.get(key,[]))
                 if not sources:
-                    if final:safe_update({**description,'status':'error','phase':'failed','error':'；'.join(failures.get(key,[])) or '采集已结束，但没有取得可用文件'})
+                    if final or only_datasets is not None:
+                        reported_failed.add(key)
+                        safe_update({**description,'status':'error','phase':'failed','error':'；'.join(failures.get(key,[])) or '采集已结束，但没有取得可用文件'})
                     continue
-                if not final and description['dataset']!='delivery_fee':continue
+                if not final and only_datasets is None and description['dataset']!='delivery_fee':continue
                 suffix=Path(sources[0]).suffix
                 name=archive_filename(description['city'],description['dataset'],description['start'],description['end'],suffix=suffix,stamp=config.get('archive_created_at'))
                 target=root/'结果'/name
@@ -152,7 +155,8 @@ def execute(config, run_dir, log, cancelled, update_item, runner_factory=None):
                 except Exception as exc:
                     if cancelled.is_set():raise DownloadCancelled('任务已停止')
                     reason='文件归档未完成：'+source_reason(exc,'input_validation')
-                    if final:
+                    if final or only_datasets is not None:
+                        reported_failed.add(key)
                         safe_log(f"【{description['city']} · {description['dataset']}】{reason}")
                         safe_update({**description,'status':'error','phase':'failed','error':reason})
     def run_batch(datasets):
@@ -160,7 +164,7 @@ def execute(config, run_dir, log, cancelled, update_item, runner_factory=None):
         wait_for_binding=datasets==['payment_binding']
         for scope,agency in scopes:
             _checkpoint(cancelled)
-            if agency is not None and datasets in (['lanorange_part_price'], ['lcmdr_part_price']):continue
+            if agency is not None and datasets in (['lanorange_part_price'], ['lcmdr_part_price'], ['lcmdr_archive'], ['lcmdr_type_change'], ['invitation_records']):continue
             child=copy.deepcopy(config)
             for field in ('payroll_unified','payroll_scope_mode','payroll_scope_agencies','retry_items'):child.pop(field,None)
             child['datasets']=datasets
@@ -271,7 +275,7 @@ def execute(config, run_dir, log, cancelled, update_item, runner_factory=None):
                 if not has_file and item_failures:
                     label=DATASETS.get(description['dataset'],description['dataset'])
                     safe_log(f"【{description['city']} · {label}】{'；'.join(item_failures)}；未参与本次核算" if not mandatory else f"【{description['city']} · {label}】{'；'.join(item_failures)}")
-        if mandatory:publish_available()
+        publish_available(only_datasets=set(datasets))
     # Ask for the rider export verification while the user is still present.
     priority=[kind for kind in ('payment_binding','delivery_fee') if kind in config['datasets']]
     # Fraud and problem share the same waybill export: one child run collects both.

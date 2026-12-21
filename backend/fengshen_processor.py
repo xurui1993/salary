@@ -1067,15 +1067,8 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                         sheet.delete_rows(2, sheet.max_row - 1)
             if '核算资料说明' in wb1.sheetnames:
                 del wb1['核算资料说明']
-            explanation = wb1.create_sheet('核算资料说明')
-            explanation.append(['资料准备编号', snapshot['id'], '准备方式', snapshot['mode']])
-            explanation.append(['资料', '使用状态', '来源/说明'])
-            for entry in snapshot['items'].values():
-                explanation.append([entry['label'], '已提供' if entry['status'] == 'ready' else '未参与核算',
-                    ('使用本次可读取资料' if snapshot.get('input_policy')=='readable_delivery_v1' else '使用本次校验资料') if entry['status'] == 'ready' else entry.get('note') or '本次未取得可用资料，未参与核算'])
-            explanation.column_dimensions['A'].width = 24
-            explanation.column_dimensions['B'].width = 36
-            explanation.column_dimensions['C'].width = 56
+            if '基础配送费' in wb1.sheetnames:
+                del wb1['基础配送费']
 
         # ============ 小象：商配送骑手订单明细 合并 + 文本数值转数字 + 匹配申请名单 ============
         if is_xiaoxiang:
@@ -2003,12 +1996,11 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                         ]
                         global_df_delivery = df_source[_gdf_cols].copy() if _gdf_cols else df_source.copy()
 
-                    # 生成/更新【基础配送费】扩展子表（矩阵透视结构：第1列为团队名称，横向为订单标签，数值为基础配送费）
-                    # 小象：配送单为统计型汇总数据，无「订单标签/基础配送费」字段，跳过生成并移除模板空表
+                    # 生成【基础配送费】透视矩阵供批次详情子页展示，不再写入工资表子表
+                    if "基础配送费" in wb1.sheetnames:
+                        del wb1["基础配送费"]
                     if is_xiaoxiang:
-                        if "基础配送费" in wb1.sheetnames:
-                            del wb1["基础配送费"]
-                        log("小象超市无「订单标签/基础配送费」字段，跳过【基础配送费】矩阵生成并移除空表", "INFO")
+                        log("小象超市无「订单标签/基础配送费」字段，跳过【基础配送费】矩阵生成", "INFO")
                     else:
                         try:
                             # 精准匹配列名（去掉首尾空格后必须与候选名完全一致，不做模糊子串匹配，避免错配）
@@ -2037,21 +2029,16 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                                     df_pivot.columns.name = None
                                     df_pivot.sort_values(by="团队名称", ascending=True, inplace=True)
 
-                                    ws_base_fee = fast_recreate_sheet(wb1, "基础配送费")
-                                    ws_base_fee.append(list(df_pivot.columns))
-
-                                    df_pivot_obj = df_pivot.astype(object)
-                                    df_pivot_obj[pd.isna(df_pivot_obj)] = None
-                                    for row_data in df_pivot_obj.values.tolist():
-                                        ws_base_fee.append(row_data)
-
-                                    log(f"-> 📊 已生成【基础配送费】透视矩阵子表，涵盖 {len(df_pivot)} 个团队及 {len(df_pivot.columns)-1} 类订单标签", "INFO")
+                                    from payroll_extra_sheets import build_base_delivery_fee_matrix
+                                    base_delivery_fee_matrix = build_base_delivery_fee_matrix(df_pivot)
+                                    stats_info["base_delivery_fee_matrix"] = base_delivery_fee_matrix
+                                    log(f"-> 📊 已汇总【基础配送费】矩阵（{len(df_pivot)} 个团队 × {len(df_pivot.columns)-1} 类订单标签），将在批次详情子页展示", "INFO")
                                 else:
                                     log(f"提取 [团队名称/订单标签/基础配送费] 数据过滤后为空，跳过基础配送费矩阵生成", "WARN")
                             else:
                                 log(f"未找到完整的 [团队名称/订单标签/基础配送费] 匹配列，跳过基础配送费矩阵生成", "WARN")
                         except Exception as e_base_fee:
-                            log(f"生成【基础配送费】扩展子表时提示: {e_base_fee}", "WARN")
+                            log(f"生成【基础配送费】矩阵时提示: {e_base_fee}", "WARN")
                 
                     # try:
                     #     val_b2 = ""
@@ -3074,13 +3061,15 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                                 ws_rd = fast_recreate_sheet(wb1, "骑手详情")
                             else:
                                 ws_rd = wb1["骑手详情"]
-                                if ws_rd.max_row == 1 and (ws_rd.cell(row=1, column=1).value is None or str(ws_rd.cell(row=1, column=1).value).strip() == ''):
+                                _rd_first = ws_rd._cells.get((1, 1))
+                                if ws_rd.max_row <= 1 and (_rd_first is None or _rd_first.value is None or str(_rd_first.value).strip() == ''):
                                     ws_rd = fast_recreate_sheet(wb1, "骑手详情")
 
+                            _rd_header_cell = ws_rd._cells.get((1, 1))
                             has_rd_header = (
-                                ws_rd.max_row >= 1
-                                and ws_rd.cell(row=1, column=1).value is not None
-                                and str(ws_rd.cell(row=1, column=1).value).strip() != ''
+                                _rd_header_cell is not None
+                                and _rd_header_cell.value is not None
+                                and str(_rd_header_cell.value).strip() != ''
                             )
                             if not has_rd_header:
                                 ws_rd.append(detail_headers)
@@ -4986,6 +4975,61 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
         except Exception as e:
             log(f"管理费表四列复制失败(不影响其余功能): {e}", "WARN")
 
+        # 蓝橙员工档案匹配填充配送所得表新增 6 列 + 5 个子表按申请名单过滤 + 写入线上拉新/骑手兼全职变更 + 规范子表顺序
+        try:
+            from payroll_extra_sheets import (
+                enrich_delivery_sheet_with_archive,
+                extract_applicant_roster,
+                filter_worksheet_by_roster,
+                write_filtered_extra_sheet,
+                reorder_payroll_sheets,
+            )
+            _roster = extract_applicant_roster(wb1)
+            _ws_delivery_out = _resolve_delivery_sheet(wb1)
+            if _ws_delivery_out is not None:
+                enrich_delivery_sheet_with_archive(_ws_delivery_out, source_folder, log, roster=_roster)
+            _plan_obj = kwargs.get("prepared_plan")
+            _plan_month = ""
+            if isinstance(_plan_obj, dict):
+                _plan_month = str(_plan_obj.get("month") or _plan_obj.get("start") or "")[:7]
+            if not _plan_month:
+                _snap = kwargs.get("input_snapshot")
+                if isinstance(_snap, dict) and isinstance(_snap.get("plan"), dict):
+                    _plan_month = str(_snap["plan"].get("month") or _snap["plan"].get("start") or "")[:7]
+            for _sheet_to_filter in ("风神账单", "骑手详情", "骑手支付绑定"):
+                filter_worksheet_by_roster(
+                    wb1,
+                    _sheet_to_filter,
+                    _roster,
+                    ("骑手ID", "骑手id", "人员ID", "配送员ID"),
+                    log,
+                )
+            write_filtered_extra_sheet(
+                wb1,
+                "线上拉新",
+                source_folder,
+                ("线上拉新", "邀请记录"),
+                _plan_month,
+                ("邀请时间", "注册时间", "入职时间", "创建时间", "绑定时间", "日期", "时间"),
+                log,
+                roster=_roster,
+                id_col_candidates=("新人ID", "被邀请人ID", "骑手ID", "骑手id"),
+            )
+            write_filtered_extra_sheet(
+                wb1,
+                "骑手兼全职变更",
+                source_folder,
+                ("骑手兼全职变更", "兼全职变更", "全兼职"),
+                _plan_month,
+                ("生效日期", "变更日期", "变更时间", "调整日期", "申请日期", "审批时间", "创建时间", "日期"),
+                log,
+                roster=_roster,
+                id_col_candidates=("骑手ID", "骑手id", "人员ID"),
+            )
+            reorder_payroll_sheets(wb1)
+        except Exception as _extra_exc:
+            log(f"处理扩展档案列与子表排序时提示（不影响主核算）: {_extra_exc}", "WARN")
+
         phase("saving", "保存工资工作簿")
         with timed("save_workbooks_seconds", "保存工资工作簿"):
             if _deferred_delivery is not None:
@@ -5004,6 +5048,8 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
         stats_info["no_price"] = len(no_price_records) if 'no_price_records' in locals() else 0
         stats_info["no_price_details"] = no_price_detail_rows if 'no_price_detail_rows' in locals() else []
         stats_info["unbound_details"] = unbound_detail_rows if 'unbound_detail_rows' in locals() else []
+        if 'base_delivery_fee_matrix' in locals() and base_delivery_fee_matrix:
+            stats_info["base_delivery_fee_matrix"] = base_delivery_fee_matrix
 
         log(f"工作簿已生成（耗时 {elapsed_time:.1f} 秒）：{save_name}", "SUCCESS")
         progress_callback(1.00, "工资表生成完成")

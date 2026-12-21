@@ -62,7 +62,7 @@ def collect(folder,state,manager):
                     except OSError:shutil.copy2(parts[0],target)
                 else:
                     merge_tables(parts,target)
-                state['items'][kind]={'label':old['label'],'status':'ready','file':str(target.relative_to(folder/'input'))}
+                state['items'][kind]={'label':old['label'],'status':'ready','file':str(target.relative_to(folder/'input')),'bytes':target.stat().st_size}
                 continue
             except Exception as exc:reasons.append('资料整理失败：'+source_reason(exc,'input_validation'))
         from payroll_inputs import _try_reuse_historical_backup

@@ -184,3 +184,53 @@ class ReadablePolicyTests(TestCase):
         self.assertEqual(stored['status'],'error');self.assertNotIn('pause_reason',stored)
         self.assertTrue(any('配送费无法读取' in e['text'] for e in stored['execution_logs']))
         self.assertFalse(any('重新上传' in e['text'] for e in stored['execution_logs']))
+
+    def test_unified_download_publishes_each_batch_immediately_before_subsequent_batches_finish(self):
+        config={'task_kind':'payroll_source','payroll_unified':True,'payroll_scope_mode':'single','exclude_separation':True,
+                'cities':['测试城'],'datasets':['delivery_fee','penalty','rider_monthly'],'months':['2026-10'],'start':'2026-10-01','end':'2026-10-15'}
+        updates=[];seen_before_monthly=[]
+        def provider(child,root,log,cancelled,changed,runner_factory=None):
+            root=Path(root);root.mkdir(parents=True,exist_ok=True)
+            if child['datasets']==['rider_monthly']:
+                seen_before_monthly.extend(e['dataset'] for e in updates if e.get('status')=='success')
+            for kind in child['datasets']:
+                path=root/(kind+'.csv')
+                path.write_text('骑手ID,日期\n1,2026-10-01\n',encoding='utf-8-sig')
+                entry={'city':'测试城','dataset':kind,'start':config['start'],'end':config['end'],'relative_path':path.name}
+                changed({**entry,'status':'success','phase':'completed','files':[entry]})
+            return []
+        with patch('download_service.execute_downloads',side_effect=provider):
+            files=execute(config,self.root/'download-immediate',lambda *a:None,threading.Event(),updates.append)
+        self.assertEqual(len(files),3)
+        self.assertIn('delivery_fee',seen_before_monthly)
+        self.assertIn('penalty',seen_before_monthly)
+        self.assertEqual(sum(1 for e in updates if e.get('status')=='success' and e.get('dataset')=='penalty'),1)
+
+    def test_run_payroll_forwards_underlying_download_run_logs_incrementally(self):
+        manager,run=self.manager();self.state.update(status='pending_download',jobs=[])
+        polls={'count':0}
+        def get_run(*args):
+            polls['count']+=1
+            if polls['count']==1:
+                return {**run,'status':'running','phase':'downloading','logs':[
+                    {'message':'下载任务已排队，离开页面后仍会继续执行'},
+                    {'message':'[账单] 运单完成日期和全城市范围已核对，正在提交导出'},
+                ]}
+            return {**run,'status':'partial','phase':'completed','logs':[
+                {'message':'下载任务已排队，离开页面后仍会继续执行'},
+                {'message':'[账单] 运单完成日期和全城市范围已核对，正在提交导出'},
+                {'message':'[下载] 正在获取本批运单原始文件'},
+            ]}
+        manager.get_run=get_run
+        manager.create=lambda *args,**kwargs:get_run()
+        inputs.save(self.folder,self.state)
+        async def engine(*args,**kw):
+            yield 'data: '+json.dumps({'type':'finish','status':'success','out_file':'','stats':{}})+'\n\n'
+        config=SimpleNamespace(payrollSourceMode='fengshen',payrollPreparationId=self.state['id'],basePath='',theme='',enableInterceptor=False,enableCrossStationMerge=False)
+        async def go():return [e async for e in inputs.run_payroll(config,None)]
+        with patch.object(inputs,'ROOT',self.root),patch.object(inputs,'workspace',return_value='shared'),patch.object(inputs,'account',return_value='download_shared'),patch('download_jobs.get_manager',return_value=manager),patch('download_service.validate_request',side_effect=lambda value:value),patch('tasks.run_main_calculation_gen',engine),patch.object(inputs,'publish_result',side_effect=SourceError('synthetic not published')),patch('asyncio.sleep',return_value=None):
+            events=asyncio.run(go())
+        log_texts=[json.loads(e[6:]).get('msg','') for e in events if e.startswith('data: ') and json.loads(e[6:]).get('type')=='log']
+        self.assertIn('[账单] 运单完成日期和全城市范围已核对，正在提交导出',log_texts)
+        self.assertIn('[下载] 正在获取本批运单原始文件',log_texts)
+        self.assertFalse(any('下载任务已排队' in text for text in log_texts))

@@ -2899,12 +2899,14 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                                 ws_rd = fast_recreate_sheet(wb1, "骑手详情")
                             else:
                                 ws_rd = wb1["骑手详情"]
-                                if ws_rd.max_row == 1 and (ws_rd.cell(row=1, column=1).value is None or str(ws_rd.cell(row=1, column=1).value).strip() == ''):
+                                _rd_first = ws_rd._cells.get((1, 1))
+                                if ws_rd.max_row <= 1 and (_rd_first is None or _rd_first.value is None or str(_rd_first.value).strip() == ''):
                                     ws_rd = fast_recreate_sheet(wb1, "骑手详情")
+                            _rd_header_cell = ws_rd._cells.get((1, 1))
                             has_rd_header = (
-                                ws_rd.max_row >= 1
-                                and ws_rd.cell(row=1, column=1).value is not None
-                                and str(ws_rd.cell(row=1, column=1).value).strip() != ''
+                                _rd_header_cell is not None
+                                and _rd_header_cell.value is not None
+                                and str(_rd_header_cell.value).strip() != ''
                             )
                             if not has_rd_header:
                                 ws_rd.append(detail_headers)

@@ -24,7 +24,9 @@ from fengshen_bill import atomic_json, PLATFORM_SHEET_NAMES
 router = APIRouter(prefix='/api/parttime/preparations')
 LABELS = {'delivery_fee': '配送费', 'penalty': '违规扣款', 'rider_monthly': '骑手账单',
           'fraud': '欺诈单', 'problem': '问题单', 'payment_binding': '骑手支付绑定',
-          'lanorange_part_price': '价格档案', 'rider_detail': '骑手数据明细'}
+          'lanorange_part_price': '价格档案', 'rider_detail': '骑手数据明细',
+          'lcmdr_archive': '蓝橙员工档案', 'invitation_records': '线上拉新',
+          'lcmdr_type_change': '骑手兼全职变更'}
 LOCK = threading.RLock()
 _BATCH_LOCKS = weakref.WeakValueDictionary()
 _BATCH_LOCK_GUARD = threading.Lock()
@@ -144,7 +146,7 @@ def _hydrate_downloads_from_jobs(state):
     needs_hydrate = any(
         isinstance(row, dict)
         and row.get('status') in ('ready', 'success')
-        and (row.get('elapsed_seconds') is None or not row.get('groups'))
+        and (row.get('elapsed_seconds') is None or not row.get('groups') or row.get('file_bytes') is None)
         for row in downloads
     )
     if not needs_hydrate:
@@ -170,10 +172,12 @@ def _hydrate_downloads_from_jobs(state):
                 merged.append(row)
                 continue
             cand = refreshed.get(row.get('key'))
-            if cand and (row.get('elapsed_seconds') is None or not row.get('groups')):
+            if cand and (row.get('elapsed_seconds') is None or not row.get('groups') or row.get('file_bytes') is None):
                 updated = dict(row)
                 if updated.get('elapsed_seconds') is None and cand.get('elapsed_seconds') is not None:
                     updated['elapsed_seconds'] = cand['elapsed_seconds']
+                if updated.get('file_bytes') is None and cand.get('file_bytes') is not None:
+                    updated['file_bytes'] = cand['file_bytes']
                 if not updated.get('groups') and cand.get('groups'):
                     updated['groups'] = cand['groups']
                     updated['completed_groups'] = cand.get('completed_groups', updated.get('completed_groups', 0))
@@ -301,6 +305,12 @@ def validate_upload(path, kind, readability_only=False):
             return {'骑手id', '运单id', '欺诈是否成立'}.issubset(columns)
         if kind == 'rider_detail':
             return '骑手id' in columns and bool(columns & {'日期', '团队名称', '有效完成单'})
+        if kind == 'lcmdr_archive':
+            return bool(columns & {'骑手id', '身份证号', '身份证号码', '姓名', '骑手姓名'})
+        if kind == 'invitation_records':
+            return bool(columns & {'骑手id', '被邀请人id', '邀请人id', '骑手姓名', '被邀请人姓名', '邀请人姓名', '手机号', '邀请时间', '注册时间', '入职时间'})
+        if kind == 'lcmdr_type_change':
+            return bool(columns & {'骑手id', '身份证号', '身份证号码', '姓名', '骑手姓名'})
         return {'骑手id', '运单号', '类型'}.issubset(columns)
     valid = False
     try:
@@ -390,6 +400,9 @@ def create(source, wid, mode, download_owner=None, root=None):
                               ('骑手账单' in p.name or 'UB' in p.name.upper())]
     matched['penalty'] = [p for p in files if p != template and '违规' in p.name]
     matched['rider_detail'] = [p for p in files if p != template and ('骑手数据明细' in p.name or '骑手详情' in p.name)]
+    matched['lcmdr_archive'] = [p for p in files if p != template and ('员工档案' in p.name or '骑手档案' in p.name)]
+    matched['invitation_records'] = [p for p in files if p != template and ('线上拉新' in p.name or '邀请记录' in p.name)]
+    matched['lcmdr_type_change'] = [p for p in files if p != template and ('兼全职变更' in p.name or '全兼职' in p.name)]
     if mode == 'manual' and not matched['delivery_fee']:
         raise SourceError('手动核算必须上传 template 和配送费；其他资料可选')
     key = uuid.uuid4().hex
@@ -651,6 +664,8 @@ def start_download(folder, state, manager):
     # Payroll needs this city; standalone Blue Orange retains its full export policy.
     config.pop('lanorange_full_delivery', None)
     config['lanorange_by_city'] = True
+    if 'invitation_records' in config['datasets']:
+        config['merchant_by_city'] = True
     config.update(task_kind='payroll_source', parent_batch_id=state['id'], parent_workspace=folder.parent.name)
     if state.get('input_policy')=='readable_delivery_v1':
         config.update(payroll_unified=True,payroll_scope_mode='single')
@@ -1212,6 +1227,20 @@ async def _run_payroll(config, request, folder, state, cancelled, *, context=Non
             download_started = time.perf_counter()
             last = None
             last_material_log = {}
+            forwarded_run_logs = {}
+            _RUN_LOG_SKIP_PREFIXES = (
+                '下载任务已排队',
+                '开始执行下载任务',
+                '下载任务已完成',
+                '下载任务部分完成',
+                '[汇总] 各城市成品已提交',
+            )
+            def _should_forward_run_log(text):
+                if not text:
+                    return False
+                if any(text.startswith(prefix) for prefix in _RUN_LOG_SKIP_PREFIXES):
+                    return False
+                return True
             while True:
                 runs = [await asyncio.to_thread(manager.get_run, owner, key) for key in state['jobs']]
                 if cancelled.is_set():
@@ -1221,6 +1250,19 @@ async def _run_payroll(config, request, folder, state, cancelled, *, context=Non
                 from payroll_material_progress import material_progress
                 materials = material_progress(state, runs)
                 progress = [(run['id'], run['status'], run.get('phase'), run.get('progress')) for run in runs], materials
+                new_run_logs = []
+                for run in runs:
+                    rid = run.get('id') or ''
+                    run_logs = run.get('logs') or []
+                    seen = forwarded_run_logs.get(rid, 0)
+                    if len(run_logs) < seen:
+                        seen = 0
+                    for entry in run_logs[seen:]:
+                        msg = str((entry or {}).get('message') or (entry or {}).get('text') or '').strip()
+                        if _should_forward_run_log(msg):
+                            lvl = str((entry or {}).get('level') or ('ERROR' if any(k in msg for k in ('失败', '异常', '未完成', '错误')) else 'INFO'))
+                            new_run_logs.append((msg, lvl))
+                    forwarded_run_logs[rid] = len(run_logs)
                 if progress != last:
                     waiting_runs = [run for run in runs if run['status'] == 'waiting_login']
                     previous_execution = state.get('execution') or {}
@@ -1248,6 +1290,10 @@ async def _run_payroll(config, request, folder, state, cancelled, *, context=Non
                     for message in messages:
                         yield log_event(message)
                     last = progress
+                if new_run_logs:
+                    for msg, lvl in new_run_logs:
+                        yield log_event(msg, lvl)
+                    save(folder, state)
                 if all(run['status'] not in ACTIVE_STATUSES for run in runs):
                     break
                 yield ': heartbeat\n\n'
@@ -1383,7 +1429,8 @@ async def _run_payroll(config, request, folder, state, cancelled, *, context=Non
                 review = build_review(state, result.get('stats'), application)
                 result['review_summary'] = review
                 state['result'] = {'output': result.get('out_file'), 'input_hashes_verified': not relaxed, 'review_summary': review,
-                                   'delivery_layout':'payroll_workbooks_v1'}
+                                   'delivery_layout':'payroll_workbooks_v1',
+                                   **({'base_delivery_fee_matrix': (result.get('stats') or {}).get('base_delivery_fee_matrix')} if (result.get('stats') or {}).get('base_delivery_fee_matrix') else {})}
                 save(folder, state)
                 try:
                     destination=publish_result(wid,folder,state)

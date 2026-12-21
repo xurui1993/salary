@@ -51,7 +51,48 @@ import {
 } from '../lib/payrollQueue';
 import { toneClass } from '../lib/statusSemantics';
 
-export type PayrollDetailTab = 'activity' | 'review' | 'refresh-price' | 'exclude-problems';
+export type PayrollDetailTab = 'activity' | 'review' | 'base-fee' | 'refresh-price' | 'exclude-problems';
+
+function stripPathPrefix(raw: string): string {
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  const parts = text.split(/[\\/]+/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : text;
+}
+
+function formatBytesCompact(bytes?: number | null): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes <= 0) return '—';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+interface ParsedExcludeSummary {
+  extracted: number;
+  excluded: number;
+  categories: Array<{ name: string; extracted: number; excluded: number }>;
+  backupName?: string;
+}
+
+function parseExcludeRunSummary(message?: string | null): ParsedExcludeSummary | null {
+  const text = String(message || '').trim();
+  if (!text) return null;
+  const totalMatch = text.match(/共提取\s*(\d+)\s*条[，,]\s*实际剔除\s*(\d+)\s*条/);
+  if (!totalMatch) return null;
+  const categories: Array<{ name: string; extracted: number; excluded: number }> = [];
+  const catRe = /([^\s（(、，,：:]+)\s*提取\s*(\d+)\s*\/\s*剔除\s*(\d+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = catRe.exec(text)) !== null) {
+    categories.push({ name: m[1], extracted: Number(m[2]), excluded: Number(m[3]) });
+  }
+  const bakMatch = text.match(/上一版已备份为\s*([^）)\s]+)/);
+  return {
+    extracted: Number(totalMatch[1]),
+    excluded: Number(totalMatch[2]),
+    categories,
+    backupName: bakMatch ? bakMatch[1] : undefined,
+  };
+}
 
 export interface MaterialFileEntry {
   id: string;
@@ -223,7 +264,7 @@ export function PayrollBatchDetailDrawer({
   const materialManifest = downloadRows.length ? downloadRows : fallbackItems;
   const manifestSummary = materialManifest.reduce(
     (acc, row) => {
-      if (row.status === 'ready' || row.status === 'success') acc.success += 1;
+      if (row.status === 'ready' || row.status === 'success' || row.status === 'validating') acc.success += 1;
       else if (row.status === 'failed' || row.status === 'error') acc.failed += 1;
       else if (row.status === 'omitted' || row.status === 'cancelled') acc.skipped += 1;
       else acc.active += 1;
@@ -678,6 +719,22 @@ export function PayrollBatchDetailDrawer({
           <button
             type="button"
             role="tab"
+            aria-selected={activeTab === 'base-fee'}
+            className={`pq-drawer__tab${activeTab === 'base-fee' ? ' is-active' : ''}`}
+            onClick={() => setActiveTab('base-fee')}
+          >
+            <FileSpreadsheet size={13.5} aria-hidden="true" />
+            <span>基础配送费</span>
+            {Array.isArray((task.preparation?.result as any)?.base_delivery_fee_matrix?.rows) &&
+              (task.preparation?.result as any).base_delivery_fee_matrix.rows.length > 0 && (
+                <span className="pq-drawer__tab-count tabular-nums">
+                  {(task.preparation?.result as any).base_delivery_fee_matrix.rows.length}
+                </span>
+              )}
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={activeTab === 'refresh-price'}
             className={`pq-drawer__tab${activeTab === 'refresh-price' ? ' is-active' : ''}`}
             onClick={() => setActiveTab('refresh-price')}
@@ -768,7 +825,8 @@ export function PayrollBatchDetailDrawer({
                           <th>资料项</th>
                           <th>状态</th>
                           <th>耗时</th>
-                          <th>文件 / 说明</th>
+                          <th>源文件</th>
+                          <th>文件大小</th>
                           {task.batch_id && onDownloadMaterial && (
                             <th className="pq-manifest-action-col">操作</th>
                           )}
@@ -781,46 +839,61 @@ export function PayrollBatchDetailDrawer({
                           if (Array.isArray(prepItem?.files)) {
                             for (const f of prepItem.files) {
                               const n = typeof f === 'string' ? f : f?.file;
-                              if (n) inputNames.push(String(n));
+                              if (n) inputNames.push(stripPathPrefix(String(n)));
                             }
                           }
-                          if (prepItem?.file) inputNames.push(String(prepItem.file));
-                          const uniqueInputNames = Array.from(new Set(inputNames));
+                          if (prepItem?.file) inputNames.push(stripPathPrefix(String(prepItem.file)));
+                          const uniqueInputNames = Array.from(new Set(inputNames.filter(Boolean)));
                           const groupNames = Array.from(
-                            new Set((row.groups || []).flatMap(g => g.files || []).filter(Boolean)),
+                            new Set(
+                              (row.groups || [])
+                                .flatMap(g => g.files || [])
+                                .map(f => stripPathPrefix(String(f)))
+                                .filter(Boolean),
+                            ),
                           );
                           const files = uniqueInputNames.length > 0 ? uniqueInputNames : groupNames;
                           const errText =
                             (row.groups || []).find(g => g.error)?.error ||
                             (row.status === 'failed' || row.status === 'error' ? row.detail : '');
-                          const isOk = row.status === 'ready' || row.status === 'success';
+                          const isOk = row.status === 'ready' || row.status === 'success' || row.status === 'validating';
                           const isFail = row.status === 'failed' || row.status === 'error';
                           const isSkip = row.status === 'omitted' || row.status === 'cancelled';
                           const statusTone = isOk ? 'ok' : isFail ? 'fail' : isSkip ? 'skip' : 'run';
-                          const statusLabel = isOk
+                          const statusLabel = row.status === 'ready' || row.status === 'success'
                             ? '下载成功'
-                            : isFail
-                              ? '下载失败'
-                              : row.status === 'omitted'
-                                ? '已跳过'
-                                : row.status === 'cancelled'
-                                  ? '已停止'
-                                  : row.status === 'waiting_login'
-                                    ? '待登录'
-                                    : row.status === 'running' || row.status === 'validating'
-                                      ? '处理中'
-                                      : '待下载';
+                            : row.status === 'validating'
+                              ? '已下载'
+                              : isFail
+                                ? '下载失败'
+                                : row.status === 'omitted'
+                                  ? '已跳过'
+                                  : row.status === 'cancelled'
+                                    ? '已停止'
+                                    : row.status === 'waiting_login'
+                                      ? '待登录'
+                                      : row.status === 'running'
+                                        ? '处理中'
+                                        : '待下载';
                           const canDownloadRow =
                             Boolean(task.batch_id && onDownloadMaterial) &&
                             (isOk || files.length > 0);
                           const isExpanded = expandedMaterialKey === row.key;
                           const cachedFiles = materialFilesCache[row.key] || [];
+                          const rowBytes: number | null =
+                            typeof (row as any).file_bytes === 'number' && (row as any).file_bytes > 0
+                              ? (row as any).file_bytes
+                              : typeof prepItem?.bytes === 'number' && prepItem.bytes > 0
+                                ? prepItem.bytes
+                                : cachedFiles.length > 0
+                                  ? cachedFiles.reduce((sum, f) => sum + (f.size || 0), 0)
+                                  : null;
                           const isRowLoading = materialLoadingKey === row.key;
                           const isRowDownloading =
                             materialDownloadingId !== null &&
                             materialDownloadingId.startsWith(`${row.key}:`);
                           const rowDownloadErr = materialErrorMap[row.key];
-                          const colSpan = task.batch_id && onDownloadMaterial ? 5 : 4;
+                          const colSpan = task.batch_id && onDownloadMaterial ? 6 : 5;
                           return (
                             <React.Fragment key={row.key}>
                               <tr>
@@ -849,6 +922,9 @@ export function PayrollBatchDetailDrawer({
                                   {rowDownloadErr && (
                                     <span className="pq-manifest-err">{rowDownloadErr}</span>
                                   )}
+                                </td>
+                                <td className="pq-manifest-dur tabular-nums">
+                                  {formatBytesCompact(rowBytes)}
                                 </td>
                                 {task.batch_id && onDownloadMaterial && (
                                   <td className="pq-manifest-action-col">
@@ -1000,6 +1076,61 @@ export function PayrollBatchDetailDrawer({
             </div>
           )}
 
+          {activeTab === 'base-fee' && (() => {
+            const matrix = (task.preparation?.result as any)?.base_delivery_fee_matrix as
+              | { columns?: string[]; rows?: Array<Array<string | number | null>> }
+              | undefined;
+            const cols = Array.isArray(matrix?.columns) ? matrix!.columns! : [];
+            const rows = Array.isArray(matrix?.rows) ? matrix!.rows! : [];
+            return (
+              <div className="pq-drawer__section">
+                {cols.length > 0 && rows.length > 0 ? (
+                  <div className="pq-manifest-box">
+                    <div className="pq-manifest-head">
+                      <span className="pq-manifest-title">
+                        基础配送费矩阵（{rows.length} 个团队 × {Math.max(0, cols.length - 1)} 类订单标签）
+                      </span>
+                    </div>
+                    <div className="pq-review-table-scroll">
+                      <table className="pq-review-table">
+                        <thead>
+                          <tr>
+                            {cols.map((col, idx) => (
+                              <th key={`${col}-${idx}`}>{col}</th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {rows.map((rowVals, rIdx) => (
+                            <tr key={rIdx}>
+                              {cols.map((_, cIdx) => {
+                                const val = rowVals[cIdx];
+                                return (
+                                  <td
+                                    key={cIdx}
+                                    className={cIdx === 0 ? 'pq-review-td-team' : 'pq-review-td-mono tabular-nums'}
+                                  >
+                                    {val === null || val === undefined || val === '' ? '—' : String(val)}
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="pq-drawer__empty">
+                    {done
+                      ? '当前批次暂无基础配送费矩阵数据（小象超市或历史旧批次不生成该矩阵）。'
+                      : '当前批次尚未完成核算，完成后将在此展示各团队按订单标签汇总的基础配送费矩阵。'}
+                  </p>
+                )}
+              </div>
+            );
+          })()}
+
           {(activeTab === 'refresh-price' || activeTab === 'exclude-problems') && (() => {
             const isPrice = activeTab === 'refresh-price';
             const runs = isPrice ? priceRuns : excludeRuns;
@@ -1050,6 +1181,10 @@ export function PayrollBatchDetailDrawer({
                       const rawRunLogs = Array.isArray(run.logs) ? run.logs : [];
                       const runLogs = filterHighValueLogs(rawRunLogs);
                       const priceStats = isPrice ? run.stats : null;
+                      const excludeSummary = !isPrice ? parseExcludeRunSummary(run.message) : null;
+                      const nonZeroExcludeCats = excludeSummary
+                        ? excludeSummary.categories.filter(c => c.extracted > 0 || c.excluded > 0)
+                        : [];
                       const changedRiders = Array.isArray(priceStats?.changed_riders) ? priceStats!.changed_riders! : [];
                       const handleCopyChangedRiders = async () => {
                         if (!changedRiders.length) return;
@@ -1183,7 +1318,35 @@ export function PayrollBatchDetailDrawer({
                             </div>
                           )}
 
-                          {run.message && (!isPrice || !priceStats || run.status !== 'completed') && (
+                          {/* 问题单剔除精简结构化结果概览 */}
+                          {!isPrice && excludeSummary && run.status === 'completed' && (
+                            <div className="pq-price-result">
+                              <div className="pq-price-kpis">
+                                <div className="pq-price-kpi">
+                                  <span>提取规则</span>
+                                  <strong className="tabular-nums">{excludeSummary.extracted} 条</strong>
+                                </div>
+                                <div className={`pq-price-kpi${excludeSummary.excluded > 0 ? ' is-ok' : ''}`}>
+                                  <span>实际剔除</span>
+                                  <strong className="tabular-nums">{excludeSummary.excluded} 条</strong>
+                                </div>
+                                {nonZeroExcludeCats.map(cat => (
+                                  <div
+                                    key={cat.name}
+                                    className={`pq-price-kpi${cat.excluded > 0 ? ' is-accent' : ''}`}
+                                  >
+                                    <span>{cat.name}</span>
+                                    <strong className="tabular-nums">
+                                      {cat.excluded}
+                                      <em> / {cat.extracted}</em>
+                                    </strong>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {run.message && (!isPrice || !priceStats || run.status !== 'completed') && (isPrice || !excludeSummary || run.status !== 'completed') && (
                             <p className={`pq-post-run-summary is-${runTone}`}>{run.message}</p>
                           )}
                           {runLogs.length > 0 ? (
