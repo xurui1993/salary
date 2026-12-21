@@ -159,7 +159,7 @@ def execute(config, run_dir, log, cancelled, update_item, runner_factory=None):
                         reported_failed.add(key)
                         safe_log(f"【{description['city']} · {description['dataset']}】{reason}")
                         safe_update({**description,'status':'error','phase':'failed','error':reason})
-    def run_batch(datasets):
+    def run_batch(datasets, *, shared_collection=False, bypass_broker_op=False):
         mandatory='delivery_fee' in datasets
         wait_for_binding=datasets==['payment_binding']
         for scope,agency in scopes:
@@ -177,6 +177,10 @@ def execute(config, run_dir, log, cancelled, update_item, runner_factory=None):
                 safe_log(f"[骑手详情] 按核算当月+次月拉取骑手数据明细：{rd_start} 至 {rd_end}")
             if real_download:
                 child['_payroll_child_internal']=True
+                if shared_collection:
+                    child['_payroll_shared_collection']=True
+                if bypass_broker_op:
+                    child['_payroll_bypass_broker_op']=True
                 if datasets==order_kinds and order_kinds:
                     child.setdefault('order_export_concurrency',4)
             if single and 'exclude_separation' in config:
@@ -298,29 +302,56 @@ def execute(config, run_dir, log, cancelled, update_item, runner_factory=None):
         order_batch=order_kinds if order_kinds and order_kinds in batches else None
         main_batches=[b for b in batches if b not in blue_batches and b!=order_batch]
 
-        def _run_sequence(seq):
+        def _run_sequence(seq, *, shared_collection=False, bypass_broker_op=False):
             for ds in seq:
                 _checkpoint(cancelled)
-                run_batch(ds)
+                run_batch(ds, shared_collection=shared_collection, bypass_broker_op=bypass_broker_op)
 
-        lanes=[seq for seq in ([order_batch] if order_batch else [], blue_batches, main_batches) if seq]
-        if len(lanes)>1:
-            pool=ThreadPoolExecutor(max_workers=len(lanes),thread_name_prefix='payroll-lane')
+        lane_specs=[]
+        if order_batch:
+            lane_specs.append(([order_batch], True, True))
+        if blue_batches:
+            lane_specs.append((blue_batches, False, False))
+        if main_batches:
+            lane_specs.append((main_batches, True, False))
+
+        if len(lane_specs)>1:
+            from parttime_source import COLLECTION_LOCK
+            waited=False
+            while not COLLECTION_LOCK.acquire(timeout=0.25):
+                _checkpoint(cancelled)
+                if not waited:
+                    safe_log('正在等待其他采集任务结束')
+                    waited=True
             try:
-                futures=[pool.submit(contextvars.copy_context().run,_run_sequence,seq) for seq in lanes]
-                first_error=None
-                for fut in futures:
-                    try:
-                        fut.result()
-                    except Exception as exc:
-                        if first_error is None:
-                            first_error=exc
-                if first_error is not None:
-                    raise first_error
+                pool=ThreadPoolExecutor(max_workers=len(lane_specs),thread_name_prefix='payroll-lane')
+                try:
+                    futures=[
+                        pool.submit(
+                            contextvars.copy_context().run,
+                            _run_sequence,
+                            seq,
+                            shared_collection=shared_flag,
+                            bypass_broker_op=bypass_flag,
+                        )
+                        for seq, shared_flag, bypass_flag in lane_specs
+                    ]
+                    first_error=None
+                    for fut in futures:
+                        try:
+                            fut.result()
+                        except Exception as exc:
+                            if first_error is None:
+                                first_error=exc
+                    if first_error is not None:
+                        raise first_error
+                finally:
+                    pool.shutdown(wait=True,cancel_futures=True)
             finally:
-                pool.shutdown(wait=True,cancel_futures=True)
+                COLLECTION_LOCK.release()
         else:
-            _run_sequence(lanes[0])
+            seq, _, _ = lane_specs[0]
+            _run_sequence(seq)
     else:
         for datasets in batches:run_batch(datasets)
     publish_available(True)

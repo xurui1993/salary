@@ -3,7 +3,7 @@
 Only explicitly selected deliverables are published. Raw dependencies stay in
 the run directory for diagnostics. This service never invokes payroll code.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import partial
 import datetime as dt
 import time
@@ -580,23 +580,32 @@ def _open_runner(config, log, cancelled, notify):
     from fengshen_http_reports import ReportHttpCollector
     from fengshen_http_riders import RiderHttpCollector
     _checkpoint(cancelled)
+    shared_collection = bool(config.get("_payroll_shared_collection"))
+    bypass_broker_op = bool(config.get("_payroll_bypass_broker_op"))
     waiting_logged = False
-    while not COLLECTION_LOCK.acquire(timeout=0.25):
-        _checkpoint(cancelled)
-        if not waiting_logged:
-            notify({"state": "waiting_collection"})
-            log("正在等待其他采集任务结束")
-            waiting_logged = True
+    if not shared_collection:
+        while not COLLECTION_LOCK.acquire(timeout=0.25):
+            _checkpoint(cancelled)
+            if not waiting_logged:
+                notify({"state": "waiting_collection"})
+                log("正在等待其他采集任务结束")
+                waiting_logged = True
     try:
         _checkpoint(cancelled)
-        while BROKER.status(config["owner"])["busy"]:
-            _checkpoint(cancelled)
-            notify({"state": "waiting_login"})
-            if not waiting_logged:
-                log("正在等待当前登录操作结束")
-                waiting_logged = True
-            cancelled.wait(0.25)
-        with BROKER.operation(config["owner"], cancelled, notify, transport="http"):
+        if not bypass_broker_op:
+            while BROKER.status(config["owner"])["busy"]:
+                _checkpoint(cancelled)
+                notify({"state": "waiting_login"})
+                if not waiting_logged:
+                    log("正在等待当前登录操作结束")
+                    waiting_logged = True
+                cancelled.wait(0.25)
+        broker_ctx = (
+            nullcontext()
+            if bypass_broker_op
+            else BROKER.operation(config["owner"], cancelled, notify, transport="http")
+        )
+        with broker_ctx:
             clients = []
             try:
                 lane_local = threading.local()
@@ -730,19 +739,21 @@ def _open_runner(config, log, cancelled, notify):
                 yield runner
             except Exception as exc:
                 failure = _failure(exc, "collect")
-                if cancelled.is_set():
-                    # 取消任务（含导出短信验证取消）不应把已保存的登录态标记为退出。
-                    saved = BROKER.vault.path.exists()
-                    BROKER.update("saved" if saved else "signed_out",
-                                  "下载任务已取消，已保存会话仍有效" if saved else str(failure))
-                else:
-                    BROKER.update("error", str(failure))
+                if not bypass_broker_op:
+                    if cancelled.is_set():
+                        # 取消任务（含导出短信验证取消）不应把已保存的登录态标记为退出。
+                        saved = BROKER.vault.path.exists()
+                        BROKER.update("saved" if saved else "signed_out",
+                                      "下载任务已取消，已保存会话仍有效" if saved else str(failure))
+                    else:
+                        BROKER.update("error", str(failure))
                 raise failure from None
             finally:
                 for item in clients:
                     item.close()
     finally:
-        COLLECTION_LOCK.release()
+        if not shared_collection:
+            COLLECTION_LOCK.release()
 
 
 def _download_file(manifest, raw, dataset, plan):
