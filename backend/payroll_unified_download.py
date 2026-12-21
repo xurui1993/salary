@@ -160,7 +160,7 @@ def execute(config, run_dir, log, cancelled, update_item, runner_factory=None):
                         safe_log(f"【{description['city']} · {description['dataset']}】{reason}")
                         safe_update({**description,'status':'error','phase':'failed','error':reason})
     def run_batch(datasets):
-        mandatory=datasets==['delivery_fee']
+        mandatory='delivery_fee' in datasets
         wait_for_binding=datasets==['payment_binding']
         for scope,agency in scopes:
             _checkpoint(cancelled)
@@ -276,31 +276,51 @@ def execute(config, run_dir, log, cancelled, update_item, runner_factory=None):
                     label=DATASETS.get(description['dataset'],description['dataset'])
                     safe_log(f"【{description['city']} · {label}】{'；'.join(item_failures)}；未参与本次核算" if not mandatory else f"【{description['city']} · {label}】{'；'.join(item_failures)}")
         publish_available(only_datasets=set(datasets))
-    # Ask for the rider export verification while the user is still present.
-    priority=[kind for kind in ('payment_binding','delivery_fee') if kind in config['datasets']]
+    # 合并 delivery_fee 与 penalty 为同一次日账单接口请求，避免重复提交。
+    daily_kinds=[kind for kind in ('delivery_fee','penalty') if kind in config['datasets']]
     # Fraud and problem share the same waybill export: one child run collects both.
     order_kinds=[kind for kind in ('fraud','problem') if kind in config['datasets']]
-    batches=[[kind] for kind in priority]
+    blue_kinds=frozenset(('lcmdr_part_price','lanorange_part_price','lcmdr_archive','lcmdr_type_change'))
+
+    batches=[]
+    if 'payment_binding' in config['datasets']:
+        batches.append(['payment_binding'])
+    if daily_kinds:
+        batches.append(daily_kinds)
     for kind in config['datasets']:
-        if kind in priority:continue
+        if kind=='payment_binding' or kind in daily_kinds:continue
         if kind in order_kinds:
             if order_kinds not in batches:batches.append(order_kinds)
         else:batches.append([kind])
-    blue_batch = next((b for b in (['lcmdr_part_price'], ['lanorange_part_price']) if b in batches), None)
-    if real_download and blue_batch is not None and len(batches)>1:
-        remaining=[b for b in batches if b!=blue_batch]
-        blue_pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix='payroll-blue-price')
-        blue_future=None
-        try:
-            if remaining and remaining[0]==['payment_binding']:
-                run_batch(remaining[0])
-                remaining=remaining[1:]
-            _checkpoint(cancelled)
-            blue_future=blue_pool.submit(contextvars.copy_context().run,run_batch,blue_batch)
-            for datasets in remaining:run_batch(datasets)
-            if blue_future is not None:blue_future.result()
-        finally:
-            blue_pool.shutdown(wait=True,cancel_futures=True)
+
+    if real_download and len(batches)>1:
+        blue_batches=[b for b in batches if len(b)==1 and b[0] in blue_kinds]
+        order_batch=order_kinds if order_kinds and order_kinds in batches else None
+        main_batches=[b for b in batches if b not in blue_batches and b!=order_batch]
+
+        def _run_sequence(seq):
+            for ds in seq:
+                _checkpoint(cancelled)
+                run_batch(ds)
+
+        lanes=[seq for seq in ([order_batch] if order_batch else [], blue_batches, main_batches) if seq]
+        if len(lanes)>1:
+            pool=ThreadPoolExecutor(max_workers=len(lanes),thread_name_prefix='payroll-lane')
+            try:
+                futures=[pool.submit(contextvars.copy_context().run,_run_sequence,seq) for seq in lanes]
+                first_error=None
+                for fut in futures:
+                    try:
+                        fut.result()
+                    except Exception as exc:
+                        if first_error is None:
+                            first_error=exc
+                if first_error is not None:
+                    raise first_error
+            finally:
+                pool.shutdown(wait=True,cancel_futures=True)
+        else:
+            _run_sequence(lanes[0])
     else:
         for datasets in batches:run_batch(datasets)
     publish_available(True)

@@ -32,8 +32,8 @@ MONTHLY_SCOPE_ATTEMPTS = 3
 DEFAULT_ORDER_EXPORT_CONCURRENCY = 3
 # 平台在约 3 秒内连续两次提交导出即返回 REQUEST_TOO_FREQUENT，默认间隔需留足余量。
 ORDER_EXPORT_MIN_INTERVAL = 5.0
-ADAPTIVE_SPLIT_ROW_THRESHOLD = 260_000
-ADAPTIVE_TARGET_BATCH_ROWS = 195_000
+ADAPTIVE_SPLIT_ROW_THRESHOLD = 80_000
+ADAPTIVE_TARGET_BATCH_ROWS = 55_000
 OSS_DOWNLOAD_WORKERS = 4
 WAYBILL_FETCH_ATTEMPTS = 8
 # High-volume cities expand about 10x (7 days ~1.7GB); the default cap targets small bills.
@@ -279,7 +279,7 @@ def order_recovery_manifests(plan, source, selected):
     return result
 
 
-STALLED_EXPORT_RESUBMIT_SECONDS = 240
+STALLED_EXPORT_RESUBMIT_SECONDS = 120
 STALLED_EXPORT_MAX_RESUBMITS = 1
 
 
@@ -1203,7 +1203,9 @@ class ReportHttpCollector:
                         directory.mkdir(parents=True, exist_ok=True)
                         self._fail_item(item, exc)
                     if can_split and first < last and counts_info["expected_waybills"] > ADAPTIVE_SPLIT_ROW_THRESHOLD:
-                        parts = math.ceil(counts_info["expected_waybills"] / ADAPTIVE_TARGET_BATCH_ROWS)
+                        total_days = (dt.date.fromisoformat(last) - dt.date.fromisoformat(first)).days + 1
+                        max_parts = max(2, total_days // 2)
+                        parts = min(max_parts, math.ceil(counts_info["expected_waybills"] / ADAPTIVE_TARGET_BATCH_ROWS))
                         sub_ranges = _split_date_range(first, last, parts)
                         if len(sub_ranges) > 1:
                             self.log(f"[分批] 周期 {first} 至 {last} 共 {counts_info['expected_waybills']} 单，"
