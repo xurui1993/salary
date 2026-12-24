@@ -1114,6 +1114,22 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             from task_catalog import GENERATORS
             category = '来源' if config.get('task_kind') == 'generate' and description['dataset'] not in GENERATORS else '结果'
             directory = root / category / archive_component(description['city'])
+        elif config.get('task_kind') == 'generate':
+            from task_catalog import GENERATORS
+            target_dataset = config.get('generation_target')
+            is_target = (
+                description['dataset'] == target_dataset
+                if target_dataset
+                else description['dataset'] in GENERATORS
+            )
+            if not is_target:
+                city_raw = str(description.get('city') or '').strip()
+                city_folder = (
+                    '公共资料'
+                    if not city_raw or city_raw in (ALL_CITIES, '全量', '多城市', '多城市汇总')
+                    else archive_component(city_raw)
+                )
+                directory = root / '下载清单' / city_folder
         target = (Path(directory) / name).resolve()
         if not path.is_relative_to(root) or not target.is_relative_to(root) or not path.is_file():
             raise BillCollectionError("输出文件路径无效")
@@ -1690,8 +1706,9 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             return [publish(generated, root, description)]
         run_step([description], abnormal_riders_generate)
     def _build_multi_city_summaries():
-        # 全平台多城市下载完成后，按资料类型各自生成一份独立汇总表（保留所有单城文件）
-        if cancelled.is_set() or not files:
+        # 全平台多城市下载完成后，按资料类型各自生成一份独立汇总表（保留所有单城文件）。
+        # 业务报表生成任务（task_kind == 'generate'）有专属的多城市汇总流程，无需对中间源资料额外汇总。
+        if cancelled.is_set() or not files or config.get('task_kind') == 'generate':
             return
         from multi_city_summary import build_dataset_city_summary, collect_summary_groups
         from download_archive import LABELS as ARCHIVE_LABELS

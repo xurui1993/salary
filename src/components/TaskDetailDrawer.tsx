@@ -79,6 +79,7 @@ interface TaskDetailDrawerProps {
   onDownloadFile: (task: TaskDetailItem, file: TaskDetailItem['files'][number]) => void;
   onDownloadSources: (task: TaskDetailItem) => void;
   onShowDirectory: (task: TaskDetailItem) => void;
+  onShowManifestDirectory?: (task: TaskDetailItem) => void;
   onStopTask: (task: TaskDetailItem) => void;
   onArchiveOrRestore: (task: TaskDetailItem) => void;
   onPermanentDelete?: (task: TaskDetailItem) => void;
@@ -124,6 +125,7 @@ export function TaskDetailDrawer({
   onDownloadFile,
   onDownloadSources,
   onShowDirectory,
+  onShowManifestDirectory,
   onStopTask,
   onArchiveOrRestore,
   onPermanentDelete,
@@ -388,17 +390,30 @@ export function TaskDetailDrawer({
           </div>
         </dl>
 
-        {/* 5. 次级快捷操作条（目录 / 复核包 / 业务报表 / 核算联动 / 移出） */}
+        {/* 5. 次级快捷操作条（成品目录 / 下载清单目录 / 业务报表 / 核算联动 / 移出） */}
         <div className="tc-drawer__subactions">
           <button
             type="button"
             className="wbx-btn wbx-btn--sm"
             disabled={busy}
+            title="打开达标成品文件目录"
             onClick={() => onShowDirectory(task)}
           >
             <FolderOpen size={13} aria-hidden="true" />
-            <span>任务目录</span>
+            <span>成品目录</span>
           </button>
+          {onShowManifestDirectory && (
+            <button
+              type="button"
+              className="wbx-btn wbx-btn--sm"
+              disabled={busy}
+              title="打开按城市分层的下载清单与原始资料目录"
+              onClick={() => onShowManifestDirectory(task)}
+            >
+              <FolderOpen size={13} aria-hidden="true" />
+              <span>下载清单目录</span>
+            </button>
+          )}
           {task.status === 'success' && handoffs?.generate && onNavigateGenerate && (
             <button
               type="button"
@@ -660,11 +675,24 @@ export function TaskDetailDrawer({
               type="button"
               className="wbx-btn wbx-btn--sm"
               disabled={busy}
+              title="打开达标成品文件目录"
               onClick={() => onShowDirectory(task)}
             >
               <FolderOpen size={13} aria-hidden="true" />
-              <span>任务目录</span>
+              <span>成品目录</span>
             </button>
+            {onShowManifestDirectory && (
+              <button
+                type="button"
+                className="wbx-btn wbx-btn--sm"
+                disabled={busy}
+                title="打开按城市分层的下载清单与原始资料目录"
+                onClick={() => onShowManifestDirectory(task)}
+              >
+                <FolderOpen size={13} aria-hidden="true" />
+                <span>下载清单目录</span>
+              </button>
+            )}
           </div>
           <div className="pq-drawer__footer-right">
             {task.available_files > 1 && task.files.length > 1 ? (

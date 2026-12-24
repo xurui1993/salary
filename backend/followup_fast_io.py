@@ -1294,6 +1294,8 @@ def generate_abnormal_followup_fast(
             t_key = _team_key(team)
             act = activity.get((t_key, rider))
             days_cnt, orders_cnt, last_d = act if act is not None else (0, 0, None)
+            if not orders_cnt or orders_cnt <= 0:
+                continue
             if isinstance(orders_cnt, float) and orders_cnt.is_integer():
                 orders_cnt = int(orders_cnt)
             row[11] = int(days_cnt)

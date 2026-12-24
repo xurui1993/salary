@@ -163,21 +163,29 @@ def _refresh(run):
                       "error": errors, "cancelled": statuses.count("cancelled"),
                       "warnings": sum(1 for item in run["items"] if item.get("warning")),
                       "files": sum(not file.get("record_hidden") for file in run.get("files", []))}
-    progress = round(completed * 100 / len(statuses)) if statuses else 0
+    multi_city_summary = (
+        run.get("task_kind") == "generate"
+        and len(run.get("cities") or ()) > 1
+    )
+    item_cap = 85 if multi_city_summary else 100
+    progress = round(completed * item_cap / len(statuses)) if statuses else 0
     # 资料项全部结束后仍需合并多城市汇总，不能提前显示 100%。
     detail = run.get("summary_progress")
     if isinstance(detail, dict):
         stage = detail.get("stage")
         if stage == "completed":
-            progress = 100
+            progress = 99 if run.get("status") not in FINAL_STATUSES else 100
         elif stage in ("merging", "failed"):
             total, current = detail.get("total"), detail.get("current")
             valid = (type(total) is int and type(current) is int and total > 0)
             ratio = min(1.0, max(0.0, current / total)) if valid else 0
-            progress = 99 if stage == "failed" else min(99, 90 + round(9 * ratio))
+            base_pct = 86 if multi_city_summary else 90
+            progress = 99 if stage == "failed" else min(99, base_pct + round((99 - base_pct) * ratio))
     # 任务主状态尚未进入终态（如多城市运单/明细合并、发布归档阶段）时，进度上限锁定 99%，避免出现「100% 处理中」。
     if run.get("status") in {"queued", "running", "preparing", "waiting_login", "waiting_manual", "cancelling", "stopping"} and progress >= 100:
         progress = 99
+    if run.get("status") in FINAL_STATUSES:
+        progress = 100
     run["progress"] = progress
 
 
@@ -1323,8 +1331,16 @@ class DownloadManager:
             record = get_record(self,owner,run_id)
             if record['status'] not in FINAL_STATUSES:
                 raise DownloadSummaryPending('任务结束后发布结果')
-            selected = [f for f in record['files'] if f.get('available',True) and
-                        (record['kind'] != 'generate' or f['dataset'] in GENERATORS)]
+            target_dataset = record.get('generation_target')
+            if record['kind'] == 'generate':
+                allowed_datasets = (
+                    {target_dataset}
+                    if target_dataset
+                    else (set(record.get('datasets') or ()) & GENERATORS) or GENERATORS
+                )
+                selected = [f for f in record['files'] if f.get('available', True) and f['dataset'] in allowed_datasets]
+            else:
+                selected = [f for f in record['files'] if f.get('available', True)]
             if not selected:
                 raise DownloadNotFound('暂无可发布结果')
             entries=[]
@@ -1807,7 +1823,15 @@ class DownloadManager:
                 from workbook_policy import compression
                 with compression(6):
                     from binding_summary import build_binding_summaries
-                    summary_active = 'payment_binding' in summary_config['datasets'] and len(summary_config['cities']) > 1
+                    only_followup = (
+                        config.get('task_kind') == 'generate'
+                        and config.get('generation_target') == 'abnormal_followup'
+                    )
+                    summary_active = (
+                        'payment_binding' in summary_config['datasets']
+                        and len(summary_config['cities']) > 1
+                        and not only_followup
+                    )
                     has_payment_binding = any(
                         file.get('dataset') == 'payment_binding' and file.get('artifact_role') != 'summary'
                         for file in files
@@ -1820,6 +1844,7 @@ class DownloadManager:
                     want_monthly_summary = (
                         'rider_monthly' in summary_config.get('datasets', ())
                         and len(summary_config.get('cities', ())) > 1
+                        and not only_followup
                     )
                     platform_summaries = []
                     if want_binding_summary:
@@ -1919,21 +1944,26 @@ class DownloadManager:
                             files.append(self._file_entry(run, info, config))
                             log('[汇总] 多城市风神骑手月度UB账单已按城市生成子表')
                     else:
-                        for info in build_binding_summaries(run_dir, summary_config, files, current['items'], cancelled,
-                                                            report=log, progress=summary_progress):
-                            files.append(self._file_entry(run, info, config))
-                            log('[汇总] 多城市支付绑定已按月合并，成功城市明细与城市汇总已核对')
-                        summary_active = False
-                        summary_metrics['platforms'] = len(platform_summaries)
-                        if summary_reported:
-                            update_item({"_run_event": True, "status": "running", "phase": "summarizing",
-                                         "summary_progress": {"stage": "completed"}})
+                        if summary_active:
+                            for info in build_binding_summaries(run_dir, summary_config, files, current['items'], cancelled,
+                                                                report=log, progress=summary_progress):
+                                files.append(self._file_entry(run, info, config))
+                                log('[汇总] 多城市支付绑定已按月合并，成功城市明细与城市汇总已核对')
+                            summary_active = False
+                            summary_metrics['platforms'] = len(platform_summaries)
+                            if summary_reported:
+                                update_item({"_run_event": True, "status": "running", "phase": "summarizing",
+                                             "summary_progress": {"stage": "completed"}})
                         from abnormal_followup import build_followup_summaries
                         if want_followup_summary:
+                            update_item({"_run_event": True, "status": "running", "phase": "summarizing",
+                                         "summary_progress": {"stage": "merging", "current": 0, "total": 1}})
                             log("[汇总] 正在合并异常骑手跟进成品")
                             for info in build_followup_summaries(run_dir, summary_config, files, current['items'], cancelled):
                                 files.append(self._file_entry(run, info, config))
                                 log('[汇总] 多城市异常骑手跟进已按月合并')
+                            update_item({"_run_event": True, "status": "running", "phase": "summarizing",
+                                         "summary_progress": {"stage": "completed"}})
                         from rider_monthly_summary import build_rider_monthly_summaries
                         if want_monthly_summary:
                             log("[汇总] 正在合并多城市风神骑手月度UB账单成品")

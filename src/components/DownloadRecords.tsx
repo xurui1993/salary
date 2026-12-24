@@ -681,14 +681,17 @@ export function DownloadRecords({
     document.body.removeChild(ta);
   };
 
-  const showDirectory = async (r?: Task) => {
+  const showDirectory = async (r?: Task, scope: 'result' | 'manifest' = 'result') => {
     setError('');
     try {
       const openDirect = async (recordId?: string) => {
+        const body: Record<string, string> = {};
+        if (recordId) body.record_id = recordId;
+        if (scope === 'manifest') body.scope = 'manifest';
         const res = await api.current(`${API}/directory/open`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(recordId ? { record_id: recordId } : {}),
+          body: JSON.stringify(body),
           signal: AbortSignal.timeout(15000),
         });
         const data = await res.json().catch(() => ({}));
@@ -698,7 +701,7 @@ export function DownloadRecords({
       let result = await openDirect(r?.id);
       let fallbackRoot = false;
 
-      if (!result.ok && result.status === 404 && r?.id) {
+      if (!result.ok && result.status === 404 && r?.id && scope === 'result') {
         result = await openDirect(undefined);
         fallbackRoot = true;
       }
@@ -708,10 +711,11 @@ export function DownloadRecords({
         if (openedPath) {
           copyPathText(openedPath).catch(() => {});
         }
+        const dirLabel = scope === 'manifest' ? '下载清单目录' : '成品目录';
         pushToast(
           fallbackRoot
             ? `该任务尚无独立成品目录，已打开系统生成根目录${openedPath ? `（已复制路径：${openedPath}）` : ''}`
-            : `已打开本地结果目录${openedPath ? `（已复制路径：${openedPath}）` : ''}`,
+            : `已打开本地${dirLabel}${openedPath ? `（已复制路径：${openedPath}）` : ''}`,
         );
         return;
       }
@@ -719,8 +723,12 @@ export function DownloadRecords({
       // 非 Windows 主机或局域网访问无法直接唤起资源管理器时，静默复制目录路径并提示，不弹抽屉
       if (result.status === 400 || result.status === 403) {
         try {
+          const params = new URLSearchParams();
+          if (r && !fallbackRoot) params.set('record_id', r.id);
+          if (scope === 'manifest') params.set('scope', 'manifest');
+          const qs = params.toString();
           const infoRes = await api.current(
-            `${API}/directory${r && !fallbackRoot ? `?record_id=${encodeURIComponent(r.id)}` : ''}`,
+            `${API}/directory${qs ? `?${qs}` : ''}`,
             { signal: AbortSignal.timeout(10000) },
           );
           const info = await infoRes.json().catch(() => null);
@@ -1633,7 +1641,8 @@ export function DownloadRecords({
           onDownloadResult={downloadResult}
           onDownloadFile={(r, file) => void download(r, file)}
           onDownloadSources={r => void download(r, undefined, true)}
-          onShowDirectory={r => void showDirectory(r)}
+          onShowDirectory={r => void showDirectory(r, 'result')}
+          onShowManifestDirectory={r => void showDirectory(r, 'manifest')}
           onStopTask={stopTask}
           onArchiveOrRestore={r => setConfirm([r])}
           onPermanentDelete={r => openPermanentDelete([r])}

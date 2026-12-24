@@ -426,7 +426,7 @@ def stop_task(payload: dict, request: Request):
     return {'requested': True}
 
 
-def directory(request, record_id=None):
+def directory(request, record_id=None, scope='result'):
     from download_jobs import get_manager, configured_output_root
     from download_records import get_record
     user = require_account(request)
@@ -461,6 +461,18 @@ def directory(request, record_id=None):
         raise HTTPException(404, '任务目录不存在或不可访问') from None
     run_id = record_id if record_id != record['id'] and record_id in (record.get('member_ids') or ()) else record.get('action_run_id') or record['id']
     run_owner = manager.run_owner(run_id) if owner is None else owner
+    if scope == 'manifest':
+        try:
+            run_dir = manager._run_directory(run_owner, run_id)
+            if run_dir is not None and run_dir.is_dir():
+                for sub in ('下载清单', '原始资料'):
+                    candidate = run_dir / sub
+                    if candidate.is_dir():
+                        return candidate
+                return run_dir
+        except Exception:
+            pass
+        raise HTTPException(404, '下载清单目录尚未生成或已被移动')
     published = manager.deliveries.directory(record['id'])
     if published is not None and published.is_dir():
         return published
@@ -485,9 +497,11 @@ def directory(request, record_id=None):
 
 
 @router.get('/directory')
-def directory_info(request: Request, record_id: str | None = None):
-    path = directory(request, record_id)
-    return {'path': str(path), 'exists': path.is_dir(), 'can_open': bootstrap_allowed(request) and os.name == 'nt'}
+def directory_info(request: Request, record_id: str | None = None, scope: str = 'result'):
+    if scope not in ('result', 'manifest'):
+        raise HTTPException(400, '目录类型无效')
+    path = directory(request, record_id, scope=scope)
+    return {'path': str(path), 'exists': path.is_dir(), 'can_open': bootstrap_allowed(request) and os.name == 'nt', 'scope': scope}
 
 
 def _bring_explorer_to_front(path: Path):
@@ -569,11 +583,14 @@ def open_directory(payload: dict, request: Request):
     if not bootstrap_allowed(request):
         raise HTTPException(403, '仅运行本系统的电脑可以打开本机目录，请下载文件或复制共享路径')
     key = payload.get('record_id')
-    if set(payload) - {'record_id'}:
+    scope = payload.get('scope') or 'result'
+    if set(payload) - {'record_id', 'scope'}:
         raise HTTPException(400, '目录只能由任务编号定位，不能传入任意路径')
     if key is not None and not isinstance(key, str):
         raise HTTPException(400, '任务编号无效')
-    path = directory(request, key)
+    if scope not in ('result', 'manifest'):
+        raise HTTPException(400, '目录类型无效')
+    path = directory(request, key, scope=scope)
     if not path.is_dir():
         raise HTTPException(404, '目录尚未生成或已被移动')
     if os.name != 'nt':

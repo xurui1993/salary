@@ -12,6 +12,8 @@ export interface TaskDisplayRecord {
   start: string;
   end: string;
   status: string;
+  phase?: string | null;
+  progress?: number | null;
   created_at: string;
   updated_at?: string;
   elapsed_seconds?: number;

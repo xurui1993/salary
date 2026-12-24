@@ -563,6 +563,8 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const resumingRef = useRef(false);
   const [recoveryError, setRecoveryError] = useState<{ runId: string; message: string } | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const [showAllManifestRows, setShowAllManifestRows] = useState(false);
+  const [showAllKeyLogs, setShowAllKeyLogs] = useState(false);
   const [downloadingSummaryId, setDownloadingSummaryId] = useState('');
   const downloadingSummaryRef = useRef(false);
   const downloadControllers = useRef(new Set<AbortController>());
@@ -3764,23 +3766,40 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       </div>
     )}
 
-    {/* 资料下载与准备清单（平铺展示原始下载数据，无折叠组件；成品下载统一收口在抽屉右下角） */}
+    {/* 资料下载与准备清单（支持超长列表默认折叠前 30 条防卡顿；成品下载统一收口在抽屉右下角） */}
     {(() => {
       const allRunFiles = (selectedRun.files || []).filter((f: any) => !f.record_hidden);
+      const filesByScope = new Map<string, any[]>();
+      for (const f of allRunFiles) {
+        const key = `${f.city || ''}\u0001${f.dataset || ''}\u0001${f.start || ''}\u0001${f.end || ''}`;
+        const list = filesByScope.get(key);
+        if (list) list.push(f);
+        else filesByScope.set(key, [f]);
+      }
       const itemRows = (selectedRun.items || []).map((item: any, index: number) => {
-        const matchedFiles = allRunFiles.filter(
-          (f: any) => f.city === item.city && f.dataset === item.dataset && f.start === item.start && f.end === item.end,
-        );
-        return { kind: 'item' as const, key: `${itemKey(item)}-${index}`, item, matchedFiles };
+        const key = `${item.city || ''}\u0001${item.dataset || ''}\u0001${item.start || ''}\u0001${item.end || ''}`;
+        return { kind: 'item' as const, key: `${itemKey(item)}-${index}`, item, matchedFiles: filesByScope.get(key) || [] };
       });
       const showRawSources = rawSources.length > 0;
       const totalManifestRows = showRawSources ? rawSources.length : itemRows.length;
+      const MANIFEST_LIMIT = 30;
+      const visibleRawSources = showAllManifestRows ? rawSources : rawSources.slice(0, MANIFEST_LIMIT);
+      const visibleItemRows = showAllManifestRows ? itemRows : itemRows.slice(0, MANIFEST_LIMIT);
       if (totalManifestRows === 0) return null;
       return (
         <div className="pq-manifest-box">
           <div className="pq-manifest-head">
             <span className="pq-manifest-title">资料下载与准备清单（{totalManifestRows} 项）</span>
             <div className="flex items-center gap-1.5">
+              {totalManifestRows > MANIFEST_LIMIT && (
+                <button
+                  type="button"
+                  className={smallButton}
+                  onClick={() => setShowAllManifestRows(v => !v)}
+                >
+                  {showAllManifestRows ? `收起（仅显示前 ${MANIFEST_LIMIT} 项）` : `展开全部（${totalManifestRows} 项）`}
+                </button>
+              )}
               {activeRun ? (
                 <button type="button" className={smallButton} disabled={cancelling || ['cancelling', 'canceling'].includes(selectedRun.status)} onClick={() => void cancelDownload()}>
                   {cancelling ? <Loader2 size={12} className="animate-spin" /> : <Square size={12} />}停止
@@ -3805,7 +3824,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
               </thead>
               <tbody>
                 {showRawSources ? (
-                  rawSources.map(src => {
+                  visibleRawSources.map(src => {
                     const dlToken = `raw:${src.id}`;
                     return (
                       <tr key={src.id}>
@@ -3838,7 +3857,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                     );
                   })
                 ) : (
-                  itemRows.map(({ key, item, matchedFiles }) => {
+                  visibleItemRows.map(({ key, item, matchedFiles }) => {
                     const isOk = item.status === 'success';
                     const isFail = item.status === 'error' || item.status === 'interrupted';
                     const isSkip = item.status === 'cancelled';
@@ -3894,21 +3913,38 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       );
     })()}
 
-    {/* 精简关键节点日志 */}
-    {keyLogs.length > 0 && (
-      <div className="space-y-1.5">
-        <div className="text-[11px] font-medium text-[var(--wbx-text-muted)]">关键节点日志（{keyLogs.length} 条）</div>
-        <ol className="pq-compact-log-list">
-          {keyLogs.map((log, index) => (
-            <li key={index} className="pq-compact-log-item">
-              <span className="pq-compact-log-dot" aria-hidden="true" />
-              <time className="pq-compact-log-time tabular-nums">{displayTime(log.time).slice(-8)}</time>
-              <span className="pq-compact-log-text">{log.message}</span>
-            </li>
-          ))}
-        </ol>
-      </div>
-    )}
+    {/* 精简关键节点日志（默认展示最新 40 条防卡顿，支持展开全部） */}
+    {keyLogs.length > 0 && (() => {
+      const LOG_LIMIT = 40;
+      const visibleLogs = showAllKeyLogs ? keyLogs : keyLogs.slice(-LOG_LIMIT);
+      return (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-[11px] font-medium text-[var(--wbx-text-muted)]">
+              关键节点日志（{keyLogs.length} 条{!showAllKeyLogs && keyLogs.length > LOG_LIMIT ? `，当前显示最新 ${LOG_LIMIT} 条` : ''}）
+            </div>
+            {keyLogs.length > LOG_LIMIT && (
+              <button
+                type="button"
+                className="text-[11px] text-[var(--wbx-accent)] hover:underline"
+                onClick={() => setShowAllKeyLogs(v => !v)}
+              >
+                {showAllKeyLogs ? `收起至最新 ${LOG_LIMIT} 条` : `展开全部 ${keyLogs.length} 条`}
+              </button>
+            )}
+          </div>
+          <ol className="pq-compact-log-list">
+            {visibleLogs.map((log, index) => (
+              <li key={`${log.time}-${index}`} className="pq-compact-log-item">
+                <span className="pq-compact-log-dot" aria-hidden="true" />
+                <time className="pq-compact-log-time tabular-nums">{displayTime(log.time).slice(-8)}</time>
+                <span className="pq-compact-log-text">{log.message}</span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      );
+    })()}
   </div>;
 })()}
         </>}

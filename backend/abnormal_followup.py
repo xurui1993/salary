@@ -980,6 +980,21 @@ def _fengshen_bindings(ub_ws):
     return pairs
 
 
+def _drop_zero_order_rows(main_ws):
+    """剔除当月完单量为 0 或为空的骑手行，仅保留完单量 > 0 的骑手。"""
+    header = _main_header(main_ws)
+    orders_col = next((col for name, col in header.items() if name.endswith('完单量')), None)
+    if orders_col is None:
+        return 0
+    removed = 0
+    for row_index in range(main_ws.max_row, 3, -1):
+        val = _order_value(main_ws.cell(row=row_index, column=orders_col).value)
+        if val is None or val <= 0:
+            main_ws.delete_rows(row_index, 1)
+            removed += 1
+    return removed
+
+
 @measured('fill_abnormal')
 def _fill_abnormal_flag(main_ws, detail_ws, ub_ws, *, latest_day=...):
     """主表自动判定薪资/扣款方案绑定，并按四条口径写「是否异常骑手」「异常原因」。"""
@@ -1671,8 +1686,11 @@ def _legacy_generate_abnormal_followup(binding_file, ub_file, price_file, archiv
             progress(f'[异常骑手跟进] 主表已生成 {main_rows} 行'
                      f'（团队名称/骑手ID/骑手姓名来自骑手详情表，跨站分行）')
             matched_activity, detail_keys, invalid_dates = _fill_activity(main_ws, binding_book)
+            dropped_zero = _drop_zero_order_rows(main_ws)
             detail = (f'[异常骑手跟进] 主表活跃天/完单量/最后出勤日：匹配 {matched_activity} 行'
                       f'（详情有效骑手 {detail_keys} 人')
+            if dropped_zero:
+                detail += f'，已剔除完单量为 0 骑手 {dropped_zero} 行'
             if invalid_dates:
                 detail += f'，{invalid_dates} 行日期无法识别'
             progress(detail + '）')

@@ -136,17 +136,23 @@ export function computeTaskProgressMeta(task: {
   status: string;
   completed_items: number;
   total_items: number;
+  progress?: number | null;
 }) {
   const isActive = TASK_CENTER_ACTIVE_STATUSES.has(task.status);
   const hasTotal = task.total_items > 0;
-  const pct = hasTotal
-    ? Math.max(0, Math.min(100, Math.round((task.completed_items / task.total_items) * 100)))
-    : isActive
-      ? task.status === 'queued'
-        ? 14
-        : 46
-      : null;
-  const indeterminate = isActive && (!hasTotal || task.completed_items === 0);
+  const hasBackendProgress = typeof task.progress === 'number' && Number.isFinite(task.progress);
+  let pct: number | null;
+  if (hasBackendProgress && isActive) {
+    pct = Math.max(0, Math.min(99, Math.round(task.progress as number)));
+  } else if (hasTotal) {
+    const raw = Math.max(0, Math.min(100, Math.round((task.completed_items / task.total_items) * 100)));
+    pct = isActive ? Math.min(99, raw) : raw;
+  } else if (isActive) {
+    pct = task.status === 'queued' ? 14 : 46;
+  } else {
+    pct = null;
+  }
+  const indeterminate = isActive && (!hasTotal || (task.completed_items === 0 && (!hasBackendProgress || (task.progress ?? 0) === 0)));
   return { isActive, hasTotal, pct, indeterminate };
 }
 
