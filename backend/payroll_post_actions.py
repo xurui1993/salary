@@ -227,6 +227,97 @@ class ExcludeProblemsPayload(BaseModel):
     content_base64: str
 
 
+def _sync_review_summary_after_refresh(
+    folder: Path,
+    state: dict,
+    queue,
+    task_id: str,
+    run_id: str,
+    targets: list[str],
+    backup_name: str,
+    total_seconds: float,
+    price_stats: dict | None,
+    binding_stats: dict | None,
+) -> None:
+    """将本次数据重刷的变更记录与最新异常指标同步回写到复核摘要（review_summary）与队列状态。"""
+    import datetime as _dt
+    from payroll_inputs import public, save
+
+    result_obj = state.get('result')
+    if not isinstance(result_obj, dict):
+        return
+    review = result_obj.get('review_summary')
+    if not isinstance(review, dict):
+        return
+
+    metrics = review.get('metrics') if isinstance(review.get('metrics'), list) else []
+    issues = review.get('issues') if isinstance(review.get('issues'), list) else []
+
+    if price_stats is not None and isinstance(price_stats.get('remaining_no_price_riders'), int):
+        rem_no_price = int(price_stats['remaining_no_price_riders'])
+        for m in metrics:
+            if isinstance(m, dict) and m.get('key') == 'no_price':
+                m['value'] = rem_no_price
+        if rem_no_price == 0:
+            review['no_price_details'] = []
+            review['issues'] = [
+                iss for iss in issues
+                if not (isinstance(iss, dict) and (iss.get('code') in ('no_price', 'no_price_records') or '无单价' in str(iss.get('label') or '')))
+            ]
+            issues = review['issues']
+
+    if binding_stats is not None and isinstance(binding_stats.get('remaining_unbound_details'), list):
+        rem_unbound_rows = binding_stats['remaining_unbound_details']
+        rem_unbound = len(rem_unbound_rows)
+        review['unbound_details'] = rem_unbound_rows
+        for m in metrics:
+            if isinstance(m, dict) and m.get('key') == 'unbound':
+                m['value'] = rem_unbound
+        if rem_unbound == 0:
+            review['issues'] = [
+                iss for iss in issues
+                if not (isinstance(iss, dict) and (iss.get('code') in ('unbound', 'unbound_records') or '未绑定' in str(iss.get('label') or '')))
+            ]
+
+    history = review.get('refresh_history')
+    if not isinstance(history, list):
+        history = []
+
+    entry = {
+        'run_id': run_id,
+        'time': _dt.datetime.now(_dt.timezone(_dt.timedelta(hours=8))).isoformat(timespec='seconds'),
+        'targets': list(targets),
+        'backup_name': backup_name,
+        'elapsed_seconds': total_seconds,
+    }
+    if price_stats is not None:
+        entry['price'] = {
+            'riders_filled': int(price_stats.get('riders_filled') or 0),
+            'daily_filled': int(price_stats.get('daily_filled') or 0),
+            'riders_adjusted': int(price_stats.get('riders_adjusted') or 0),
+            'daily_adjusted': int(price_stats.get('daily_adjusted') or 0),
+            'remaining_no_price_riders': int(price_stats.get('remaining_no_price_riders') or 0),
+            'changed_riders': list(price_stats.get('changed_riders') or [])[:80],
+            'changed_riders_total': int(price_stats.get('changed_riders_total') or len(price_stats.get('changed_riders') or [])),
+        }
+    if binding_stats is not None:
+        entry['binding'] = {
+            'binding_improved': int(binding_stats.get('binding_improved') or 0),
+            'binding_changed': int(binding_stats.get('binding_changed') or 0),
+            'remaining_unbound': int(binding_stats.get('remaining_unbound') or 0),
+            'changed_bindings': list(binding_stats.get('changed_bindings') or [])[:80],
+            'changed_bindings_total': int(binding_stats.get('changed_bindings_total') or len(binding_stats.get('changed_bindings') or [])),
+        }
+
+    history.insert(0, entry)
+    review['refresh_history'] = history[:20]
+    save(folder, state)
+    try:
+        queue._update(task_id, {'preparation': public(state)})
+    except Exception:
+        pass
+
+
 @router.post('/{key}/refresh-price')
 async def refresh_payroll_price(
     key: str,
@@ -235,6 +326,23 @@ async def refresh_payroll_price(
     require_permission(request, 'payroll')
     from payroll_queue import identity
     from tasks import run_raise_price_gen
+
+    targets = ['price', 'binding']
+    try:
+        raw_body = await request.body()
+        if raw_body and raw_body.strip():
+            payload = json.loads(raw_body.decode('utf-8'))
+            if isinstance(payload, dict) and isinstance(payload.get('targets'), list):
+                cleaned = [t for t in payload['targets'] if t in ('price', 'binding')]
+                if cleaned:
+                    targets = list(dict.fromkeys(cleaned))
+    except Exception:
+        pass
+
+    do_price = 'price' in targets
+    do_binding = 'binding' in targets
+    target_labels = [lbl for flag, lbl in ((do_price, '单价'), (do_binding, '支付绑定')) if flag]
+    scope_desc = ' + '.join(target_labels)
 
     wid, owner = identity(request)
     try:
@@ -249,7 +357,7 @@ async def refresh_payroll_price(
     run_id = queue.start_post_action(
         task['id'],
         'refresh_price',
-        '正在拉取新蓝橙最新价格档案…',
+        f'正在执行数据重刷（{scope_desc}）…',
     )
 
     def _clean_log_text(text: str) -> str:
@@ -257,7 +365,7 @@ async def refresh_payroll_price(
 
     import time as _time
     total_started = _time.perf_counter()
-    tmp_dir = Path(tempfile.mkdtemp(prefix='payroll_price_refresh_'))
+    tmp_dir = Path(tempfile.mkdtemp(prefix='payroll_data_refresh_'))
     try:
         try:
             _assert_workbook_writable(salary_path)
@@ -270,88 +378,152 @@ async def refresh_payroll_price(
             )
             raise HTTPException(code, err_msg) from None
 
-        try:
-            queue.update_post_action(task['id'], 'refresh_price', run_id, progress=15, action='正在拉取新蓝橙价格档案…')
-            fetch_started = _time.perf_counter()
-            price_path = await asyncio.to_thread(_fetch_latest_mdr_price_file, plan, tmp_dir)
-            fetch_seconds = round(max(0.0, _time.perf_counter() - fetch_started), 2)
-        except SourceAuthenticationRequired as exc:
-            err_msg = str(exc) or '新蓝橙登录已失效，请先登录新蓝橙后再试'
-            queue.finish_post_action(
-                task['id'], 'refresh_price', run_id, 'error', err_msg,
-                action='需重新登录新蓝橙', log_text=f'拉取失败：{err_msg}', log_level='ERROR',
-            )
-            raise HTTPException(401, err_msg) from None
-        except (BillCollectionError, SourceError) as exc:
-            err_msg = str(exc)
-            queue.finish_post_action(
-                task['id'], 'refresh_price', run_id, 'error', err_msg,
-                action='拉取价格档案失败', log_text=f'拉取失败：{err_msg}', log_level='ERROR',
-            )
-            raise HTTPException(409, err_msg) from None
-        except Exception as exc:
-            err_msg = str(exc) or '拉取新蓝橙价格档案时发生异常'
-            queue.finish_post_action(
-                task['id'], 'refresh_price', run_id, 'error', err_msg,
-                action='价格重刷异常', log_text=f'拉取失败：{err_msg}', log_level='ERROR',
-            )
-            raise HTTPException(500, err_msg) from None
-
-        queue.update_post_action(
-            task['id'], 'refresh_price', run_id,
-            progress=35,
-            action='正在比对并更新工资表单价…',
-            log={'text': f'已拉取新蓝橙最新价格档案（{city} · {months_label}，耗时 {fetch_seconds:.1f}s）', 'level': 'INFO'},
-        )
-
         working_copy = tmp_dir / salary_path.name
         shutil.copy2(salary_path, working_copy)
 
-        def _on_gen_log(text: str, level: str) -> None:
+        all_logs: list[dict] = []
+        price_stats: dict | None = None
+        binding_stats: dict | None = None
+        fetch_seconds = 0.0
+        binding_fetch_seconds = 0.0
+        summary_parts: list[str] = []
+
+        def _on_sub_log(text: str, level: str = 'INFO') -> None:
             clean = _clean_log_text(text)
             if clean:
+                all_logs.append({'text': clean, 'level': level})
                 queue.update_post_action(task['id'], 'refresh_price', run_id, log={'text': clean, 'level': level})
 
-        def _on_gen_progress(val: float, text: str) -> None:
-            pct = 35 + int(round(val * 55))
+        # 1. 单价重刷
+        if do_price:
+            try:
+                queue.update_post_action(task['id'], 'refresh_price', run_id, progress=12, action='正在拉取新蓝橙价格档案…')
+                fetch_started = _time.perf_counter()
+                price_path = await asyncio.to_thread(_fetch_latest_mdr_price_file, plan, tmp_dir)
+                fetch_seconds = round(max(0.0, _time.perf_counter() - fetch_started), 2)
+            except SourceAuthenticationRequired as exc:
+                err_msg = str(exc) or '新蓝橙登录已失效，请先登录新蓝橙后再试'
+                queue.finish_post_action(
+                    task['id'], 'refresh_price', run_id, 'error', err_msg,
+                    action='需重新登录新蓝橙', log_text=f'拉取失败：{err_msg}', log_level='ERROR',
+                )
+                raise HTTPException(401, err_msg) from None
+            except (BillCollectionError, SourceError) as exc:
+                err_msg = str(exc)
+                queue.finish_post_action(
+                    task['id'], 'refresh_price', run_id, 'error', err_msg,
+                    action='拉取价格档案失败', log_text=f'拉取失败：{err_msg}', log_level='ERROR',
+                )
+                raise HTTPException(409, err_msg) from None
+            except Exception as exc:
+                err_msg = str(exc) or '拉取新蓝橙价格档案时发生异常'
+                queue.finish_post_action(
+                    task['id'], 'refresh_price', run_id, 'error', err_msg,
+                    action='单价重刷异常', log_text=f'拉取失败：{err_msg}', log_level='ERROR',
+                )
+                raise HTTPException(500, err_msg) from None
+
             queue.update_post_action(
                 task['id'], 'refresh_price', run_id,
-                progress=pct,
-                action=text or '正在比对并更新工资表单价…',
+                progress=28,
+                action='正在比对并更新工资表单价…',
+                log={'text': f'已拉取新蓝橙最新价格档案（{city} · {months_label}，耗时 {fetch_seconds:.1f}s）', 'level': 'INFO'},
             )
 
-        ok, message, logs, gen_stats = await _collect_sse_generator_in_thread(
-            lambda: run_raise_price_gen(str(working_copy), str(price_path)),
-            on_log=_on_gen_log,
-            on_progress=_on_gen_progress,
-        )
-        if not ok:
-            err_msg = message or '兼职价格重刷未完成，请检查价格档案与工资表结构'
-            queue.finish_post_action(
-                task['id'], 'refresh_price', run_id, 'error', err_msg,
-                action='价格重刷未完成', log_text=f'重刷未完成：{err_msg}', log_level='ERROR',
+            def _on_gen_progress(val: float, text: str) -> None:
+                base = 28
+                span = 30 if do_binding else 62
+                pct = base + int(round(val * span))
+                queue.update_post_action(
+                    task['id'], 'refresh_price', run_id,
+                    progress=pct,
+                    action=text or '正在比对并更新工资表单价…',
+                )
+
+            ok, message, logs, gen_stats = await _collect_sse_generator_in_thread(
+                lambda: run_raise_price_gen(str(working_copy), str(price_path)),
+                on_log=_on_sub_log,
+                on_progress=_on_gen_progress,
             )
-            raise HTTPException(400, err_msg)
+            if not ok:
+                err_msg = message or '单价重刷未完成，请检查价格档案与工资表结构'
+                queue.finish_post_action(
+                    task['id'], 'refresh_price', run_id, 'error', err_msg,
+                    action='单价重刷未完成', log_text=f'重刷未完成：{err_msg}', log_level='ERROR',
+                )
+                raise HTTPException(400, err_msg)
+            price_stats = {**(gen_stats or {}), 'fetch_seconds': fetch_seconds}
+            if message:
+                summary_parts.append(message)
+
+        # 2. 支付绑定重刷
+        if do_binding:
+            from payroll_binding_refresh import apply_binding_dataframe_to_workbook, fetch_latest_binding_dataframe
+
+            queue.update_post_action(
+                task['id'], 'refresh_price', run_id,
+                progress=62 if do_price else 20,
+                action='正在刷新商翼/风神最新支付绑定…',
+                log={'text': '开始实时刷新支付绑定（商翼强制重拉，风神员工档案复用 24h 缓存）…', 'level': 'INFO'},
+            )
+            try:
+                binding_df, binding_fetch_seconds = await asyncio.to_thread(
+                    fetch_latest_binding_dataframe, plan, tmp_dir, owner, _on_sub_log,
+                )
+                queue.update_post_action(
+                    task['id'], 'refresh_price', run_id,
+                    progress=85,
+                    action='正在回写工资表支付绑定并核对变更…',
+                )
+                binding_stats = await asyncio.to_thread(
+                    apply_binding_dataframe_to_workbook, working_copy, binding_df, _on_sub_log,
+                )
+                binding_stats['fetch_seconds'] = binding_fetch_seconds
+                summary_parts.append(
+                    f"支付绑定更新 {binding_stats['binding_changed']} 人（转正 {binding_stats['binding_improved']} 人，剩余未绑 {binding_stats['remaining_unbound']} 人）"
+                )
+            except SourceAuthenticationRequired as exc:
+                err_msg = str(exc) or '平台登录已失效，请重新认证后再试'
+                queue.finish_post_action(
+                    task['id'], 'refresh_price', run_id, 'error', err_msg,
+                    action='需重新登录平台', log_text=f'绑定刷新失败：{err_msg}', log_level='ERROR',
+                )
+                raise HTTPException(401, err_msg) from None
+            except Exception as exc:
+                err_msg = str(exc) or '刷新支付绑定时发生异常'
+                queue.finish_post_action(
+                    task['id'], 'refresh_price', run_id, 'error', err_msg,
+                    action='支付绑定重刷失败', log_text=f'绑定刷新失败：{err_msg}', log_level='ERROR',
+                )
+                raise HTTPException(409 if isinstance(exc, (BillCollectionError, SourceError, ValueError)) else 500, err_msg) from None
 
         queue.update_post_action(task['id'], 'refresh_price', run_id, progress=95, action='正在备份原成品并回写工资表…')
-        backup_path = _backup_workbook(folder, salary_path, 'price')
+        backup_path = _backup_workbook(folder, salary_path, 'refresh')
         shutil.copy2(working_copy, salary_path)
         _sync_delivery_artifact(store, task_key, salary_path)
 
         total_seconds = round(max(0.0, _time.perf_counter() - total_started), 2)
         final_stats = {
-            **(gen_stats or {}),
-            'fetch_seconds': fetch_seconds,
+            **(price_stats or {}),
+            **(binding_stats or {}),
+            'targets': targets,
+            'fetch_seconds': round(fetch_seconds + binding_fetch_seconds, 2),
+            'price_fetch_seconds': fetch_seconds,
+            'binding_fetch_seconds': binding_fetch_seconds,
             'total_seconds': total_seconds,
             'city': city,
             'months': months_label,
         }
-        summary_text = f'{message}（总耗时 {total_seconds:.1f}s，原版已备份为 {backup_path.name}）' if message else (
-            f'价格重刷完成（总耗时 {total_seconds:.1f}s，原版已备份为 {backup_path.name}）'
+        _sync_review_summary_after_refresh(
+            folder, state, queue, task['id'], run_id, targets, backup_path.name,
+            total_seconds, price_stats, binding_stats,
         )
+
+        body_summary = '；'.join(summary_parts) if summary_parts else f'数据重刷（{scope_desc}）完成'
+        summary_text = f'{body_summary}（总耗时 {total_seconds:.1f}s，原版已备份为 {backup_path.name}）'
         queue.finish_post_action(
             task['id'], 'refresh_price', run_id, 'completed', summary_text,
-            action='价格重刷已完成', backup_name=backup_path.name,
+            action=f'数据重刷已完成（{scope_desc}）', backup_name=backup_path.name,
             stats=final_stats,
         )
         return {
@@ -360,7 +532,7 @@ async def refresh_payroll_price(
             'backup_name': backup_path.name,
             'updated_file': salary_path.name,
             'stats': final_stats,
-            'logs': logs,
+            'logs': all_logs,
         }
     except HTTPException:
         raise
@@ -368,7 +540,7 @@ async def refresh_payroll_price(
         code, err_msg = _format_post_action_error(exc, salary_path)
         queue.finish_post_action(
             task['id'], 'refresh_price', run_id, 'error', err_msg,
-            action='目标工资表被占用' if code == 409 else '价格重刷失败',
+            action='目标工资表被占用' if code == 409 else '数据重刷失败',
             log_text=f'回写失败：{err_msg}', log_level='ERROR',
         )
         raise HTTPException(code, err_msg) from None

@@ -1371,7 +1371,7 @@ def generate_abnormal_followup_fast(
                 ws_map[tmpl_title] = wb.add_worksheet(real_title)
 
             main_headers = _write_main_xlsx(wb, ws_map["10月异常骑手跟进表"], main_rows, month, col_center_fmt)
-            entries = _write_guide_xlsx(wb, ws_map["说明"], main_rows, main_headers, city, month)
+            entries = _extract_analysis_entries(main_rows, main_headers, month)
             station_cnt = _write_analysis_xlsx(wb, ws_map["分析表"], entries, month, False, col_center_fmt)
 
             for tmpl_key, src_pack in (
@@ -1419,7 +1419,6 @@ def generate_abnormal_followup_fast(
 def build_followup_summaries_fast(root, config, files, items, cancelled):
     from abnormal_followup import (
         ANALYSIS_FIELD,
-        GUIDE_FIELD,
         UB_HEADER_ROWS,
         _SUMMARY_HEADER_ROWS,
         _checkpoint,
@@ -1542,7 +1541,7 @@ def build_followup_summaries_fast(root, config, files, items, cancelled):
                 ws_map[_sheet_suffix(real_title)] = wb.add_worksheet(real_title)
 
             main_headers = _write_main_xlsx(wb, ws_map["异常骑手跟进表"], combined_main, month, col_center_fmt)
-            entries = _write_guide_xlsx(wb, ws_map[GUIDE_FIELD], combined_main, main_headers, "多城市汇总", month)
+            entries = _extract_analysis_entries(combined_main, main_headers, month)
             _write_analysis_xlsx(wb, ws_map[ANALYSIS_FIELD], entries, month, True, col_center_fmt)
 
             for sfx in sub_suffixes:

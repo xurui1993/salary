@@ -417,6 +417,81 @@ def collect_notice_rows(session, spec, start, end,
                     continue
                 notice_attachments.append((notice, attachments))
 
+        # 1.5 按附件名/通知标题显式日期预筛，避免下载明显在周期外的旧附件：
+        # - 周通知「骑手订单明细」：按显式区间 YYYY.MM.DD-YYYY.MM.DD 预筛
+        # - 日通知「骑手出勤明细」：按附件名中明确的 _YYYYMMDD.xlsx 预筛，前后保留 ±2 天安全余量防延迟推送误杀
+        def _parse_explicit_date_range(text: str, ref_start: date, ref_end: date):
+            m = re.search(
+                r'(?:(?P<y1>20\d{2})\.)?(?P<m1>\d{1,2})\.(?P<d1>\d{1,2})\s*[-~至—]\s*(?:(?P<y2>20\d{2})\.)?(?P<m2>\d{1,2})\.(?P<d2>\d{1,2})',
+                str(text or ''),
+            )
+            if not m:
+                return None
+            try:
+                m1, d1 = int(m.group('m1')), int(m.group('d1'))
+                m2, d2 = int(m.group('m2')), int(m.group('d2'))
+                y1 = int(m.group('y1')) if m.group('y1') else ref_start.year
+                y2 = int(m.group('y2')) if m.group('y2') else y1
+                if not m.group('y1') and not m.group('y2'):
+                    # 处理跨年边界（如核算 2027-01，附件为 12.25-12.31 或 12.28-1.3）
+                    if m1 == 12 and ref_start.month == 1:
+                        y1 = ref_start.year - 1
+                        y2 = ref_start.year if m2 == 1 else y1
+                    elif m1 == 1 and ref_end.month == 12:
+                        y1 = ref_end.year + 1
+                        y2 = y1
+                    elif m2 < m1:
+                        y2 = y1 + 1
+                a_start = date(y1, m1, d1)
+                a_end = date(y2, m2, d2)
+                if a_end < a_start:
+                    return None
+                return a_start, a_end
+            except ValueError:
+                return None
+
+        def _parse_attachment_compact_date(file_name: str):
+            m = re.search(r'_(20\d{2})(\d{2})(\d{2})\.xlsx', str(file_name or ''))
+            if not m:
+                return None
+            try:
+                return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+            except ValueError:
+                return None
+
+        is_order_detail_spec = spec.get('notice_keyword') == '骑手订单明细'
+        is_attendance_spec = spec.get('label') == '骑手出勤明细'
+        prefilter_by_name = (is_order_detail_spec or is_attendance_spec) and (not all_dates)
+        att_margin = timedelta(days=2)
+        filtered_notice_attachments = []
+        pre_skipped_files = 0
+        for notice, attachments in notice_attachments:
+            if not prefilter_by_name:
+                filtered_notice_attachments.append((notice, attachments))
+                continue
+            kept = []
+            for att in attachments:
+                if is_order_detail_spec:
+                    rng = (
+                        _parse_explicit_date_range(att.get('fileName', ''), start, end)
+                        or _parse_explicit_date_range(notice.get('title', ''), start, end)
+                    )
+                    if rng is not None and (rng[1] < start or rng[0] > end):
+                        pre_skipped_files += 1
+                        continue
+                elif is_attendance_spec:
+                    att_dt = _parse_attachment_compact_date(att.get('fileName', ''))
+                    if att_dt is not None and (att_dt < start - att_margin or att_dt > end + att_margin):
+                        pre_skipped_files += 1
+                        continue
+                kept.append(att)
+            if kept:
+                filtered_notice_attachments.append((notice, kept))
+        if pre_skipped_files:
+            log('[预筛] 按附件名日期跳过 {} 个不在 {} 至 {} 范围内的历史附件'.format(
+                pre_skipped_files, start.isoformat(), end.isoformat()))
+        notice_attachments = filtered_notice_attachments
+
         # 2. 并发下载并解析全部命中附件（公网 S3 直链 + calamine 解析），随后严格按通知发布顺序合并去重
         flat_tasks = [
             (n_idx, a_idx, notice, attachment)
@@ -446,13 +521,29 @@ def collect_notice_rows(session, spec, start, end,
             for n_idx, a_idx, attachment, rows_header, rows in parsed_items:
                 parsed_by_notice.setdefault(n_idx, []).append((a_idx, attachment, rows_header, rows))
 
+        audit_stats = {
+            'scanned_notices': len(notices),
+            'skipped_no_attachment_notices': skipped_notices,
+            'pre_skipped_attachments': pre_skipped_files,
+            'downloaded_attachments': len(flat_tasks),
+            'merged_attachments': 0,
+            'out_of_range_attachments': 0,
+            'invalid_attachments': [],
+        }
+
         for n_idx, (notice, _attachments) in enumerate(notice_attachments):
             if cancelled is not None and cancelled.is_set():
                 raise LighthouseError('{}已取消'.format(label))
+            notice_title = str(notice.get('title') or '').strip()
             notice_rows = {}
             for _a_idx, attachment, rows_header, rows in sorted(parsed_by_notice.get(n_idx, []), key=lambda x: x[0]):
                 if spec['date_column'] not in rows_header or spec['rider_column'] not in rows_header:
                     log('[跳过] {}（附件缺少关键列）'.format(attachment['fileName']))
+                    audit_stats['invalid_attachments'].append({
+                        'notice': notice_title,
+                        'file': attachment['fileName'],
+                        'reason': '缺少关键列（{} / {}）'.format(spec['date_column'], spec['rider_column']),
+                    })
                     continue
                 local_date_index = rows_header.index(spec['date_column'])
                 in_range = [
@@ -463,7 +554,9 @@ def collect_notice_rows(session, spec, start, end,
                 ]
                 if not in_range:
                     log('[跳过] {}（附件数据日期不在范围内）'.format(attachment['fileName']))
+                    audit_stats['out_of_range_attachments'] += 1
                     continue
+                audit_stats['merged_attachments'] += 1
                 if header is None:
                     header = list(rows_header)
                     if spec['date_column'] not in header or spec['rider_column'] not in header:
@@ -512,7 +605,205 @@ def collect_notice_rows(session, spec, start, end,
                    for row in merged[key]]
     else:
         records = [merged[key] for key in sorted(merged, key=lambda item: (item[0], item[1]))]
+    if coverage is not None:
+        _populate_notice_review_summary(
+            coverage, header, records, spec, start, end, audit_stats, allow_leading_gap=all_dates
+        )
     return header, records
+
+
+def _choose_preferred_site_name(names):
+    """同一站点id下优先归属后缀/含「店」的站点名（如 小象超市-万丰店-SZ0318），否则取最新名称。"""
+    cleaned = [str(n).strip() for n in names if str(n or '').strip()]
+    if not cleaned:
+        return '—'
+    for candidate in reversed(cleaned):
+        if '店-' in candidate or candidate.endswith('店'):
+            return candidate
+    for candidate in reversed(cleaned):
+        if '店' in candidate:
+            return candidate
+    return cleaned[-1]
+
+
+def _populate_notice_review_summary(coverage, header, records, spec, start, end, audit_stats, allow_leading_gap=False):
+    """基于合并后的明细生成结构化复核摘要（按站点id归并，统一归属*店名称）。"""
+    label = spec.get('label') or '通知附件'
+    date_idx = header.index(spec['date_column']) if spec['date_column'] in header else None
+    site_id_idx = next((i for i, h in enumerate(header) if h in ('站点id', '站点ID', '门店id', '门店ID')), None)
+    site_name_idx = next((i for i, h in enumerate(header) if h in ('站点名称', '门店名称', '配送站点name', '团队名称')), None)
+
+    expected_start = (coverage.get('first') if allow_leading_gap and coverage.get('first') else start)
+    expected_days = []
+    cur = expected_start
+    while cur <= end:
+        expected_days.append(cur)
+        cur += timedelta(days=1)
+    expected_set = set(expected_days)
+    total_expected_days = len(expected_days)
+
+    def _parse_any_date(val):
+        if val is None:
+            return None
+        if isinstance(val, datetime):
+            return val.date()
+        if isinstance(val, date):
+            return val
+        parsed = spec['date_parser'](val)
+        if parsed is not None:
+            return parsed
+        text = str(val).strip()
+        if len(text) >= 10:
+            try:
+                return date.fromisoformat(text[:10])
+            except ValueError:
+                pass
+        return None
+
+    global_dates = set()
+    by_site = {}
+    site_names_seen = {}
+    for row in records:
+        parsed_dt = _parse_any_date(row[date_idx]) if (date_idx is not None and date_idx < len(row)) else None
+        if parsed_dt is not None:
+            global_dates.add(parsed_dt)
+        sid = str(row[site_id_idx] or '').strip() if (site_id_idx is not None and site_id_idx < len(row)) else ''
+        sname = str(row[site_name_idx] or '').strip() if (site_name_idx is not None and site_name_idx < len(row)) else ''
+        key = sid or sname
+        if not key:
+            continue
+        if parsed_dt is not None:
+            by_site.setdefault(key, set()).add(parsed_dt)
+        if sname:
+            names_list = site_names_seen.setdefault(key, [])
+            if not names_list or names_list[-1] != sname:
+                names_list.append(sname)
+
+    missing_site_rows = []
+    for key, covered_dates in by_site.items():
+        miss = sorted(expected_set - covered_dates)
+        if not miss:
+            continue
+        preferred_name = _choose_preferred_site_name(site_names_seen.get(key) or [key])
+        missing_site_rows.append((
+            len(miss),
+            key,
+            [
+                key if site_id_idx is not None else '—',
+                preferred_name,
+                '{}/{}'.format(len(covered_dates & expected_set), total_expected_days),
+                len(miss),
+                _missing_text(miss, reference=expected_start, compact=True),
+            ],
+        ))
+    missing_site_rows.sort(key=lambda item: (-item[0], item[1]))
+    site_gap_table_rows = [item[2] for item in missing_site_rows]
+
+    global_missing = sorted(expected_set - global_dates)
+    invalid_atts = list(audit_stats.get('invalid_attachments') or [])
+    has_issue = bool(global_missing or site_gap_table_rows or invalid_atts)
+
+    notes = []
+    if global_missing:
+        notes.append('全局缺失 {} 天：{}'.format(len(global_missing), _missing_text(global_missing, reference=expected_start, compact=True)))
+    if site_gap_table_rows:
+        sample = '、'.join('{}（缺{}天）'.format(r[1], r[3]) for r in site_gap_table_rows[:5])
+        if len(site_gap_table_rows) > 5:
+            sample += ' 等{}个站点'.format(len(site_gap_table_rows))
+        notes.append('共 {} 个站点存在日期缺失：{}（经核查源附件未包含对应日期记录，系平台未推送或站点未营业）'.format(
+            len(site_gap_table_rows), sample))
+    if invalid_atts:
+        notes.append('有 {} 个通知附件因缺少关键列被跳过，请核查附件溯源明细'.format(len(invalid_atts)))
+    if not notes:
+        notes.append('所选周期内全部 {} 个站点、{} 天数据完整，无缺失日期与异常跳过附件。'.format(
+            len(by_site), total_expected_days))
+
+    metrics = [
+        {
+            'key': 'date_coverage',
+            'label': '全局覆盖天数',
+            'value': '{}/{}'.format(len(global_dates & expected_set), total_expected_days),
+            'unit': '天',
+            'tone': 'warn' if global_missing else 'ok',
+            'note': '账期 {} 至 {}'.format(expected_start.isoformat(), end.isoformat()),
+        },
+        {
+            'key': 'total_sites',
+            'label': '覆盖站点数',
+            'value': len(by_site),
+            'unit': '个',
+            'tone': 'default',
+            'note': '按站点ID归并（统一归属「店」后缀名称）',
+        },
+        {
+            'key': 'missing_sites',
+            'label': '缺日站点数',
+            'value': len(site_gap_table_rows),
+            'unit': '个',
+            'tone': 'warn' if site_gap_table_rows else 'ok',
+            'note': '存在单站日期缺口的站点数量',
+        },
+        {
+            'key': 'total_rows',
+            'label': '有效明细行数',
+            'value': len(records),
+            'unit': '行',
+            'tone': 'default',
+            'note': '已按通知发布顺序去重合并，无补空行',
+        },
+        {
+            'key': 'merged_attachments',
+            'label': '入表附件 / 扫描通知',
+            'value': '{}/{}'.format(audit_stats.get('merged_attachments', 0), audit_stats.get('scanned_notices', 0)),
+            'unit': '份',
+            'tone': 'default',
+            'note': '预筛跳过 {} 份，范围外跳过 {} 份'.format(
+                audit_stats.get('pre_skipped_attachments', 0),
+                audit_stats.get('out_of_range_attachments', 0),
+            ),
+        },
+        {
+            'key': 'invalid_attachments',
+            'label': '异常跳过附件',
+            'value': len(invalid_atts),
+            'unit': '份',
+            'tone': 'danger' if invalid_atts else 'ok',
+            'note': '缺少关键日期/骑手列的异常附件数',
+        },
+    ]
+
+    tables = [
+        {
+            'key': 'site_date_gaps',
+            'title': '站点日期缺失明细',
+            'description': '按站点ID归并统计（优先展示「店」后缀名称），用于核查平台漏推送或站点停运缺口',
+            'columns': ['站点ID', '站点名称', '覆盖天数', '缺失天数', '缺失日期'],
+            'rows': site_gap_table_rows,
+            'empty_text': '全部站点在所选周期内均无缺失日期',
+        },
+    ]
+    if invalid_atts:
+        tables.append({
+            'key': 'invalid_attachments',
+            'title': '异常跳过附件明细',
+            'description': '以下通知附件因缺少关键列被跳过，建议人工核对源通知',
+            'columns': ['通知标题', '附件文件名', '跳过原因'],
+            'rows': [[item['notice'] or '—', item['file'], item['reason']] for item in invalid_atts],
+            'empty_text': '无异常跳过附件',
+        })
+
+    coverage['site_missing_count'] = len(site_gap_table_rows)
+    coverage['invalid_attachment_count'] = len(invalid_atts)
+    coverage['review_summary'] = {
+        'version': 1,
+        'kind': 'xiaoxiang_notice',
+        'title': '{}数据完整性复核摘要'.format(label),
+        'status': 'warning' if has_issue else 'ok',
+        'period': {'start': expected_start.isoformat(), 'end': end.isoformat()},
+        'metrics': metrics,
+        'tables': tables,
+        'notes': notes,
+    }
 
 
 def _date_groups(days):
@@ -628,10 +919,9 @@ def write_notice_workbook(header, records, spec, target, cancelled=None):
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name('.{}_'.format(label) + uuid.uuid4().hex + '.xlsx')
     widths = [display_width(name) for name in header]
-    converted = [_convert_row(row, header, spec,
-                              header.index(spec['date_column']) if spec['date_column'] in header else None)
-                 for row in records]
-    for values in converted:
+    date_col_idx = header.index(spec['date_column']) if spec['date_column'] in header else None
+    converted = [_convert_row(row, header, spec, date_col_idx) for row in records]
+    for values in converted[:2000]:
         for index, value in enumerate(values):
             widths[index] = max(widths[index], display_width(value))
     workbook = Workbook(write_only=True)

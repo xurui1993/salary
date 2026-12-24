@@ -960,24 +960,6 @@ export function ReportBuilder(props: ReportBuilderProps) {
                     </span>
                   </label>
                 )}
-                {isProblemReport && (
-                  <label className="flex items-center gap-2 cursor-pointer font-medium text-[var(--wbx-text-secondary)]">
-                    <input
-                      type="checkbox"
-                      aria-label="强制重采历史日期问题单"
-                      checked={Boolean(props.refreshHistory)}
-                      disabled={locked}
-                      onChange={event => props.onRefreshHistory?.(event.target.checked)}
-                      className="accent-sky-700 h-3.5 w-3.5 rounded border-[var(--wbx-border-strong)]"
-                    />
-                    <span>
-                      强制重采历史日期{' '}
-                      <span className="font-normal text-[var(--wbx-text-subtle)]">
-                        （已结案历史日期默认复用缓存，勾选后重新抓取）
-                      </span>
-                    </span>
-                  </label>
-                )}
               </div>
             )}
           </section>
@@ -1100,7 +1082,7 @@ export function ReportBuilder(props: ReportBuilderProps) {
                 <div className="rb-recent-empty__meta">
                   <span>产出内容：问题单汇总表 · 各站点明细工作簿</span>
                   <span aria-hidden="true">·</span>
-                  <span>已结案历史日期自动复用缓存</span>
+                  <span>每次实时拉取平台最新数据</span>
                 </div>
               </div>
             )}

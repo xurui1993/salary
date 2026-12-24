@@ -1468,24 +1468,28 @@ async def run_salary_bind_gen(source_path, target_path=None, base_path=None, ded
                 })
                 
                 # 全部子表统一套用城市版式（微软雅黑10号居中、表头淡橙、ID 列 '0'、列宽自适应）
-                platform_sheets = []
-                if include_shangyi_sheet:
-                    platform_sheets.append(("商翼绑定表", shangyi_sheet_df))
-                sheets_to_write = [
-                    (sht1_name, df_sht1[cols], True),
-                    (sht2_name, df_sht2[cols], True),
-                    (f"{month_only}黑户代领明细", df_dailing, True),
-                    ("风神绑定表", df_fengshen, True),
-                    *[(label, frame, True) for label, frame in platform_sheets],
-                    ("骑手详情表", df_detail, True),
-                    ("骑手信息表", df_info, True)
-                ]
-                # 单城市生成时主工作簿即该城市成品，首表按站点汇总。
-                if single_scope_city is not None:
-                    sheets_to_write.insert(0, (
-                        STATION_SUMMARY_SHEET,
-                        _station_summary_df(single_scope_city, extracted_month, df_sht1,
-                                            period_start, period_end), True))
+                if (verified_scope or {}).get('refresh_binding_only'):
+                    # 数据重刷场景仅需核心绑定明细表回写工资表，免样式单表直写可省约 6-7s
+                    sheets_to_write = [(sht1_name, df_sht1[cols], False)]
+                else:
+                    platform_sheets = []
+                    if include_shangyi_sheet:
+                        platform_sheets.append(("商翼绑定表", shangyi_sheet_df))
+                    sheets_to_write = [
+                        (sht1_name, df_sht1[cols], True),
+                        (sht2_name, df_sht2[cols], True),
+                        (f"{month_only}黑户代领明细", df_dailing, True),
+                        ("风神绑定表", df_fengshen, True),
+                        *[(label, frame, True) for label, frame in platform_sheets],
+                        ("骑手详情表", df_detail, True),
+                        ("骑手信息表", df_info, True)
+                    ]
+                    # 单城市生成时主工作簿即该城市成品，首表按站点汇总。
+                    if single_scope_city is not None:
+                        sheets_to_write.insert(0, (
+                            STATION_SUMMARY_SHEET,
+                            _station_summary_df(single_scope_city, extracted_month, df_sht1,
+                                                period_start, period_end), True))
                 
                 # 2. 写入数据表：全部改用极速 to_numpy().tolist() 写入，完全替代 Pandas 慢速 to_excel，提速 10 倍以上且极度节省内存
                 layout = {}

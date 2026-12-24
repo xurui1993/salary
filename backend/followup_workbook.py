@@ -2,8 +2,7 @@
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
-SHEETS = ('说明',
- '分析表',
+SHEETS = ('分析表',
  '10月异常骑手跟进表',
  '10月骑手绑定情况',
  '10月骑手详情表',

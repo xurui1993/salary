@@ -558,7 +558,7 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
           month: selectedMonth,
           exclude_separation: excludeSeparation,
           skip_payment_binding: skipPaymentBinding,
-          use_cache: useCache,
+          use_cache: false,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -1185,18 +1185,6 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                 className="accent-[var(--wbx-primary)] h-3.5 w-3.5"
               />
               <span>跳过支付绑定</span>
-            </label>
-            <label
-              className="inline-flex items-center gap-1.5 text-[12px] text-[var(--wbx-text-secondary)] cursor-pointer select-none"
-              title="默认关闭：每次直拉平台最新数据且重试不复用旧资料；开启后复用本地运单缓存与已就绪资料"
-            >
-              <input
-                type="checkbox"
-                checked={useCache}
-                onChange={e => setUseCache(e.target.checked)}
-                className="accent-[var(--wbx-primary)] h-3.5 w-3.5"
-              />
-              <span>启用缓存</span>
             </label>
           </div>
           <span className="text-[11.5px] text-[var(--wbx-text-muted)]">

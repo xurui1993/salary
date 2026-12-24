@@ -1405,10 +1405,8 @@ export function buildCalendarYearMonths(
 }
 
 export const LANORANGE_PARTNER_CITIES = [
-  '保定',
   '北京',
   '潮州',
-  '大连',
   '东莞',
   '广州',
   '惠州',

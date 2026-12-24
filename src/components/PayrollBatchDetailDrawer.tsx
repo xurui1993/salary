@@ -116,6 +116,8 @@ interface PayrollBatchDetailDrawerProps {
   onDownload: (task: PayrollQueueTask) => void;
   onFetchMaterialFiles?: (task: PayrollQueueTask, kind: string) => Promise<MaterialFileEntry[]>;
   onDownloadMaterial?: (task: PayrollQueueTask, kind: string, file?: MaterialFileEntry) => Promise<void>;
+  onOpenMaterialsDirectory?: (task: PayrollQueueTask) => Promise<void> | void;
+  onDownloadAllMaterials?: (task: PayrollQueueTask) => Promise<void>;
   onOpenDirectory: (task: PayrollQueueTask) => void;
   onStop: (task: PayrollQueueTask) => void;
   onRetry?: (task: PayrollQueueTask) => void;
@@ -158,6 +160,8 @@ export function PayrollBatchDetailDrawer({
   onDownload,
   onFetchMaterialFiles,
   onDownloadMaterial,
+  onOpenMaterialsDirectory,
+  onDownloadAllMaterials,
   onOpenDirectory,
   onStop,
   onRetry,
@@ -230,6 +234,18 @@ export function PayrollBatchDetailDrawer({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [task?.id, prevTask, nextTask, onSelectTask]);
 
+  const [downloadingAllMaterials, setDownloadingAllMaterials] = useState(false);
+
+  const handleDownloadAllMaterials = async () => {
+    if (!task || !onDownloadAllMaterials || downloadingAllMaterials) return;
+    setDownloadingAllMaterials(true);
+    try {
+      await onDownloadAllMaterials(task);
+    } finally {
+      setDownloadingAllMaterials(false);
+    }
+  };
+
   if (!task) return null;
 
   const state = payrollQueueStatus(task.status);
@@ -272,6 +288,9 @@ export function PayrollBatchDetailDrawer({
     },
     { success: 0, failed: 0, skipped: 0, active: 0 },
   );
+  const isTaskInFlight =
+    task.status === 'queued' || task.status === 'preparing' || task.status === 'calculating';
+  const isDownloadInFlight = task.status === 'preparing' || manifestSummary.active > 0;
   const downloadSecondsFromRows = materialManifest.reduce(
     (sum, row) => (typeof row.elapsed_seconds === 'number' && Number.isFinite(row.elapsed_seconds) ? sum + row.elapsed_seconds : sum),
     0,
@@ -279,7 +298,7 @@ export function PayrollBatchDetailDrawer({
   const downloadSeconds: number | null =
     typeof perf?.download_seconds === 'number' && Number.isFinite(perf.download_seconds)
       ? perf.download_seconds
-      : downloadSecondsFromRows > 0
+      : !isDownloadInFlight && downloadSecondsFromRows > 0
         ? downloadSecondsFromRows
         : null;
   const calcSeconds: number | null =
@@ -289,7 +308,7 @@ export function PayrollBatchDetailDrawer({
   const totalElapsedSeconds: number | null =
     typeof task.elapsed_seconds === 'number' && task.elapsed_seconds > 0
       ? task.elapsed_seconds
-      : downloadSeconds != null || calcSeconds != null
+      : !isTaskInFlight && (downloadSeconds != null || calcSeconds != null)
         ? (downloadSeconds || 0) + (calcSeconds || 0)
         : null;
   const priceAction = task.post_actions?.refresh_price;
@@ -740,7 +759,7 @@ export function PayrollBatchDetailDrawer({
             onClick={() => setActiveTab('refresh-price')}
           >
             <RefreshCw size={13} className={isPriceBusy ? 'animate-spin' : ''} aria-hidden="true" />
-            <span>价格重刷</span>
+            <span>数据重刷</span>
             {priceRunCount > 0 && <span className="pq-drawer__tab-count tabular-nums">{priceRunCount}</span>}
           </button>
           <button
@@ -765,7 +784,7 @@ export function PayrollBatchDetailDrawer({
                 <div className="pq-perf-metric">
                   <span className="pq-perf-metric-label">
                     <Clock size={12} aria-hidden="true" />
-                    总耗时
+                    {isTaskInFlight ? '已用时' : '总耗时'}
                   </span>
                   <strong className="pq-perf-metric-val tabular-nums">
                     {formatDurationCompact(totalElapsedSeconds)}
@@ -777,7 +796,11 @@ export function PayrollBatchDetailDrawer({
                     资料下载
                   </span>
                   <strong className="pq-perf-metric-val tabular-nums">
-                    {formatDurationCompact(downloadSeconds)}
+                    {downloadSeconds != null
+                      ? formatDurationCompact(downloadSeconds)
+                      : isDownloadInFlight
+                        ? '进行中'
+                        : '—'}
                   </strong>
                 </div>
                 <div className="pq-perf-metric">
@@ -786,7 +809,11 @@ export function PayrollBatchDetailDrawer({
                     核算生成
                   </span>
                   <strong className="pq-perf-metric-val tabular-nums">
-                    {formatDurationCompact(calcSeconds)}
+                    {calcSeconds != null
+                      ? formatDurationCompact(calcSeconds)
+                      : task.status === 'calculating'
+                        ? '进行中'
+                        : '—'}
                   </strong>
                 </div>
                 <div className="pq-perf-metric">
@@ -815,8 +842,37 @@ export function PayrollBatchDetailDrawer({
               {/* 2. 资料下载清单表 */}
               {materialManifest.length > 0 && (
                 <div className="pq-manifest-box">
-                  <div className="pq-manifest-head">
+                  <div
+                    className="pq-manifest-head"
+                    style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
+                  >
                     <span className="pq-manifest-title">资料下载与准备清单（{materialManifest.length} 项）</span>
+                    {task.batch_id && (onOpenMaterialsDirectory || onDownloadAllMaterials) && (
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        {onOpenMaterialsDirectory && (
+                          <button
+                            type="button"
+                            className="wbx-btn wbx-btn--sm"
+                            disabled={busy}
+                            onClick={() => void onOpenMaterialsDirectory(task)}
+                          >
+                            <FolderOpen size={12.5} aria-hidden="true" />
+                            <span>打开目录</span>
+                          </button>
+                        )}
+                        {onDownloadAllMaterials && (
+                          <button
+                            type="button"
+                            className="wbx-btn wbx-btn--sm"
+                            disabled={busy || downloadingAllMaterials || manifestSummary.success === 0}
+                            onClick={() => void handleDownloadAllMaterials()}
+                          >
+                            <Download size={12.5} aria-hidden="true" />
+                            <span>{downloadingAllMaterials ? '打包中…' : '打包下载'}</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <div className="pq-manifest-scroll">
                     <table className="pq-manifest-table">
@@ -1136,7 +1192,7 @@ export function PayrollBatchDetailDrawer({
             const runs = isPrice ? priceRuns : excludeRuns;
             const isRunningNow = isPrice ? isPriceBusy : isExcludeBusy;
             const localErr = isPrice ? localPriceError : localExcludeError;
-            const label = isPrice ? '价格重刷' : '问题单剔除';
+            const label = isPrice ? '数据重刷' : '问题单剔除';
             return (
               <div className="pq-drawer__section">
                 {isRunningNow && (
@@ -1144,7 +1200,7 @@ export function PayrollBatchDetailDrawer({
                     <span className="pq-drawer__live-dot" aria-hidden="true" />
                     <span>
                       {isPrice
-                        ? '正在自动拉取新蓝橙最新价格档案并重刷工资表，日志将实时同步至此…'
+                        ? '正在拉取最新单价/支付绑定数据并回写工资表，日志将实时同步至此…'
                         : '正在解析问题单剔除附件并回写工资表，日志将实时同步至此…'}
                     </span>
                   </div>
@@ -1252,10 +1308,56 @@ export function PayrollBatchDetailDrawer({
                                 <div className="pq-price-kpi">
                                   <span>阶段耗时</span>
                                   <strong className="tabular-nums">
-                                    拉取 {formatDurationCompact(priceStats.fetch_seconds)} · 写入 {formatDurationCompact(priceStats.write_seconds)}
+                                    拉取 {formatDurationCompact(priceStats.fetch_seconds)} · 总计 {formatDurationCompact(priceStats.total_seconds ?? priceStats.write_seconds)}
                                   </strong>
                                 </div>
+                                {typeof (priceStats as any).binding_changed === 'number' && (
+                                  <>
+                                    <div className={`pq-price-kpi${((priceStats as any).binding_improved ?? 0) > 0 ? ' is-ok' : ''}`}>
+                                      <span>新增已绑定</span>
+                                      <strong className="tabular-nums">{(priceStats as any).binding_improved ?? 0} 人</strong>
+                                    </div>
+                                    <div className={`pq-price-kpi${((priceStats as any).remaining_unbound ?? 0) > 0 ? ' is-warn' : ' is-ok'}`}>
+                                      <span>重刷后未绑</span>
+                                      <strong className="tabular-nums">{(priceStats as any).remaining_unbound ?? 0} 人</strong>
+                                    </div>
+                                  </>
+                                )}
                               </div>
+
+                              {Array.isArray((priceStats as any).changed_bindings) && (priceStats as any).changed_bindings.length > 0 && (
+                                <div className="pq-price-changes" style={{ marginBottom: 8 }}>
+                                  <div className="pq-price-changes-head">
+                                    <span>支付绑定变动明细（共 {(priceStats as any).changed_bindings_total ?? (priceStats as any).changed_bindings.length} 人）</span>
+                                  </div>
+                                  <div className="pq-review-table-scroll">
+                                    <table className="pq-review-table">
+                                      <thead>
+                                        <tr>
+                                          <th>团队名称</th>
+                                          <th>骑手 ID</th>
+                                          <th>骑手姓名</th>
+                                          <th>绑定状态变化</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody>
+                                        {((priceStats as any).changed_bindings as any[]).map((item, idx) => (
+                                          <tr key={`bd-${item.rider_id}-${idx}`}>
+                                            <td className="pq-review-td-team" title={item.team}>{item.team || '—'}</td>
+                                            <td className="pq-review-td-mono tabular-nums">{item.rider_id || '—'}</td>
+                                            <td className="pq-review-td-name">{item.rider_name || '—'}</td>
+                                            <td className="pq-price-delta">
+                                              <span className="is-old">{item.old_status || '未绑定'}</span>
+                                              <ArrowRight size={11} aria-hidden="true" />
+                                              <span className="is-new">{item.new_status || '—'}</span>
+                                            </td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                </div>
+                              )}
 
                               {changedRiders.length > 0 ? (
                                 <div className="pq-price-changes">

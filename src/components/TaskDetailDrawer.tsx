@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  ClipboardList,
   Clock,
   Download,
   ExternalLink,
@@ -23,6 +24,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { WorkbenchDrawer } from './WorkbenchDrawer';
+import { DownloadReviewSummary, type DownloadReviewSummaryData } from './DownloadReviewSummary';
 import {
   computeTaskElapsedSeconds,
   computeTaskProgressMeta,
@@ -46,7 +48,7 @@ import {
   type TaskDisplayRecord,
 } from '../lib/taskCenterDisplay';
 
-export type TaskDetailTab = 'files' | 'sources' | 'history';
+export type TaskDetailTab = 'files' | 'sources' | 'history' | 'review';
 
 export interface TaskDetailItem extends TaskDisplayRecord {
   batch_id?: string;
@@ -66,6 +68,7 @@ interface TaskDetailDrawerProps {
   syncMs: number;
   selectedRunId: string;
   execution: React.ReactNode;
+  reviewSummary?: DownloadReviewSummaryData | null;
   error?: string;
   platformName: (task: TaskDetailItem) => string;
   kindLabel: (kind: string) => string;
@@ -110,6 +113,7 @@ export function TaskDetailDrawer({
   syncMs,
   selectedRunId,
   execution,
+  reviewSummary,
   error,
   platformName,
   kindLabel,
@@ -447,7 +451,12 @@ export function TaskDetailDrawer({
         {(() => {
           const showFilesTab = !(task.action_run_id && execution);
           const showSourcesTab = sourceFiles.length > 0;
-          const tabCount = (showFilesTab ? 1 : 0) + (showSourcesTab ? 1 : 0) + 1;
+          const showReviewTab = Boolean(reviewSummary) || !isActive;
+          const reviewBadgeCount = reviewSummary?.tables?.reduce(
+            (acc, tbl) => (tbl.key === 'site_date_gaps' || tbl.key === 'invalid_attachments' ? acc + tbl.rows.length : acc),
+            0,
+          ) || 0;
+          const tabCount = (showFilesTab ? 1 : 0) + (showSourcesTab ? 1 : 0) + (showReviewTab ? 1 : 0) + 1;
           if (tabCount <= 1) return null;
           return (
             <div className="tc-drawer__tabs" role="tablist" aria-label="任务详情分区">
@@ -474,6 +483,21 @@ export function TaskDetailDrawer({
                 <History size={13.5} aria-hidden="true" />
                 <span>执行记录</span>
               </button>
+              {showReviewTab && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === 'review'}
+                  className={`tc-drawer__tab${tab === 'review' ? ' is-active' : ''}`}
+                  onClick={() => setTab('review')}
+                >
+                  <ClipboardList size={13.5} aria-hidden="true" />
+                  <span>复核摘要</span>
+                  {reviewBadgeCount > 0 && (
+                    <span className="tc-drawer__tab-count tabular-nums text-amber-700">{reviewBadgeCount}</span>
+                  )}
+                </button>
+              )}
               {showSourcesTab && (
                 <button
                   type="button"
@@ -492,6 +516,11 @@ export function TaskDetailDrawer({
         })()}
 
         <div className="tc-drawer__panel" role="tabpanel">
+          {tab === 'review' && (
+            <div className="tc-drawer__section">
+              <DownloadReviewSummary review={reviewSummary} />
+            </div>
+          )}
           {tab === 'files' && (
             <div className="tc-drawer__section">
               {task.files.length > 0 ? (

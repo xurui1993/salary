@@ -309,7 +309,7 @@ class DownloadManager:
         self.executor_fn = executor_fn or _default_executor
         self._lock = threading.RLock()
         self._queue = queue.Queue()
-        self._inflight = threading.BoundedSemaphore(6)
+        self._inflight = threading.BoundedSemaphore(8)
         self._lane_locks = {}
         self._local_gate = threading.Lock()
         self._processing_threads = set()
@@ -418,7 +418,7 @@ class DownloadManager:
         if config.get('payroll_agencies'): business_intent['payroll_agencies'] = config['payroll_agencies']
         if config.get('task_kind')=='payroll_source' and config.get('payroll_unified'):
             business_intent.update(payroll_unified=True,payroll_scope_mode=config.get('payroll_scope_mode','legacy'),payroll_scope_agencies=config.get('payroll_scope_agencies',[]))
-        config = json.loads(json.dumps({key: config[key] for key in ("cities", "datasets", "start", "end", "months", "lanorange_months", "mdr_projects", "order_export_concurrency")
+        config = json.loads(json.dumps({key: config[key] for key in ("cities", "datasets", "start", "end", "months", "lanorange_months", "mdr_projects", "order_export_concurrency", "force_refresh_binding")
                                        if key in config}, ensure_ascii=False))
         config.update(business_intent)
         if refresh_history:
@@ -866,6 +866,14 @@ class DownloadManager:
                     item["recovery"] = self._recovery_info(run, config, item, connection)
                 except Exception:
                     item["recovery"] = {"mode": "blocked", "reason": "无法读取恢复信息"}
+        if not result.get("review_summary") and run.get("status") in FINAL_STATUSES:
+            try:
+                from download_review import build_download_review_summary
+                fallback_summary = build_download_review_summary(result)
+                if fallback_summary is not None:
+                    result["review_summary"] = fallback_summary
+            except Exception:
+                pass
         return result
 
     def _run_dir(self, run):
@@ -2015,6 +2023,13 @@ class DownloadManager:
                 run["elapsed_seconds"] = max(0, int(round(time.perf_counter() - execution_started + queued_seconds)))
             run.update(phase="completed" if run["status"] == "success" else "cancelled" if cancelled.is_set() else "failed",
                        phase_since=finished_at)
+            try:
+                from download_review import build_download_review_summary
+                review_summary = build_download_review_summary(run)
+                if review_summary is not None:
+                    run["review_summary"] = review_summary
+            except Exception:
+                pass
             _add_log(run, {"cancelled": "下载任务已取消，已完成的文件已保留", "success": "下载任务已完成",
                            "partial": "下载任务部分完成，请查看各项结果", "error": "下载任务失败，请查看错误提示"}[run["status"]])
             if run["status"] == "partial" and run.get("warning"):
@@ -2046,12 +2061,20 @@ class DownloadManager:
         for ds in datasets:
             if ds == 'rider_daily':
                 lanes.add('xiaoxiang_board')
+            elif ds == 'rider_order_detail':
+                lanes.add('xiaoxiang_lighthouse_orders')
+            elif ds == 'rider_archive':
+                lanes.add('xiaoxiang_lighthouse_archive')
             elif ds in (
-                'rider_order_detail', 'rider_archive', 'detail_orders',
+                'detail_orders',
                 'detail_kesu', 'detail_reviews', 'xiaoxiang_attendance_detail',
                 'xiaoxiang_activity_site', 'xiaoxiang_activity_person',
             ):
                 lanes.add('xiaoxiang_lighthouse')
+            elif ds == 'lcmdr_part_price':
+                lanes.add('lanorange_mdr_price')
+            elif ds == 'lcmdr_archive':
+                lanes.add('lanorange_mdr_archive')
             elif ds.startswith('lcmdr_'):
                 lanes.add('lanorange_mdr')
             elif ds == 'baize_employees':

@@ -12,6 +12,7 @@ import type { CreateSelection, DownloadUser, ItemSelection, Recovery, RequestAtt
 import { WorkbenchDrawer } from './WorkbenchDrawer';
 import { filterHighValueLogs, formatDurationCompact } from '../lib/logNoiseFilter';
 import { DownloadRecords } from './DownloadRecords';
+import type { DownloadReviewSummaryData } from './DownloadReviewSummary';
 import { ReportBuilder } from './ReportBuilder';
 import { IssueRuleEditor } from './IssueRuleEditor';
 import type { TaskReturnTarget } from '../lib/taskWorkflow';
@@ -148,6 +149,7 @@ interface DownloadRun {
   last_activity_at?: string;
   queue_position?: number;
   queue_wait_reason?: 'local_capacity' | 'collection_busy' | 'queued';
+  review_summary?: DownloadReviewSummaryData;
 }
 
 interface Props {
@@ -737,7 +739,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
           if (!controller.signal.aborted && selectedIdRef.current === id) {
             const detailRun: DownloadRun | null = detail.run || null;
             const detailFp = detailRun
-              ? `${detailRun.id}|${detailRun.status}|${detailRun.phase}|${detailRun.progress}|${detailRun.last_activity_at || detailRun.phase_since || ''}|${detailRun.error || ''}|${detailRun.items?.length || 0}|${detailRun.files?.length || 0}`
+              ? `${detailRun.id}|${detailRun.status}|${detailRun.phase}|${detailRun.progress}|${detailRun.last_activity_at || detailRun.phase_since || ''}|${detailRun.error || ''}|${detailRun.items?.length || 0}|${detailRun.files?.length || 0}|${detailRun.review_summary?.status || ''}`
               : 'null';
             if (detailFp !== selectedRunFingerprintRef.current) {
               selectedRunFingerprintRef.current = detailFp;
@@ -1087,8 +1089,9 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       return [];
     }
     if (platform !== 'xiaoxiang' && !xiaoxiangOnly) {
+      const disabledNames = new Set(baseCities.filter(city => city.disabled).map(city => city.name));
       const dirCities = (stationDirectory.data?.cities ?? [])
-        .filter(city => city?.name)
+        .filter(city => city?.name && !disabledNames.has(String(city.name).trim()))
         .map(city => ({ id: String(city.id || city.name), name: String(city.name).trim() }));
       if (dirCities.length > 0) {
         return dirCities;
@@ -1527,6 +1530,24 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     setView('create');
   };
 
+  const resetDownloadSelectionAfterSubmit = () => {
+    const range = defaultMonthRange();
+    setDatasets([]);
+    setCities([]);
+    setStart(range.start);
+    setEnd(range.end);
+    setSelectedMonths([range.month]);
+    setLanorangeMonths([range.month]);
+    setWaybillAllCitySend(false);
+    setXiaoxiangAllDates(false);
+    setIncludeSeparation(false);
+    setExcludeSeparation(true);
+    setRefreshHistory(false);
+    setDuplicateApproval('');
+    categorySelections.current[selectionScope] = [];
+    delete scopeSelections.current[selectionScope];
+  };
+
   const startDownload = async (confirmedKey?: string) => {
     if (creatingRef.current || !options || (!createAttempt.current && !canSubmit)) return;
     if (!createAttempt.current && matchingRun && !TERMINAL_STATUSES.has(matchingRun.status)) { selectRun(matchingRun); return; }
@@ -1563,6 +1584,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
         const taskName = `${createdRuns.flatMap(r => r.datasets).map(datasetLabel).join('、')}（共 ${createdRuns.length} 批）`;
         setSubmittedTaskInfo({ id: lastRun.id, name: taskName });
         notifyTaskCreated(lastRun.id, taskName, createdRuns);
+        resetDownloadSelectionAfterSubmit();
         void refreshRef.current();
       } catch (error) {
         setRequestError(error instanceof Error ? error.message : '部分发薪平台提交失败，请刷新记录查看后再重试');
@@ -1596,6 +1618,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
         const taskName = `${[...new Set(createdRuns.flatMap(r => r.datasets))].map(datasetLabel).join('、')}（共 ${createdRuns.length} 批）`;
         setSubmittedTaskInfo({ id: lastRun.id, name: taskName });
         notifyTaskCreated(lastRun.id, taskName, createdRuns);
+        resetDownloadSelectionAfterSubmit();
         void refreshRef.current();
       } catch (error) {
         setRequestError(error instanceof Error ? error.message : '部分任务提交失败，请刷新记录查看后再重试');
@@ -1626,6 +1649,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       const taskName = run.datasets.map(datasetLabel).join('、');
       setSubmittedTaskInfo({ id: run.id, name: taskName });
       notifyTaskCreated(run.id, taskName, [run]);
+      resetDownloadSelectionAfterSubmit();
       void refreshRef.current();
     } catch (error) {
       const rejected = error instanceof DownloadRequestError && [400, 401, 403, 404, 409, 415, 422].includes(error.status);
@@ -2759,20 +2783,8 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                         {!validDates && <p role="alert" className="mt-2.5 text-xs text-[var(--wbx-danger)]">开始日期不能晚于结束日期，请选择有效日期。</p>}
                         {xiaoxiangOnly && !xiaoxiangAllDatesActive && activeSelectedMonths.length === 0 && validDates && !xiaoxiangDateValid && <p role="alert" className="mt-2.5 text-xs text-[var(--wbx-danger)]">灯塔资料只能选择昨天及更早的日期，且区间最长31天。</p>}
                         {monthPreview.length > 0 && <p className="mt-2.5 text-xs leading-relaxed text-[var(--wbx-primary)]">整月资料自动下载：{monthPreview.join('、')}。</p>}
-                        {(activeDatasets.some(dataset => ['fraud', 'problem'].includes(dataset)) || activeDatasets.includes('delivery_waybill')) && (
+                        {activeDatasets.includes('delivery_waybill') && (
                           <div className="wb-date-rule-bar">
-                            {activeDatasets.some(dataset => ['fraud', 'problem'].includes(dataset)) && (
-                              <label className="flex items-center gap-1.5 cursor-pointer text-[var(--wbx-text-muted)]">
-                                <input
-                                  type="checkbox"
-                                  checked={refreshHistory}
-                                  disabled={formLocked}
-                                  onChange={event => setRefreshHistory(event.target.checked)}
-                                  className="accent-sky-700 h-3.5 w-3.5 rounded border-[var(--wbx-border-strong)]"
-                                />
-                                <span>强制刷新24小时内历史运单</span>
-                              </label>
-                            )}
                             {activeDatasets.includes('delivery_waybill') && (
                               <label className="flex items-center gap-1.5 cursor-pointer text-[var(--wbx-text-muted)]">
                                 <input
@@ -3232,7 +3244,10 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                         type="button"
                         className="wbx-btn wbx-btn--ghost wbx-btn--sm"
                         disabled={formLocked}
-                        onClick={() => setClearConfirm(true)}
+                        onClick={() => {
+                          setDatasets([]);
+                          categorySelections.current[selectionScope] = [];
+                        }}
                       >
                         清空
                       </button>
@@ -3516,6 +3531,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                 apiFetch={apiFetch}
                 workspaceId={workspaceId}
                 selectedRunId={selectedId}
+                reviewSummary={selectedRun?.review_summary}
                 datasetLabel={datasetLabel}
                 refreshVersion={navigation?.version}
                 unified

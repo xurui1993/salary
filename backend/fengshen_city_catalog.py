@@ -17,7 +17,7 @@ CACHE_FILE = ROOT / ".local_downloads" / "cities.json"
 CACHE_SECONDS = 300
 PARTNER_GROUP = "物流合作商"
 CODE_PATTERN = re.compile(r"\d{1,20}")
-OFF_SHELF_CITIES = frozenset()
+OFF_SHELF_CITIES = frozenset({"保定", "大连"})
 
 _lock = threading.Lock()
 
@@ -149,8 +149,8 @@ def snapshot():
 
 
 def selectable_cities():
-    """当前可在下载中心新建任务的城市，完全来自风神实时同步结果。"""
-    return dict(_snapshot()["cities"])
+    """当前可在下载中心新建任务的城市，完全来自风神实时同步结果（排除已下架城市）。"""
+    return {name: code for name, code in _snapshot()["cities"].items() if name not in OFF_SHELF_CITIES}
 
 
 def all_cities():

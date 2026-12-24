@@ -133,6 +133,12 @@ def _scan(platform, version):
         else:
             first = catalog(platform)
             cities, stations = first['cities'], first['stations']
+            if platform == 'fengshen':
+                from fengshen_city_catalog import OFF_SHELF_CITIES
+                if OFF_SHELF_CITIES:
+                    cities = [c for c in cities if str(c.get('name') or '').strip() not in OFF_SHELF_CITIES]
+                    allowed_ids = {c.get('id') for c in cities}
+                    stations = [s for s in stations if s.get('city_id') in allowed_ids]
         def initial(state):
             if platform != 'lanorange_mdr' and first.get('account_scope'): state['account_scope'] = first['account_scope']
             if platform == 'lanorange_mdr': state['projects'] = mdr_projects
@@ -221,7 +227,12 @@ def snapshot(platform, refresh=False):
             worker = spawn_in_context(_scan, platform, version, name='station-directory-' + platform)
             _workers[key] = worker
             worker.start()
-        return copy.deepcopy({k: v for k, v in state.items() if not k.startswith('_')})
+        result = copy.deepcopy({k: v for k, v in state.items() if not k.startswith('_')})
+        if platform == 'fengshen':
+            from fengshen_city_catalog import OFF_SHELF_CITIES
+            if OFF_SHELF_CITIES and isinstance(result.get('cities'), list):
+                result['cities'] = [c for c in result['cities'] if str(c.get('name') or '').strip() not in OFF_SHELF_CITIES]
+        return result
 
 
 def ready_directory(platform, city='', refresh=False):

@@ -2,6 +2,8 @@
 import hashlib
 import json
 from pathlib import Path
+import shutil
+import threading
 import time
 import zipfile
 from collections.abc import Mapping
@@ -175,11 +177,133 @@ def retained_employee_export(output, params):
     return True
 
 
+SHARED_CACHE_TTL_SECONDS = 900
+RIDER_INFO_CACHE_TTL_SECONDS = 24 * 3600
+SHARED_CACHE_ROOT = Path(__file__).resolve().parent / '.local_downloads' / 'binding_shared_cache'
+_SHARED_CACHE_LOCK = threading.Lock()
+
+
+def load_rider_info_cache(agency_id: str, ttl_seconds: float = RIDER_INFO_CACHE_TTL_SECONDS):
+    cache_dir = SHARED_CACHE_ROOT / 'fengshen_rider_info' / str(agency_id)
+    scope = {'source': 'fengshen_rider_info', 'agency_id': str(agency_id)}
+    return _load_shared_cache(cache_dir, 'rider_info.xlsx', scope, ttl_seconds)
+
+
+def save_rider_info_cache(agency_id: str, source_file: Path, receipt: dict):
+    cache_dir = SHARED_CACHE_ROOT / 'fengshen_rider_info' / str(agency_id)
+    scope = {'source': 'fengshen_rider_info', 'agency_id': str(agency_id)}
+    _save_shared_cache(
+        cache_dir,
+        'rider_info.xlsx',
+        Path(source_file),
+        scope,
+        extra={
+            'rows': receipt.get('rows'),
+            'original_name': Path(source_file).name,
+            'format': receipt.get('format'),
+            'selected_team_ids': receipt.get('selected_team_ids'),
+            'team_agency_ids': receipt.get('team_agency_ids'),
+        },
+    )
+
+
+def load_rider_detail_cache(agency_id: str, start: str, end: str, cache_date: str | None = None):
+    """当天自然日缓存（按城市 + 日期范围 + 当天日期，跨零点自动失效）。"""
+    import datetime as _dt
+    day = cache_date or _dt.date.today().isoformat()
+    cache_dir = SHARED_CACHE_ROOT / 'fengshen_rider_detail' / f'{agency_id}_{start}_{end}'
+    scope = {
+        'source': 'fengshen_rider_detail',
+        'agency_id': str(agency_id),
+        'start': str(start),
+        'end': str(end),
+        'cache_date': str(day),
+    }
+    return _load_shared_cache(cache_dir, 'rider_detail.cache', scope, RIDER_INFO_CACHE_TTL_SECONDS)
+
+
+def save_rider_detail_cache(agency_id: str, start: str, end: str, source_file: Path, receipt: dict, cache_date: str | None = None):
+    import datetime as _dt
+    day = cache_date or _dt.date.today().isoformat()
+    cache_dir = SHARED_CACHE_ROOT / 'fengshen_rider_detail' / f'{agency_id}_{start}_{end}'
+    scope = {
+        'source': 'fengshen_rider_detail',
+        'agency_id': str(agency_id),
+        'start': str(start),
+        'end': str(end),
+        'cache_date': str(day),
+    }
+    _save_shared_cache(
+        cache_dir,
+        'rider_detail.cache',
+        Path(source_file),
+        scope,
+        extra={
+            'rows': receipt.get('rows'),
+            'original_name': Path(source_file).name,
+            'format': receipt.get('format'),
+            'selected_team_ids': receipt.get('selected_team_ids'),
+            'team_agency_ids': receipt.get('team_agency_ids'),
+        },
+    )
+
+
+def _load_shared_cache(cache_dir: Path, filename: str, expected_scope: dict, ttl_seconds: float):
+    meta_path = cache_dir / 'cache_meta.json'
+    data_path = cache_dir / filename
+    if not meta_path.is_file() or not data_path.is_file():
+        return None
+    try:
+        meta = json.loads(meta_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    cached_at = meta.get('cached_at')
+    if not isinstance(cached_at, (int, float)) or (time.time() - cached_at) > ttl_seconds:
+        return None
+    if meta.get('scope') != expected_scope:
+        return None
+    try:
+        if data_path.stat().st_size != meta.get('bytes'):
+            return None
+        with data_path.open('rb') as stream:
+            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if digest != meta.get('sha256'):
+            return None
+    except OSError:
+        return None
+    return data_path, meta
+
+
+def _save_shared_cache(cache_dir: Path, filename: str, source_file: Path, scope: dict, extra: dict | None = None):
+    try:
+        with _SHARED_CACHE_LOCK:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            target = cache_dir / filename
+            tmp = cache_dir / (filename + '.tmp')
+            shutil.copy2(source_file, tmp)
+            tmp.replace(target)
+            with target.open('rb') as stream:
+                digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+            meta = {
+                'cached_at': time.time(),
+                'scope': scope,
+                'bytes': target.stat().st_size,
+                'sha256': digest,
+                **(extra or {}),
+            }
+            atomic_json(cache_dir / 'cache_meta.json', meta)
+    except OSError:
+        pass
+
+
 class BindingSources:
-    def __init__(self, root, log, cancelled, required_account_type=None, ignore_run_id=None):
+    def __init__(self, root, log, cancelled, required_account_type=None, ignore_run_id=None,
+                 use_shared_cache=True, force_refresh=False):
         self.root, self.log, self.cancelled = Path(root), log, cancelled
         self.required_account_type = required_account_type
         self.ignore_run_id = ignore_run_id
+        self.use_shared_cache = bool(use_shared_cache)
+        self.force_refresh = bool(force_refresh)
         self.results = {}
 
     def employees(self):
@@ -225,14 +349,28 @@ class BindingSources:
                 else:
                     self.log(f'[提示] 当前白泽账号无“{region}”区域，按全量员工导出')
             file = self.root / 'baize' / 'merchantFreelancer_白泽全量.xlsx'
-            if retained_employee_export(file, params):
+            cache_dir = SHARED_CACHE_ROOT / 'baize' / f'{merchant}_{group_id or "all"}'
+            cached = (
+                _load_shared_cache(cache_dir, 'merchantFreelancer_白泽全量.xlsx', params, SHARED_CACHE_TTL_SECONDS)
+                if (self.use_shared_cache and not self.force_refresh)
+                else None
+            )
+            if retained_employee_export(file, params) and not self.force_refresh:
                 self.log('[恢复] 白泽已保留原表与回执哈希一致，继续使用，不重复导出')
+            elif cached is not None:
+                cached_path, cached_meta = cached
+                file.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(cached_path, file)
+                age_min = max(0, int((time.time() - cached_meta['cached_at']) // 60))
+                self.log(f'[缓存] 白泽员工资料命中 15 分钟缓存（{age_min} 分钟前导出），跳过重复导出')
             else:
                 query(session, 'baize', 'web/merchantFreelancer/checkSecrecy')
                 self.log(f'[下载] 正在通过白泽 HTTP 接口导出{label}')
                 file = export_once(session, 'baize', 'web/merchantFreelancer/export', params,
                                    file, self.cancelled)
             proof = validate_employees(file)
+            if cached is None:
+                _save_shared_cache(cache_dir, 'merchantFreelancer_白泽全量.xlsx', file, params)
             manifest = {**proof, 'status': 'success', 'scope': scope, 'transport': 'http'}
             if group_id:
                 manifest.update(region=region, group_id=group_id)

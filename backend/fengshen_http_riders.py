@@ -429,6 +429,52 @@ class RiderHttpCollector:
             return self._download_sync(kind, plan, output, total=total)
         teams, agencies = self._teams(plan)
         if kind == "rider_info":
+            import shutil as _shutil
+            import sys as _sys
+            from binding_sources_http import load_rider_info_cache, save_rider_info_cache
+            use_cache = "unittest" not in _sys.modules
+            cached = load_rider_info_cache(plan.agency_id) if use_cache else None
+            if cached is not None:
+                cached_path, cached_meta = cached
+                target_name = str(cached_meta.get("original_name") or "rider_info.xlsx")
+                dest = output / target_name
+                _shutil.copy2(cached_path, dest)
+                age_hours = max(0.0, (time.time() - float(cached_meta.get("cached_at") or time.time())) / 3600.0)
+                cached_rows = int(cached_meta.get("rows") or 0)
+                info = {
+                    "path": dest.name,
+                    "bytes": dest.stat().st_size,
+                    "sha256": cached_meta.get("sha256"),
+                    "rows": cached_rows,
+                    "format": cached_meta.get("format", "xlsx"),
+                    "all_available_teams": True,
+                    "selected_team_ids": cached_meta.get("selected_team_ids") or sorted(teams),
+                    "team_agency_ids": cached_meta.get("team_agency_ids") or agencies,
+                    "scope": "target_city",
+                    "snapshot_only": True,
+                    "time_basis": "current_snapshot",
+                    "cached": True,
+                }
+                result = {
+                    **info,
+                    "dataset": kind,
+                    "kind": kind,
+                    "status": "empty" if cached_rows == 0 else "validated",
+                    "agency_id": plan.agency_id,
+                    "city": plan.city,
+                    "start": plan.start,
+                    "end": plan.end,
+                    "month": None,
+                    "target_city_only": True,
+                    "binding_generated": False,
+                    "payroll_executed": False,
+                    "transport": "http",
+                }
+                atomic_json(output / "source_receipt.json", result)
+                self.log(
+                    f'[缓存] {plan.city} {NAMES[kind]}命中 24 小时全局缓存（{age_hours:.1f} 小时前导出，免短信验证）：{info["rows"]} 条'
+                )
+                return result
             # Empty optional filters export all personnel in the selected city.
             self.client.request_json("GET", QUERIES[kind], params={"pageIndex": 1, "pageSize": 1})
             check = self.client.request_json("GET", EXPORT_VERIFICATION_CHECK)
@@ -448,6 +494,10 @@ class RiderHttpCollector:
                 result = self._download_sync(kind, plan, output, body=body, teams=teams, agencies=agencies)
                 if verified and callable(getattr(self.auth, "mark_export_verified", None)):
                     self.auth.mark_export_verified()
+                if use_cache and isinstance(result, dict) and result.get("path"):
+                    saved_file = output / result["path"]
+                    if saved_file.is_file():
+                        save_rider_info_cache(plan.agency_id, saved_file, result)
                 return result
             finally:
                 body.pop("verifyCode", None)
@@ -457,6 +507,55 @@ class RiderHttpCollector:
         # Existing receipts must be resolved before any second export call.
         if (output / "detail_submission.json").exists() or (output / "detail_http_submission.json").exists():
             raise _fail("已有骑手明细导出回执，请恢复原任务，不能重复导出", "waiting_export", "unknown")
+        import shutil as _shutil
+        import sys as _sys
+        from binding_sources_http import load_rider_detail_cache, save_rider_detail_cache
+        use_cache = "unittest" not in _sys.modules
+        cached = load_rider_detail_cache(plan.agency_id, plan.start, plan.end) if use_cache else None
+        if cached is not None:
+            cached_path, cached_meta = cached
+            target_name = str(cached_meta.get("original_name") or f"骑手数据明细_{plan.start}_{plan.end}.csv")
+            dest = output / target_name
+            _shutil.copy2(cached_path, dest)
+            age_hours = max(0.0, (time.time() - float(cached_meta.get("cached_at") or time.time())) / 3600.0)
+            cached_rows = int(cached_meta.get("rows") or 0)
+            result = {
+                "path": dest.name,
+                "bytes": dest.stat().st_size,
+                "sha256": cached_meta.get("sha256"),
+                "rows": cached_rows,
+                "format": cached_meta.get("format") or dest.suffix.lstrip(".").lower() or "csv",
+                "all_available_teams": True,
+                "selected_team_ids": cached_meta.get("selected_team_ids") or sorted(teams),
+                "team_agency_ids": cached_meta.get("team_agency_ids") or agencies,
+                "scope": "target_city",
+                "dataset": "rider_detail",
+                "kind": "rider_detail",
+                "status": "empty" if cached_rows == 0 else "validated",
+                "agency_id": plan.agency_id,
+                "city": plan.city,
+                "start": plan.start,
+                "end": plan.end,
+                "month": None,
+                "target_city_only": True,
+                "binding_generated": False,
+                "payroll_executed": False,
+                "transport": "http",
+                "cached": True,
+            }
+            atomic_json(output / "source_receipt.json", result)
+            self.log(
+                f'[缓存] {plan.city} 骑手数据明细命中当日缓存（{age_hours:.1f} 小时前导出，免重复导出）：{cached_rows} 条'
+            )
+            return result
+
+        def _cache_and_return(res):
+            if use_cache and isinstance(res, dict) and res.get("path"):
+                saved_file = output / res["path"]
+                if saved_file.is_file():
+                    save_rider_detail_cache(plan.agency_id, plan.start, plan.end, saved_file, res)
+            return res
+
         query = self.client.request_json("GET", QUERIES["rider_detail"],
                                          params={"teamId": "", "startAt": plan.start, "endAt": plan.end,
                                                  "pageNum": 1, "pageSize": 1})
@@ -477,7 +576,7 @@ class RiderHttpCollector:
             if not getattr(self, "direct_warned", False):
                 self.direct_warned = True
                 self.log("[导出] 平台当前为同步直出模式；将校验整段日期覆盖，残缺文件不会生成成品")
-            return self._download_sync("rider_detail", plan, output, body=body, teams=teams, agencies=agencies)
+            return _cache_and_return(self._download_sync("rider_detail", plan, output, body=body, teams=teams, agencies=agencies))
         baseline = set(self._tasks())
         self.client.assert_city(plan.agency_id)
         started = self.clock()
@@ -499,14 +598,14 @@ class RiderHttpCollector:
             # synchronous endpoint. A network timeout never takes this branch.
             receipt.update(status="direct_export_required", response_code=payload.get("code"), http_status=200)
             atomic_json(output / "detail_submission.json", receipt)
-            return self._download_sync("rider_detail", plan, output, body=body, teams=teams, agencies=agencies)
+            return _cache_and_return(self._download_sync("rider_detail", plan, output, body=body, teams=teams, agencies=agencies))
         identity = detail_task_id(payload)
         receipt.update(status="acknowledged", task_id=identity, http_status=200, response_code=payload.get("code"))
         atomic_json(output / "detail_submission.json", receipt)
         atomic_json(output / "detail_task.json", {"task_id": identity, "start": plan.start, "end": plan.end,
                                                   "selected_team_ids": sorted(teams)})
         self.log("[导出] 骑手数据明细已提交，正在查询原任务；不会重复提交")
-        return self._wait_detail(plan, output, teams, agencies, baseline, started, identity, fields)
+        return _cache_and_return(self._wait_detail(plan, output, teams, agencies, baseline, started, identity, fields))
 
     def _wait_detail(self, plan, output, teams, agencies, baseline, started, identity, fields=None):
         deadline = self.clock() + self.wait_seconds

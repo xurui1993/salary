@@ -100,6 +100,15 @@ NATIVE_FORMATTED_DATASETS = frozenset({
     'invitation_summary',
     'delivery_waybill',
     'attendance_detail',
+    'xiaoxiang_attendance_detail',
+    'rider_order_detail',
+    'rider_daily',
+    'rider_archive',
+    'xiaoxiang_activity_site',
+    'xiaoxiang_activity_person',
+    'detail_orders',
+    'detail_kesu',
+    'detail_reviews',
 })
 
 
@@ -438,8 +447,7 @@ def _log_order_business_summary(city, plan, result, pipeline, staged_files, log)
     """输出问题单/欺诈单采集、缓存命中、分类统计与成品生成的高价值业务日志。"""
     batches = result.get("order_batches") or []
     waybills_total = sum(int((b or {}).get("waybills") or 0) for b in batches if isinstance(b, dict))
-    cached_days = int((pipeline.metrics or {}).get("cached_days") or 0) if pipeline is not None else 0
-    cache_note = f"（命中本地缓存 {cached_days} 天）" if cached_days > 0 else "（实时平台采集）"
+    cache_note = "（实时平台采集）"
     prob = result.get("问题单") if isinstance(result.get("问题单"), dict) else None
     svc_note = f"，服务奖惩 {int(prob.get('service_rows') or 0):,} 条" if prob and prob.get("service_rows") is not None else ""
     log(f"【{city}】运单与奖惩数据就绪（{plan.start} 至 {plan.end}）：运单 {waybills_total:,} 条{svc_note}{cache_note}")
@@ -601,7 +609,7 @@ def _open_runner(config, log, cancelled, notify):
                     waiting_logged = True
                 cancelled.wait(0.25)
         broker_ctx = (
-            nullcontext()
+            BROKER.operation(config["owner"], cancelled, notify, transport="http", shared=True)
             if bypass_broker_op
             else BROKER.operation(config["owner"], cancelled, notify, transport="http")
         )
@@ -687,10 +695,10 @@ def _open_runner(config, log, cancelled, notify):
                         finally:
                             lane_local.buffer = previous
 
-                    def batch_detail(self, plans, root, account_paths=None, rider_info_paths=None):
+                    def batch_detail(self, plans, root, account_paths=None, rider_info_paths=None, failed_cities=None):
                         from batch_detail import collect_batch_detail
                         return collect_batch_detail(self.client, self._riders, plans, root, lane_log, cancelled,
-                                                    account_paths, rider_info_paths)
+                                                    account_paths, rider_info_paths, failed_cities=failed_cities)
 
                     def merchant_source(self,kind,raw,start,end,resume=None,**scope):return self._merchant.collect(kind,raw,start,end,resume,**scope)
                     def daily(self, plan, raw, selected):
@@ -1342,26 +1350,25 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
 
     if baize_only:
         from binding_sources_http import BindingSources
-        while not COLLECTION_LOCK.acquire(timeout=0.25):
-            _checkpoint(cancelled)
-            set_phase('waiting_collection')
-        try:
-            for description in requested:
-                def baize_download(description=description):
-                    raw = root / 'baize_source'
-                    context.update(raw=raw / 'baize', kind=BAIZE_DATASET)
-                    source = BindingSources(raw, progress_log, cancelled).employees()
-                    return [publish(source, root, description)]
-                run_step([description], baize_download)
-        finally:
-            COLLECTION_LOCK.release()
+        # 白泽独立 HTTP 导出已由 download_jobs 的 'baize' 通道锁保证同平台互斥，不抢占全局 COLLECTION_LOCK，
+        # 避免阻塞小象/蓝橙等无关平台并发采集。
+        for description in requested:
+            def baize_download(description=description):
+                raw = root / 'baize_source'
+                context.update(raw=raw / 'baize', kind=BAIZE_DATASET)
+                source = BindingSources(raw, progress_log, cancelled, use_shared_cache=False, force_refresh=True).employees()
+                return [publish(source, root, description)]
+            run_step([description], baize_download)
         return files
 
     if selected and selected <= {RIDER_DAILY_DATASET, *DETAIL_DATASETS, RIDER_ARCHIVE_DATASET,
                                  RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET,
                                  *XIAOXIANG_ACTIVITY_DATASETS}:
-        # 通知附件类（骑手订单明细/出勤明细）走灯塔通知中心 + 公网 S3 直链，与知了看板互不冲突，无需抢全局 COLLECTION_LOCK。
-        needs_collection_lock = not (selected <= {RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET})
+        # 小象看板（知了）、灯塔通知附件与灯塔骑手档案均为独立只读 HTTP 接口，已按各自平台通道锁隔离，无需抢全局 COLLECTION_LOCK。
+        needs_collection_lock = not (selected <= {
+            RIDER_DAILY_DATASET, RIDER_ARCHIVE_DATASET,
+            RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET,
+        })
         if needs_collection_lock:
             while not COLLECTION_LOCK.acquire(timeout=0.25):
                 _checkpoint(cancelled)
@@ -1393,10 +1400,21 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                                          description['end'], directory,
                                                          log=progress_log, cancelled=cancelled,
                                                          all_dates=all_dates, coverage=coverage)
+                        if isinstance(coverage.get('review_summary'), dict):
+                            description['review_summary'] = coverage['review_summary']
                         missing = coverage.get('missing') or []
+                        site_missing_count = int(coverage.get('site_missing_count') or 0)
+                        invalid_att_count = int(coverage.get('invalid_attachment_count') or 0)
+                        warn_parts = []
                         if missing and description['dataset'] == XIAOXIANG_ATTENDANCE_DATASET:
-                            description['warning'] = '骑手出勤明细缺失 {} 天：{}；已导出其余日期'.format(
-                                len(missing), _missing_text(missing, max_length=120))
+                            warn_parts.append('骑手出勤明细全局缺失 {} 天：{}'.format(
+                                len(missing), _missing_text(missing, max_length=120)))
+                        if site_missing_count > 0:
+                            warn_parts.append('有 {} 个站点存在日期缺失（详见复核摘要）'.format(site_missing_count))
+                        if invalid_att_count > 0:
+                            warn_parts.append('有 {} 个通知附件因缺少关键列被跳过'.format(invalid_att_count))
+                        if warn_parts:
+                            description['warning'] = '；'.join(warn_parts)
                     elif description['dataset'] in XIAOXIANG_ACTIVITY_DATASETS:
                         from xiaoxiang_activity import generate_activity_export
                         workbook = generate_activity_export(description['dataset'], directory,
@@ -1480,8 +1498,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             )
         except AccountSwitchError as exc:
             raise BillCollectionError(str(exc)) from None
-    if (mdr_items and early_fresh_binding and config.get('task_kind') != 'payroll_source'
-            and runner_factory is None):
+    if early_fresh_binding and runner_factory is None and (mdr_items or config.get('task_kind') == 'payroll_source'):
         from concurrent.futures import ThreadPoolExecutor
         import contextvars
         from binding_sources_http import BindingSources
@@ -1489,7 +1506,8 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             progress_log('[资料] ' + str(message), *args, **kwargs)
         early_binding_sources = BindingSources(
             root / '原始资料' / '支付绑定公共来源', _early_material_log, cancelled,
-            required_account_type='shanggou', ignore_run_id=config.get('_run_id'))
+            required_account_type='shanggou', ignore_run_id=config.get('_run_id'),
+            use_shared_cache=True, force_refresh=bool(config.get('force_refresh_binding')))
         early_months = sorted({value['start'][:7] for value in requested
                                if value['dataset'] == 'payment_binding'})
         early_materials_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='binding-materials')
@@ -1788,7 +1806,8 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                 progress_log('[资料] ' + str(message), *args, **kwargs)
             binding_sources = BindingSources(
                 root / '原始资料' / '支付绑定公共来源', material_log, cancelled,
-                required_account_type='shanggou', ignore_run_id=config.get('_run_id'))
+                required_account_type='shanggou', ignore_run_id=config.get('_run_id'),
+                use_shared_cache=True, force_refresh=bool(config.get('force_refresh_binding')))
             months = sorted({value['start'][:7] for value in requested if value['dataset'] == 'payment_binding'})
             materials_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='binding-materials')
             def prefetch_materials():
@@ -1832,12 +1851,14 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                     groups = {}
                     for value in fresh:
                         groups.setdefault(value['start'][:7], []).append(value)
+                    batch_failed_cities = {}
                     try:
                         for month, values in sorted(groups.items()):
                             plans = [SimpleNamespace(city=value['city'], agency_id=mapping[value['city']],
                                                      start=value['start'], end=value['end'],
                                                      month=month) for value in values]
-                            batch_details.update(runner.batch_detail(plans, root, batch_accounts, batch_infos))
+                            batch_details.update(runner.batch_detail(
+                                plans, root, batch_accounts, batch_infos, failed_cities=batch_failed_cities))
                     except Exception as exc:
                         message = str(_failure(exc, 'collect', 'rider_detail'))
                         log(message)
@@ -1851,13 +1872,36 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                         checkpoint_manifest()
                         if set(config['datasets']) <= {'payment_binding', 'abnormal_followup'}:
                             return files
+                    if batch_failed_cities:
+                        for (failed_city, failed_month), failed_exc in batch_failed_cities.items():
+                            failed_key = (failed_city, failed_month)
+                            failed_batch_keys.add(failed_key)
+                            message = str(_failure(failed_exc, 'collect', 'rider_detail'))
+                            city_fresh = [
+                                value for value in fresh
+                                if (value['city'], value['start'][:7]) == failed_key
+                            ]
+                            city_followups = [
+                                value for value in requested
+                                if value['dataset'] == 'abnormal_followup'
+                                and (value['city'], value['start'][:7]) == failed_key
+                            ]
+                            if city_fresh or city_followups:
+                                update(city_fresh + city_followups, 'error', message, phase='failed',
+                                       **failure_context(failed_exc))
+                        checkpoint_manifest()
+                        all_fresh_keys = {(value['city'], value['start'][:7]) for value in fresh}
+                        if (all_fresh_keys <= failed_batch_keys
+                                and set(config['datasets']) <= {'payment_binding', 'abnormal_followup'}):
+                            return files
             def local_binding(source_paths, employees, proxies, plan, directory, logger, event, cache, exchange,
-                              full_binding_dir=None, write_full_binding=False):
+                              full_binding_dir=None, write_full_binding=False, refresh_binding_only=False):
                 from binding_download import generate_binding
                 with generation_context(cache, exchange):
                     return generate_binding(source_paths, employees, proxies, plan, directory, logger, event,
                                             full_binding_dir=full_binding_dir,
-                                            write_full_binding=write_full_binding)
+                                            write_full_binding=write_full_binding,
+                                            refresh_binding_only=refresh_binding_only)
 
             def _publish_binding_info(job, file, stats):
                 info = publish(file, job['output'], job['description'])
@@ -2089,11 +2133,14 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                         first_info, first_raw, first_kind, plans[first_kind])
                                     rest_kinds = kinds[1:]
                                     extra_lanes = runner.lanes(1 + len(rest_kinds))[1:]
-                                    def _bg_material_log(message, *args, **kwargs):
-                                        progress_log('[资料] ' + str(message), *args, **kwargs)
-                                    bg_sources = BindingSources(
-                                        root / '原始资料' / '支付绑定公共来源', _bg_material_log, cancelled,
-                                        required_account_type='shanggou', ignore_run_id=config.get('_run_id'))
+                                    bg_sources = None
+                                    if materials_future is None:
+                                        def _bg_material_log(message, *args, **kwargs):
+                                            progress_log('[资料] ' + str(message), *args, **kwargs)
+                                        bg_sources = BindingSources(
+                                            root / '原始资料' / '支付绑定公共来源', _bg_material_log, cancelled,
+                                            required_account_type='shanggou', ignore_run_id=config.get('_run_id'),
+                                            use_shared_cache=True, force_refresh=bool(config.get('force_refresh_binding')))
                                     def _fetch_rider_lane(lane, kind):
                                         with lane.capture() as messages:
                                             try:
@@ -2103,7 +2150,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                                 return {'path': path, 'logs': list(messages)}
                                             except Exception as exc:
                                                 return {'error': exc, 'logs': list(messages)}
-                                    with ThreadPoolExecutor(max_workers=len(rest_kinds) + 2,
+                                    with ThreadPoolExecutor(max_workers=len(rest_kinds) + (2 if bg_sources is not None else 0),
                                                             thread_name_prefix='payroll-binding') as p_pool:
                                         rider_futs = {
                                             kind: p_pool.submit(
@@ -2111,8 +2158,8 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                                 _fetch_rider_lane, extra_lanes[idx], kind)
                                             for idx, kind in enumerate(rest_kinds)
                                         }
-                                        emp_fut = p_pool.submit(contextvars.copy_context().run, bg_sources.employees)
-                                        prx_fut = p_pool.submit(contextvars.copy_context().run, bg_sources.proxies, month)
+                                        emp_fut = p_pool.submit(contextvars.copy_context().run, bg_sources.employees) if bg_sources is not None else None
+                                        prx_fut = p_pool.submit(contextvars.copy_context().run, bg_sources.proxies, month) if bg_sources is not None else None
                                         rider_errors = []
                                         for kind in rest_kinds:
                                             res = rider_futs[kind].result()
@@ -2124,8 +2171,12 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                                 source_paths[kind] = res['path']
                                         if rider_errors:
                                             raise rider_errors[0]
-                                        employees = emp_fut.result()
-                                        proxies = prx_fut.result()
+                                        if materials_future is not None:
+                                            employees, proxies_by_month = materials_future.result()
+                                            proxies = proxies_by_month[month]
+                                        else:
+                                            employees = emp_fut.result()
+                                            proxies = prx_fut.result()
                                 else:
                                     for kind in kinds:
                                         _checkpoint(cancelled)
@@ -2161,13 +2212,27 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                     employees = binding_sources.employees()
                                     proxies = binding_sources.proxies(month)
                             if not materials and config.get('task_kind') == 'payroll_source' and employees is None:
-                                employees = binding_sources.employees()
-                                proxies = binding_sources.proxies(month)
+                                if materials_future is not None:
+                                    employees, proxies_by_month = materials_future.result()
+                                    proxies = proxies_by_month[month]
+                                else:
+                                    employees = binding_sources.employees()
+                                    proxies = binding_sources.proxies(month)
                             full_binding_dir = root / '原始资料' / '支付绑定平台表'
-                            first_city = config['cities'][0] if config['cities'] else city
-                            first_month = min((value['start'][:7] for value in requested
-                                               if value['dataset'] == 'payment_binding'), default=month)
-                            write_full_binding = city == first_city and month == first_month
+                            first_city = next(
+                                (value['city'] for value in requested
+                                 if value['dataset'] == 'payment_binding'
+                                 and (value['city'], value['start'][:7]) not in failed_batch_keys),
+                                config['cities'][0] if config['cities'] else city,
+                            )
+                            first_month = min(
+                                (value['start'][:7] for value in requested
+                                 if value['dataset'] == 'payment_binding'
+                                 and (value['city'], value['start'][:7]) not in failed_batch_keys),
+                                default=month,
+                            )
+                            refresh_binding_only = bool(config.get('refresh_binding_only'))
+                            write_full_binding = (not refresh_binding_only) and city == first_city and month == first_month
                             set_phase('validating')
                             # 与账单使用同一范围；全量模式不预先丢弃取分离骑手。
                             include = separation_filter.filter_direction(config)
@@ -2184,7 +2249,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                                      f"{proof['rows_before']} → {proof['rows_after']} 行")
                                 generate = partial(local_binding, source_paths, employees, proxies, binding_plan,
                                                    directory, progress_log, cancelled, shared_cache(), exchange,
-                                                   full_binding_dir, write_full_binding)
+                                                   full_binding_dir, write_full_binding, refresh_binding_only)
                                 binding_jobs.append({'description': description, 'output': output, 'directory': directory,
                                                      'generate': generate, 'logs': None,
                                                      'future': None, 'process': False})
@@ -2281,13 +2346,11 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                             except IssueRuleError as error:
                                 raise BillCollectionError(f"问题单判定规则无法读取：{error}") from None
                             from order_pipeline import OrderPipeline
-                            owner_key = hashlib.sha256(config["owner"].encode()).hexdigest()[:24]
-                            cache_path = Path(__file__).parent / ".local_downloads" / "order_cache" / owner_key / "sources.sqlite3"
                             def progress(value):
                                 update_item({"status": "running", "phase": current_phase, "_run_event": True,
                                              "order_progress": value})
-                            pipeline = OrderPipeline(raw, plan, set(order_selected), cache_path, cancelled, progress,
-                                                     refresh=config.get("refresh_history", False))
+                            pipeline = OrderPipeline(raw, plan, set(order_selected), None, cancelled, progress,
+                                                     refresh=True)
                             pipeline.collect_platform(runner)
                             generated = raw / "order_processed"
                             generated.mkdir(exist_ok=True)
@@ -2319,13 +2382,11 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                 downloads = runner.resume_orders(plan, raw / "issue_orders", set(order_selected), source_dir)
                             elif hasattr(runner, "orders_batch"):
                                 from order_pipeline import OrderPipeline
-                                owner_key = hashlib.sha256(config["owner"].encode()).hexdigest()[:24]
-                                cache_path = Path(__file__).parent / ".local_downloads" / "order_cache" / owner_key / "sources.sqlite3"
                                 def progress(value):
                                     update_item({"status": "running", "phase": current_phase, "_run_event": True,
                                                  "order_progress": value})
-                                pipeline = OrderPipeline(raw, plan, set(order_selected), cache_path, cancelled, progress,
-                                                         refresh=config.get("refresh_history", False))
+                                pipeline = OrderPipeline(raw, plan, set(order_selected), None, cancelled, progress,
+                                                         refresh=True)
                                 downloads, prepared, batches = pipeline.collect(runner)
                             else:
                                 downloads = runner.orders(plan, raw / "issue_orders", set(order_selected))

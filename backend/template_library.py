@@ -10,7 +10,7 @@ import zipfile
 
 from openpyxl import Workbook, load_workbook
 
-CITIES = ('三亚', '上海', '东莞', '保定', '北京', '大连', '天津', '宁波', '广州', '泉州', '深圳', '韶关')
+CITIES = ('三亚', '上海', '东莞', '北京', '天津', '宁波', '广州', '泉州', '深圳', '韶关')
 CATALOG = {f'{city}-template.xlsx': {'business_line': '淘宝闪购', 'scope': city} for city in CITIES}
 CATALOG['小象-template.xlsx'] = {'business_line': '美团灯塔', 'scope': '灯塔业务'}
 REQUIRED_HEADERS = ('业务城市', '骑手ID', '开始日期', '结束日期', '结算类型')

@@ -3,7 +3,7 @@ import datetime as dt
 import re
 
 ALL_CITIES = '全部城市'
-SELECTABLE_CITIES = ('保定', '北京', '潮州', '大连', '东莞', '广州', '惠州', '宁波',
+SELECTABLE_CITIES = ('北京', '潮州', '东莞', '广州', '惠州', '宁波',
                      '泉州', '三亚', '汕头', '上海', '韶关', '深圳', '台州', '天津')
 MDR_CITIES = SELECTABLE_CITIES
 _MONTH = re.compile(r'(\d{4})-(0[1-9]|1[0-2])')

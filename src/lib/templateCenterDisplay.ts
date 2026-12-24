@@ -52,10 +52,10 @@ export const TEMPLATE_REGION_GROUPS: { id: string; label: string; cities: string
   { id: 'all', label: '全部地区', cities: [] },
   { id: 'south', label: '华南', cities: ['广州', '深圳', '东莞', '韶关', '三亚'] },
   { id: 'east', label: '华东', cities: ['上海', '宁波', '台州', '泉州', '杭州', '苏州', '南京'] },
-  { id: 'north', label: '华北与东北', cities: ['北京', '天津', '保定', '大连'] },
+  { id: 'north', label: '华北与东北', cities: ['北京', '天津'] },
 ];
 
-const BUILTIN_CITIES = ['三亚', '上海', '东莞', '保定', '北京', '大连', '天津', '宁波', '广州', '泉州', '深圳', '韶关'] as const;
+const BUILTIN_CITIES = ['三亚', '上海', '东莞', '北京', '天津', '宁波', '广州', '泉州', '深圳', '韶关'] as const;
 
 const BUILTIN_CITY_SIZES: Record<string, number> = {
   三亚: 24371,

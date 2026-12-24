@@ -11,6 +11,25 @@ from parttime_source import SourceError
 POLICY='readable_delivery_v1'
 
 
+def _link_or_copy(src,dst):
+    dst=Path(dst)
+    dst.parent.mkdir(parents=True,exist_ok=True)
+    if dst.exists() or dst.is_symlink():
+        dst.unlink()
+    try:
+        os.link(src,dst)
+    except OSError:
+        shutil.copy2(src,dst)
+
+
+def _file_stat_sig(path):
+    try:
+        st=Path(path).stat()
+        return [st.st_size,st.st_mtime_ns]
+    except OSError:
+        return None
+
+
 def collect(folder,state,manager):
     from payroll_inputs import LABELS,validate_upload,save,readiness
     from parttime_source import clean_rider_bill
@@ -46,7 +65,7 @@ def collect(folder,state,manager):
                     part=raw/(kind+'_'+scope+'_'+info['id']+Path(path).suffix)
                     if kind=='rider_monthly':
                         part=part.with_suffix('.csv');clean_rider_bill(path,part,SimpleNamespace(**state['plan']))
-                    else:shutil.copy2(path,part)
+                    else:_link_or_copy(path,part)
                     parts.append(part)
                 except Exception as exc:
                     # No failure ledger/retry item is created for optional inputs.
@@ -65,9 +84,6 @@ def collect(folder,state,manager):
                 state['items'][kind]={'label':old['label'],'status':'ready','file':str(target.relative_to(folder/'input')),'bytes':target.stat().st_size}
                 continue
             except Exception as exc:reasons.append('资料整理失败：'+source_reason(exc,'input_validation'))
-        from payroll_inputs import _try_reuse_historical_backup
-        if kind != 'payment_binding' and _try_reuse_historical_backup(folder, state, kind, usable_dir=destination, reason='风神实时抓取未返回可用资料'):
-            continue
         note=input_note(reasons)
         mandatory_kind = kind == 'delivery_fee' or (state.get('mode') == 'fengshen' and kind == 'payment_binding' and not state.get('skip_baize'))
         state['items'][kind]={'label':old['label'],'status':'unavailable' if mandatory_kind else 'omitted',
@@ -79,8 +95,20 @@ def collect(folder,state,manager):
     # The template itself is copied into the calculation directory; the source
     # template and all downloaded originals remain untouched.
     template=folder/'input'/state['plan']['template']
-    shutil.copy2(template,destination/Path(state['plan']['template']).name)
+    template_dest=destination/Path(state['plan']['template']).name
+    shutil.copy2(template,template_dest)
     state['calculation_input']='usable'
+    verified_sigs={}
+    for vkey in ('delivery_fee','payment_binding'):
+        vitem=state['items'].get(vkey) or {}
+        if vitem.get('status')=='ready' and vitem.get('file'):
+            sig=_file_stat_sig((folder/'input'/vitem['file']).resolve())
+            if sig is not None:
+                verified_sigs[vkey]=sig
+    tpl_sig=_file_stat_sig(template_dest.resolve())
+    if tpl_sig is not None:
+        verified_sigs['template']=tpl_sig
+    state['readability_verified']=verified_sigs
     readiness(state);save(folder,state)
 
 
@@ -91,13 +119,16 @@ def inputs(folder,state):
     base=(folder/'input').resolve()
     if not root.is_relative_to(base):raise SourceError('资料目录不可访问，本次任务结束')
     template=root/Path(state['plan']['template']).name
+    verified_sigs=state.get('readability_verified') if isinstance(state.get('readability_verified'),dict) else {}
     try:
-        book=load_workbook(template,read_only=True);book.close()
+        if not (verified_sigs.get('template') and _file_stat_sig(template)==verified_sigs.get('template')):
+            book=load_workbook(template,read_only=True);book.close()
         value=state['items']['delivery_fee']
         if value['status']!='ready':raise ValueError()
         path=(base/value['file']).resolve()
         if not path.is_relative_to(base):raise ValueError()
-        validate_upload(path,'delivery_fee',readability_only=True)
+        if not (verified_sigs.get('delivery_fee') and _file_stat_sig(path)==verified_sigs.get('delivery_fee')):
+            validate_upload(path,'delivery_fee',readability_only=True)
     except Exception:raise SourceError('模板或配送费无法读取，本次任务结束') from None
     if state.get('mode') == 'fengshen' and not state.get('skip_baize'):
         binding_item = state['items'].get('payment_binding') or {}
@@ -108,7 +139,8 @@ def inputs(folder,state):
         if not binding_path.is_relative_to(base):
             raise SourceError('骑手支付绑定文件目录无效，核算已暂停')
         try:
-            validate_upload(binding_path, 'payment_binding', readability_only=True)
+            if not (verified_sigs.get('payment_binding') and _file_stat_sig(binding_path)==verified_sigs.get('payment_binding')):
+                validate_upload(binding_path, 'payment_binding', readability_only=True)
         except Exception as exc:
             raise SourceError(f'骑手支付绑定无法读取，核算已暂停：{exc}') from None
     return root

@@ -844,7 +844,7 @@ class FulltimePayrollQueue:
             except Exception as exc:
                 self._append_log(task, f"上月骑手详情拉取跳过（不影响主工资表）：{exc}", "WARN")
 
-        # 4. 风神问题单与欺诈单（独立子任务，默认 refresh_history=True 绕过本地缓存，除非显式启用缓存）
+        # 4. 风神问题单与欺诈单（独立子任务，始终实时拉取最新数据，不复用历史缓存）
         if fs_issue_datasets:
             issue_payload = {
                 "cities": [city],
@@ -853,7 +853,7 @@ class FulltimePayrollQueue:
                 "end": end,
                 "months": [month],
                 "exclude_separation": bool(task.get("exclude_separation", True)),
-                "refresh_history": not use_cache,
+                "refresh_history": True,
                 "_payroll_child_internal": True,
             }
             try:

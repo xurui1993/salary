@@ -308,11 +308,13 @@ def enrich_delivery_sheet_with_archive(
     data_start_row: int = 4,
     roster: dict[str, Any] | None = None,
 ) -> int:
-    """用蓝橙员工档案填充配送所得表新增 6 列：优先身份证号，其次骑手ID，再次站点名称+骑手姓名。"""
+    """用蓝橙员工档案填充配送所得表新增 4 列：优先身份证号，其次骑手ID，再次站点名称+骑手姓名。"""
     target_cols = ensure_archive_columns_on_sheet(ws, header_row=header_row)
-    archive_files = _find_source_files(source_folder, ("蓝橙员工档案", "员工档案", "骑手档案"))
+    archive_files = _find_source_files(source_folder, ("蓝橙员工档案", "员工档案"))
     if not archive_files:
-        log("未找到蓝橙员工档案源文件，配送所得表新增 6 列保持空白", "INFO")
+        archive_files = _find_source_files(source_folder, ("骑手档案",))
+    if not archive_files:
+        log("未找到蓝橙员工档案源文件，配送所得表新增 4 列保持空白", "INFO")
         return 0
 
     frames = []
@@ -372,7 +374,13 @@ def enrich_delivery_sheet_with_archive(
         if h and h not in sheet_headers:
             sheet_headers[h] = c
 
-    ws_idcard_col = sheet_headers.get("骑手身份证") or sheet_headers.get("身份证号") or sheet_headers.get("身份证号码")
+    ws_idcard_col = (
+        sheet_headers.get("收款人身份证号码")
+        or sheet_headers.get("收款人身份证")
+        or sheet_headers.get("骑手身份证")
+        or sheet_headers.get("身份证号")
+        or sheet_headers.get("身份证号码")
+    )
     ws_rid_col = sheet_headers.get("骑手ID") or 3
     ws_team_col = sheet_headers.get("团队名称") or 2
     ws_name_col = sheet_headers.get("骑手姓名") or 4
@@ -683,3 +691,97 @@ def reorder_payroll_sheets(wb) -> None:
         wb._sheets = front + ordered + tail
 
     format_target_extra_sheets(wb)
+
+
+def build_roster_check_details(wb, extra_detail_index: dict[tuple[str, str], set[str]] | None = None) -> list[list[str]]:
+    """核对申请名单与配送所得表差异（缺失人员：骑手ID错误 vs 周期内无单量）。
+
+    必须在『骑手详情』按申请名单过滤之前调用（或传入预构建的 extra_detail_index），
+    以便用全量骑手数据按「团队名称 + 骑手姓名」精确反查正确骑手ID。
+    返回 5 列：[团队名称, 申请骑手ID, 骑手姓名, 正确骑手ID, 核对结果]
+    """
+    if "申请名单" not in wb.sheetnames:
+        return []
+    delivery_sheet_name = next((n for n in ("配送所得表", "配送费明细") if n in wb.sheetnames), None)
+    if not delivery_sheet_name:
+        return []
+
+    # 1. 提取申请名单（去重保留首次顺序）
+    ws_app = wb["申请名单"]
+    app_headers: dict[str, int] = {}
+    for c in range(1, ws_app.max_column + 1):
+        h = _clean_text(ws_app.cell(1, c).value)
+        if h and h not in app_headers:
+            app_headers[h] = c
+    c_app_rid = next((app_headers[k] for k in ("骑手ID", "骑手id", "人员ID", "配送员ID") if k in app_headers), None)
+    if not c_app_rid:
+        return []
+    c_app_team = next((app_headers[k] for k in ("团队名称", "站点名称", "团队") if k in app_headers), None)
+    c_app_name = next((app_headers[k] for k in ("骑手姓名", "姓名") if k in app_headers), None)
+
+    applicants: list[tuple[str, str, str]] = []
+    seen_app: set[tuple[str, str, str]] = set()
+    for r in range(2, ws_app.max_row + 1):
+        rid = _norm_rider_id(ws_app.cell(r, c_app_rid).value)
+        team = _clean_text(ws_app.cell(r, c_app_team).value) if c_app_team else ""
+        name = _clean_text(ws_app.cell(r, c_app_name).value) if c_app_name else ""
+        if not rid and not name:
+            continue
+        key = (team, rid, name)
+        if key in seen_app:
+            continue
+        seen_app.add(key)
+        applicants.append(key)
+
+    # 2. 提取配送所得表中核算周期内实际有单骑手ID集合
+    ws_del = wb[delivery_sheet_name]
+    del_headers: dict[str, int] = {}
+    for c in range(1, ws_del.max_column + 1):
+        h = _clean_text(ws_del.cell(3, c).value)
+        if h and h not in del_headers:
+            del_headers[h] = c
+    c_del_rid = del_headers.get("骑手ID") or del_headers.get("骑手id") or 3
+    active_ids: set[str] = set()
+    for r in range(4, ws_del.max_row + 1):
+        rid = _norm_rider_id(ws_del.cell(r, c_del_rid).value)
+        if rid:
+            active_ids.add(rid)
+
+    # 3. 从未过滤的『骑手详情 / 骑手档案 / 日维度单量』及预构建索引按「团队名称 + 骑手姓名」建立精确 ID 索引
+    detail_index: dict[tuple[str, str], set[str]] = {}
+    if extra_detail_index:
+        for _k, _ids in extra_detail_index.items():
+            detail_index.setdefault(_k, set()).update(_ids)
+    for det_sheet_name in ("骑手详情", "骑手档案", "日维度单量"):
+        if det_sheet_name not in wb.sheetnames:
+            continue
+        ws_det = wb[det_sheet_name]
+        det_headers: dict[str, int] = {}
+        for c in range(1, ws_det.max_column + 1):
+            h = _clean_text(ws_det.cell(1, c).value)
+            if h and h not in det_headers:
+                det_headers[h] = c
+        c_det_team = next((det_headers[k] for k in ("团队名称", "站点名称", "骑手所属站点名称", "配送站名称", "团队") if k in det_headers), None)
+        c_det_name = next((det_headers[k] for k in ("骑手姓名", "姓名", "配送员姓名") if k in det_headers), None)
+        c_det_rid = next((det_headers[k] for k in ("骑手ID", "骑手id", "人员ID", "配送员ID") if k in det_headers), None)
+        if c_det_team and c_det_name and c_det_rid:
+            max_col = max(c_det_team, c_det_name, c_det_rid)
+            for row in ws_det.iter_rows(min_row=2, max_col=max_col, values_only=True):
+                d_team = _clean_text(row[c_det_team - 1])
+                d_name = _clean_text(row[c_det_name - 1])
+                d_rid = _norm_rider_id(row[c_det_rid - 1])
+                if d_team and d_name and d_rid:
+                    detail_index.setdefault((d_team, d_name), set()).add(d_rid)
+
+    # 4. 逐人比对缺失原因
+    results: list[list[str]] = []
+    for team, rid, name in applicants:
+        if rid and rid in active_ids:
+            continue
+        matched_ids = detail_index.get((team, name), set()) if (team and name) else set()
+        other_ids = sorted(x for x in matched_ids if x != rid)
+        if other_ids and (not rid or rid not in matched_ids):
+            results.append([team, rid or "—", name, "、".join(other_ids), "骑手ID错误"])
+        else:
+            results.append([team, rid or "—", name, "—", "周期内无单量"])
+    return results

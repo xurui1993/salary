@@ -486,7 +486,7 @@ export function PayrollQueueTable({
                                             : '重刷中…'
                                           : isRefreshError
                                             ? '重刷失败'
-                                            : '价格重刷'}
+                                            : '数据重刷'}
                                       </span>
                                     </span>
                                   </button>
@@ -698,6 +698,9 @@ export function FlashPayrollWorkbench({
   const [selectedId, setSelectedId] = useState('');
   const [checked, setChecked] = useState<string[]>([]);
   const [detailTaskId, setDetailTaskId] = useState('');
+  const [dataRefreshDialogTask, setDataRefreshDialogTask] = useState<PayrollQueueTask | null>(null);
+  const [refreshTargetPrice, setRefreshTargetPrice] = useState(true);
+  const [refreshTargetBinding, setRefreshTargetBinding] = useState(true);
   const [detailTab, setDetailTab] = useState<PayrollDetailTab | undefined>(undefined);
   const [priceRefreshStates, setPriceRefreshStates] = useState<Record<string, PostActionLocalState>>({});
   const [problemExcludeStates, setProblemExcludeStates] = useState<Record<string, PostActionLocalState>>({});
@@ -744,6 +747,7 @@ export function FlashPayrollWorkbench({
   const focusBatchRef = useRef('');
   const excludeSeparation = config.payrollExcludeSeparation ?? true;
   const skipPaymentBinding = Boolean(config.payrollSkipPaymentBinding);
+  const forceRefreshBinding = Boolean(config.payrollForceRefreshBinding);
   const enableInterceptor = Boolean(config.enableInterceptor);
   const matchMode = normalizePayrollMatchModePreference(config.payrollMatchMode);
 
@@ -1200,6 +1204,36 @@ export function FlashPayrollWorkbench({
     pushToast(`已发起下载：${filename}`);
   };
 
+  const openMaterialsDirectory = async (task: PayrollQueueTask) => {
+    if (!task.batch_id) return;
+    await act(async () => {
+      const response = await request(
+        `/api/parttime/preparations/${encodeURIComponent(task.batch_id)}/materials/open-dir`,
+        {},
+      );
+      const data = await response.json().catch(() => ({}));
+      if (data?.opened) {
+        pushToast('已打开本地资料目录');
+      } else if (data?.path) {
+        pushToast(`资料目录：${data.path}`);
+      }
+    });
+  };
+
+  const downloadAllMaterials = async (task: PayrollQueueTask) => {
+    if (!task.batch_id) return;
+    await act(async () => {
+      const response = await request(
+        `/api/parttime/preparations/${encodeURIComponent(task.batch_id)}/materials/download-all`,
+      );
+      const city = task.plan?.city || '兼职';
+      const fallbackName = `${city}_核算资料包.zip`;
+      const filename = resolveDownloadFilename(response, fallbackName);
+      saveDownloadBlob(await readDownloadResponse(response, filename), filename);
+      pushToast(`已打包下载：${filename}`);
+    });
+  };
+
   const directory = (task: PayrollQueueTask) =>
     void act(async () => {
       const recordKey = 'payroll_' + task.batch_id;
@@ -1295,7 +1329,7 @@ export function FlashPayrollWorkbench({
   );
 
   const runInlinePriceRefresh = useCallback(
-    async (task: PayrollQueueTask) => {
+    async (task: PayrollQueueTask, targets: ('price' | 'binding')[] = ['price', 'binding']) => {
       if (priceRefreshStates[task.id]?.status === 'running') return;
       if (priceRefreshTimersRef.current[task.id]) {
         clearTimeout(priceRefreshTimersRef.current[task.id]);
@@ -1310,13 +1344,13 @@ export function FlashPayrollWorkbench({
       setDetailTab('refresh-price');
       setDetailTaskId(task.id);
       const cityLabel = task.plan?.city || taskLabel(task);
-      const alertTitle = `${cityLabel} · 兼职价格重刷`;
+      const alertTitle = `${cityLabel} · 数据重刷`;
       try {
         const res = await api.current(`${API}/${encodeURIComponent(task.id)}/refresh-price`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: '{}',
-          signal: AbortSignal.timeout(180000),
+          body: JSON.stringify({ targets }),
+          signal: AbortSignal.timeout(240000),
         });
         const rawText = await res.text().catch(() => '');
         let data: any = {};
@@ -1641,9 +1675,26 @@ export function FlashPayrollWorkbench({
                       aria-label="跳过支付绑定"
                       checked={skipPaymentBinding}
                       disabled={uploading}
-                      onChange={event => onConfigChange({ payrollSkipPaymentBinding: event.target.checked })}
+                      onChange={event => onConfigChange(
+                        event.target.checked
+                          ? { payrollSkipPaymentBinding: true, payrollForceRefreshBinding: false }
+                          : { payrollSkipPaymentBinding: false }
+                      )}
                     />
                     <span>跳过支付绑定</span>
+                  </label>
+                  <label
+                    className="pq-intake-option"
+                    title="勾选后跳过商翼 15 分钟缓存实时重拉；风神员工档案默认复用 24 小时全局缓存（免重复短信验证），超时自动更新。"
+                  >
+                    <input
+                      type="checkbox"
+                      aria-label="强制刷新绑定"
+                      checked={forceRefreshBinding && !skipPaymentBinding}
+                      disabled={uploading || skipPaymentBinding}
+                      onChange={event => onConfigChange({ payrollForceRefreshBinding: event.target.checked })}
+                    />
+                    <span>强制刷新绑定</span>
                   </label>
                   <label
                     className="pq-intake-option"
@@ -2032,7 +2083,11 @@ export function FlashPayrollWorkbench({
               onPermanentDelete={openPermanentDelete}
               onDownload={download}
               onOpenDirectory={directory}
-              onRefreshPrice={runInlinePriceRefresh}
+              onRefreshPrice={task => {
+                setRefreshTargetPrice(true);
+                setRefreshTargetBinding(true);
+                setDataRefreshDialogTask(task);
+              }}
               onExcludeProblems={triggerExcludeFilePicker}
               priceRefreshStates={priceRefreshStates}
               problemExcludeStates={problemExcludeStates}
@@ -2111,6 +2166,8 @@ export function FlashPayrollWorkbench({
         onDownload={download}
         onFetchMaterialFiles={fetchMaterialFiles}
         onDownloadMaterial={downloadMaterial}
+        onOpenMaterialsDirectory={openMaterialsDirectory}
+        onDownloadAllMaterials={downloadAllMaterials}
         onOpenDirectory={directory}
         onStop={stop}
         onRetry={retryTask}
@@ -2239,6 +2296,49 @@ export function FlashPayrollWorkbench({
               await refresh(true);
             })
           }
+        />
+      )}
+
+      {dataRefreshDialogTask && (
+        <WorkbenchConfirmModal
+          title={`数据重刷 · ${dataRefreshDialogTask.plan?.city || taskLabel(dataRefreshDialogTask)}`}
+          description="请选择本次需要重新拉取并同步回写工资表与复核摘要的数据项（原成品将自动备份）："
+          extraContent={
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 8 }}>
+              <label className="wbx-modal__check">
+                <input
+                  type="checkbox"
+                  checked={refreshTargetPrice}
+                  onChange={event => setRefreshTargetPrice(event.target.checked)}
+                />
+                <span>
+                  <strong>单价重刷</strong>：拉取新蓝橙最新兼职价格档案，补齐无单价并更新调价变动（变动处标红）
+                </span>
+              </label>
+              <label className="wbx-modal__check">
+                <input
+                  type="checkbox"
+                  checked={refreshTargetBinding}
+                  onChange={event => setRefreshTargetBinding(event.target.checked)}
+                />
+                <span>
+                  <strong>支付绑定重刷</strong>：强制刷新商翼最新绑定与风神收薪/黑户代领（风神员工档案复用 24h 缓存，免短信验证），并同步更新复核摘要未绑名单
+                </span>
+              </label>
+            </div>
+          }
+          confirmLabel="开始数据重刷"
+          busy={!refreshTargetPrice && !refreshTargetBinding}
+          onCancel={() => setDataRefreshDialogTask(null)}
+          onConfirm={() => {
+            const targets: ('price' | 'binding')[] = [];
+            if (refreshTargetPrice) targets.push('price');
+            if (refreshTargetBinding) targets.push('binding');
+            if (!targets.length) return;
+            const targetTask = dataRefreshDialogTask;
+            setDataRefreshDialogTask(null);
+            void runInlinePriceRefresh(targetTask, targets);
+          }}
         />
       )}
 

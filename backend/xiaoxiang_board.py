@@ -346,7 +346,7 @@ def _write_daily_table(header, records, target, prefix, cancelled=None, number_f
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(prefix + uuid.uuid4().hex + '.xlsx')
     widths = [display_width(name) for name in header]
-    for values in records:
+    for values in records[:2000]:
         for index, value in enumerate(values):
             widths[index] = max(widths[index], display_width(value))
     if number_formats:
@@ -507,14 +507,46 @@ def generate_rider_daily_range(start, end, directory, log=None, cancelled=None, 
         start.isoformat(), end.isoformat(), (end - start).days + 1))
     if cancelled is not None and cancelled.is_set():
         raise LighthouseError('区间日维度骑手分析已取消')
-    session = board_session(state)
+    all_days = []
+    cur = start
+    while cur <= end:
+        all_days.append(cur)
+        cur += timedelta(days=1)
+
     days, skipped, canonical = [], [], None
+    workers = min(4, len(all_days))
+
+    def _fetch_one_day(target_day):
+        if cancelled is not None and cancelled.is_set():
+            raise LighthouseError('区间日维度骑手分析已取消')
+        last_exc = None
+        for attempt in range(2):
+            sess = board_session(state)
+            try:
+                return target_day, query_rider_daily(sess, target_day)
+            except SessionExpired:
+                raise
+            except Exception as exc:
+                last_exc = exc
+                if attempt == 0 and (cancelled is None or not cancelled.is_set()):
+                    import time as _time
+                    _time.sleep(1.5)
+                    continue
+                raise
+            finally:
+                sess.close()
+        raise last_exc
+
     try:
-        day = start
-        while day <= end:
+        if workers > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='xx-daily') as pool:
+                fetched = list(pool.map(_fetch_one_day, all_days))
+        else:
+            fetched = [_fetch_one_day(all_days[0])]
+        for day, result in sorted(fetched, key=lambda item: item[0]):
             if cancelled is not None and cancelled.is_set():
                 raise LighthouseError('区间日维度骑手分析已取消')
-            result = query_rider_daily(session, day)
             rows, metas = result['rows'], result['metas']
             if not rows:
                 skipped.append(day.isoformat())
@@ -527,13 +559,10 @@ def generate_rider_daily_range(start, end, directory, log=None, cancelled=None, 
                     raise LighthouseError('小象数据看板列定义在不同日期不一致，未发布文件')
                 days.append((day, rows))
                 log('[进度] {}：{} 行'.format(day.isoformat(), len(rows)))
-            day += timedelta(days=1)
     except SessionExpired:
         from xiaoxiang_source_auth import AUTH
         AUTH.invalidate()
         raise
-    finally:
-        session.close()
     if cancelled is not None and cancelled.is_set():
         raise LighthouseError('区间日维度骑手分析已取消')
     if not days:

@@ -9,10 +9,11 @@ import {
   validateTemplateFormInput,
 } from '../src/lib/templateCenterDisplay';
 
-test('INITIAL_TEMPLATE_SEED provides instant 13 standard templates before network response', () => {
+test('INITIAL_TEMPLATE_SEED provides instant 11 standard templates before network response', () => {
   const initial = getMemoryCachedTemplates();
-  assert.equal(initial.templates.length, 13);
+  assert.equal(initial.templates.length, 11);
   assert.equal(initial.isLoadedFromServer, false);
+  assert.ok(!initial.templates.some(item => item.scope === '保定' || item.scope === '大连'));
 });
 
 test('buildTemplateTableRow formats fileSizeText alongside template metadata', () => {
@@ -69,7 +70,7 @@ test('filterAndSortTemplateRows filters by category, region, and search query', 
     category: 'all',
     regionFilter: 'all',
   });
-  assert.equal(allRows.length, 13);
+  assert.equal(allRows.length, 11);
 
   const southRows = filterAndSortTemplateRows(INITIAL_TEMPLATE_SEED, {
     search: '',

@@ -11,6 +11,9 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
+import zipfile
+
+from excel_styles import prepared_write_only_rows, style_applier
 
 FONT_NAME = '微软雅黑'
 FONT_SIZE = 10
@@ -19,7 +22,7 @@ HEADER_FILL_ARGB = 'FFF8CBAD'
 MIN_COL_WIDTH = 10.0
 MAX_COL_WIDTH = 48.0
 WIDTH_SAMPLE_ROWS = 500
-STREAM_THRESHOLD_BYTES = 1536 * 1024  # 1.5 MB 以上走流式写盘，保证大表速度与低内存
+STREAM_THRESHOLD_BYTES = 256 * 1024  # 256 KB 以上优先走 calamine + write_only 流式写盘
 
 DEFAULT_FONT = Font(name=FONT_NAME, size=FONT_SIZE, bold=False, color='FF000000')
 HEADER_FONT = Font(name=FONT_NAME, size=FONT_SIZE, bold=False, color='FF000000')
@@ -97,7 +100,89 @@ def _format_standard_xlsx(path: Path) -> None:
         raise
 
 
+def _xlsx_has_formula_or_merge(path: Path) -> bool:
+    """快速扫描 xlsx 内的 worksheet XML 是否含公式或合并单元格，含则回退标准 openpyxl 路径。"""
+    try:
+        with zipfile.ZipFile(path, 'r') as zf:
+            for name in zf.namelist():
+                if name.startswith('xl/worksheets/sheet') and name.endswith('.xml'):
+                    data = zf.read(name)
+                    if b'<f' in data or b'<mergeCells' in data:
+                        return True
+        return False
+    except Exception:
+        return True
+
+
+def _format_calamine_streaming_xlsx(path: Path, cancelled=None) -> bool:
+    """使用 python-calamine 读取 + write_only & style_applier 极速流式排版；不适用时返回 False 回退。"""
+    try:
+        from python_calamine import CalamineWorkbook
+    except Exception:
+        return False
+    if _xlsx_has_formula_or_merge(path):
+        return False
+
+    cwb = CalamineWorkbook.from_path(str(path))
+    sheet_names = list(cwb.sheet_names or [])
+    if not sheet_names:
+        return False
+
+    dst = Workbook(write_only=True)
+    tmp_path = None
+    try:
+        for s_idx, s_name in enumerate(sheet_names):
+            if cancelled is not None:
+                cancelled()
+            raw_rows = cwb.get_sheet_by_index(s_idx).to_python()
+            ws = dst.create_sheet(title=s_name)
+            prepared_write_only_rows(ws)
+            ws.freeze_panes = 'A2'
+            widths: dict[int, float] = {}
+            for row in raw_rows[:WIDTH_SAMPLE_ROWS]:
+                for col_idx, val in enumerate(row, start=1):
+                    if val is not None and val != '':
+                        w = display_width(val)
+                        if w > widths.get(col_idx, 0.0):
+                            widths[col_idx] = w
+            _apply_column_widths(ws, widths)
+            apply_data_style = style_applier(ws, font=DEFAULT_FONT, alignment=CENTER_ALIGNMENT)
+            apply_header_style = style_applier(ws, font=HEADER_FONT, alignment=CENTER_ALIGNMENT, fill=HEADER_FILL)
+            for r_idx, row in enumerate(raw_rows):
+                if cancelled is not None and r_idx % 512 == 0:
+                    cancelled()
+                apply_fn = apply_header_style if r_idx == 0 else apply_data_style
+                out = []
+                for val in row:
+                    cell = WriteOnlyCell(ws, value=val)
+                    if isinstance(val, str):
+                        cell.data_type = 's'
+                    apply_fn(cell)
+                    out.append(cell)
+                ws.append(out)
+        if cancelled is not None:
+            cancelled()
+        handle, tmp_name = tempfile.mkstemp(prefix='.fmt_', suffix='.xlsx', dir=path.parent)
+        os.close(handle)
+        tmp_path = Path(tmp_name)
+        dst.save(tmp_path)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+    finally:
+        dst.close()
+    try:
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return True
+
+
 def _format_streaming_xlsx(path: Path, cancelled=None) -> None:
+    if _format_calamine_streaming_xlsx(path, cancelled=cancelled):
+        return
     src = load_workbook(path, read_only=True, data_only=False)
     dst = Workbook(write_only=True)
     tmp_path = None
@@ -114,15 +199,14 @@ def _format_streaming_xlsx(path: Path, cancelled=None) -> None:
             for row in rows_iter:
                 if cancelled is not None and len(first_batch) % 256 == 0:
                     cancelled()
-                if len(first_batch) < WIDTH_SAMPLE_ROWS:
-                    vals = [(c.value, c.number_format, c.data_type) for c in row]
-                    for col_idx, (val, _, _) in enumerate(vals, start=1):
-                        if val is not None:
-                            w = display_width(val)
-                            if w > widths.get(col_idx, 0.0):
-                                widths[col_idx] = w
-                    first_batch.append(vals)
-                else:
+                vals = [(c.value, c.number_format, c.data_type) for c in row]
+                for col_idx, (val, _, _) in enumerate(vals, start=1):
+                    if val is not None:
+                        w = display_width(val)
+                        if w > widths.get(col_idx, 0.0):
+                            widths[col_idx] = w
+                first_batch.append(vals)
+                if len(first_batch) >= WIDTH_SAMPLE_ROWS:
                     break
             ws = dst.create_sheet(title=sheet.title)
             ws.freeze_panes = 'A2'

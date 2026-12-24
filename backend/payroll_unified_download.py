@@ -313,7 +313,7 @@ def execute(config, run_dir, log, cancelled, update_item, runner_factory=None):
         if blue_batches:
             lane_specs.append((blue_batches, False, False))
         if main_batches:
-            lane_specs.append((main_batches, True, False))
+            lane_specs.append((main_batches, True, True))
 
         if len(lane_specs)>1:
             from parttime_source import COLLECTION_LOCK

@@ -13,7 +13,7 @@ from openpyxl import Workbook, load_workbook
 
 import workbook_policy  # noqa: F401  安装统一 ZIP 压缩策略
 from download_archive import archive_component
-from fengshen_bill import BillCollectionError, atomic_json
+from fengshen_bill import AuthenticationRequired, BillCollectionError, atomic_json
 from fengshen_http import HttpTransportError
 from fengshen_http_riders import DETAIL_DIRECT_EXPORT, detail_coverage_gap
 from rider_sources import QUERIES, validate_document
@@ -373,15 +373,17 @@ def _export_group(client, collector, group, scopes, root, suffix, fields=None):
                 client, collector, group[:middle], scopes, root, suffix + "_1", fields)
             right_paths, right_target, right_info = _export_group(
                 client, collector, group[middle:], scopes, root, suffix + "_2", fields)
-            return ({**left_paths, **right_paths}, [left_target, right_target],
+            left_list = left_target if isinstance(left_target, list) else [left_target]
+            right_list = right_target if isinstance(right_target, list) else [right_target]
+            return ({**left_paths, **right_paths}, left_list + right_list,
                     {"rows": left_info["rows"] + right_info["rows"],
                      "sha256": left_info["sha256"] + "+" + right_info["sha256"]})
         raise
 
 
 def collect_batch_detail(client, collector, plans, root, log, cancelled, account_paths=None,
-                         rider_info_paths=None):
-    """Return {(city, month): split path}; raise on any whole-batch ambiguity."""
+                         rider_info_paths=None, failed_cities=None):
+    """Return {(city, month): split path}; isolate single-city failures when failed_cities is provided."""
     if not plans:
         return {}
     months = {plan.month for plan in plans}
@@ -391,7 +393,7 @@ def collect_batch_detail(client, collector, plans, root, log, cancelled, account
     month = plans[0].month
     start, end = plans[0].start, plans[0].end
     scopes, accounts = {}, {}
-    scope_times = {}
+    active_plans = []
     produced, account_written, info_written, batch_files = {}, [], [], []
     try:
         # 第一遍切城合并完成「站点归属查询 + 收薪账户分页查询」，省去 11 城二次切城往返。
@@ -399,14 +401,24 @@ def collect_batch_detail(client, collector, plans, root, log, cancelled, account
             client.checkpoint()
             retries_before = getattr(client, 'rate_limited_count', 0)
             started = time.perf_counter()
-            client.select_city(plan.agency_id)
-            selected = time.perf_counter()
-            teams, agencies = _retry_city_mismatch(
-                client, plan.agency_id, lambda plan=plan: collector._teams(plan))
+            try:
+                client.select_city(plan.agency_id)
+                selected = time.perf_counter()
+                teams, agencies = _retry_city_mismatch(
+                    client, plan.agency_id, lambda plan=plan: collector._teams(plan))
+            except Exception as exc:
+                if (failed_cities is None
+                        or isinstance(exc, AuthenticationRequired)
+                        or (cancelled is not None and cancelled.is_set())):
+                    raise
+                failed_cities[(plan.city, month)] = exc
+                log(f"[隔离] {plan.city} · {month} 站点归属前置校验失败（不影响其他城市）：{exc}")
+                continue
             teams_done = time.perf_counter()
             select_first = selected - started
             teams_seconds = teams_done - selected
             scopes[plan.city] = (plan, teams, agencies)
+            active_plans.append(plan)
             if hasattr(collector, '_batch_teams_cache'):
                 collector._batch_teams_cache[plan.agency_id] = (dict(teams), dict(agencies))
             timings = {}
@@ -425,9 +437,11 @@ def collect_batch_detail(client, collector, plans, root, log, cancelled, account
                         f" / 分页查询 {timings.get('query', 0):.1f}"
                         f" / 写盘校验 {timings.get('write', 0) + timings.get('validate', 0):.1f}"
                         f"，429 重试 {retries} 次）")
-        infos = _collect_rider_info(client, collector, plans, scopes, root, log)
+        if not active_plans:
+            return {}
+        infos = _collect_rider_info(client, collector, active_plans, scopes, root, log)
         info_written = list(infos.values())
-        groups = _groups(plans, scopes)
+        groups = _groups(active_plans, scopes)
         fields = collector._fields()
         for index, group in enumerate(groups, 1):
             client.checkpoint()

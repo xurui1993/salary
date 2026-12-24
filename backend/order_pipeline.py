@@ -300,13 +300,13 @@ def _worker_prepare(download, raw, plan_data, include_violations, spool, cache_p
     plan = SimpleNamespace(**plan_data)
     prepared = prepare_order_slice(download, raw, plan, download["start"], download["end"], include_violations,
                                    checkpoint=checkpoint)
-    cache = OrderCache(cache_path, today=today)
+    cache = OrderCache(cache_path, today=today) if cache_path else None
     source_dir = Path(raw) / "issue_orders" / (download["start"] + "_" + download["end"])
-    captured = min((source_dir / name).stat().st_mtime for name in download["files"].values())
+    captured = min((source_dir / name).stat().st_mtime for name in download["files"].values()) if cache is not None else 0.0
     source = {"task_id": download.get("task_id"), "file_checks": download["file_checks"]}
     source_bytes = sum(int(value.get("bytes") or 0) for value in download["file_checks"].values()
                        if isinstance(value, dict))
-    cache_enabled = source_bytes <= CACHE_BATCH_BYTES
+    cache_enabled = (cache is not None) and (source_bytes <= CACHE_BATCH_BYTES)
     files = {}
     for kind in (("waybills", "violations") if include_violations else ("waybills",)):
         if Path(cancel_path).exists():
@@ -449,11 +449,11 @@ def _worker_generate_deliverables(references, downloads, raw, generated, plan_da
 
 
 class OrderPipeline:
-    def __init__(self, raw, plan, selected, cache_path, cancelled, progress=lambda _: None, *, refresh=False):
+    def __init__(self, raw, plan, selected, cache_path, cancelled, progress=lambda _: None, *, refresh=True):
         self.raw, self.plan, self.selected = Path(raw), plan, selected
         self.include_violations, self.cancelled, self.progress = "problem" in selected, cancelled, progress
-        self.cache = OrderCache(cache_path)
-        self.refresh = refresh
+        self.cache = None
+        self.refresh = True
         self.spool = self.raw / "order_processed" / "prepared"
         self.spool.mkdir(parents=True, exist_ok=True)
         self.cancel_path = self.spool / ".cancelled"
@@ -536,11 +536,10 @@ class OrderPipeline:
     def segments(self):
         segments = []
         for day in _days(self.plan.start, self.plan.end):
-            cached = not self.refresh and self.cache.available(self.plan.agency_id, day, self.include_violations)
-            if segments and segments[-1][2] == cached and len(_days(segments[-1][0], day)) <= ORDER_BATCH_SPAN:
-                segments[-1] = (segments[-1][0], day, cached)
+            if segments and len(_days(segments[-1][0], day)) <= ORDER_BATCH_SPAN:
+                segments[-1] = (segments[-1][0], day, False)
             else:
-                segments.append((day, day, cached))
+                segments.append((day, day, False))
         return segments
 
     def _wait(self, future):
@@ -717,7 +716,7 @@ class OrderPipeline:
         self.metrics["obtained"] += 1
         plan = SimpleNamespace(**{**vars(self.plan), "start": manifest["start"], "end": manifest["end"]})
         args = (manifest, str(self.raw), vars(plan), self.include_violations, str(self.spool),
-                str(self.cache.path), self.cache.today, str(self.cancel_path))
+                None, None, str(self.cancel_path))
         label = manifest["start"] + " 至 " + manifest["end"]
         try:
             future = executor.submit(_worker_prepare, *args)

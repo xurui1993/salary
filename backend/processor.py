@@ -780,14 +780,20 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                 _info = archive_identity.get(_rid)
                 if not _info:
                     continue
-                for _ci, _key in ((team_idx, 'station'), (rider_name_idx, 'name'),
-                                  (_arc_idc_idx, 'idcard'), (_arc_ph_idx, 'phone')):
+                for _ci, _key in ((team_idx, 'station'), (rider_name_idx, 'name')):
                     if _ci < 0:
                         continue
                     _current = str(df_apply.iat[_idx, _ci]).strip()
                     if _current.lower() in ('', 'nan', 'none') and _info.get(_key):
                         df_apply.iat[_idx, _ci] = _info[_key]
-            log(f"-> 🎯 骑手档案身份补全: {len(archive_identity)} 个骑手档案已载入", "INFO")
+                # 身份证号与手机号：优先采用灯塔骑手档案，灯塔未获取到时再沿用申请名单原值
+                for _ci, _key in ((_arc_idc_idx, 'idcard'), (_arc_ph_idx, 'phone')):
+                    if _ci < 0:
+                        continue
+                    _arc_val = str(_info.get(_key) or '').strip()
+                    if _arc_val and _arc_val.lower() not in ('nan', 'none'):
+                        df_apply.iat[_idx, _ci] = _arc_val
+            log(f"-> 🎯 骑手档案身份补全: {len(archive_identity)} 个骑手档案已载入（身份证/手机号优先取灯塔骑手档案）", "INFO")
 
         valid_apply_sites_by_rider_date = {}
         _valid_dates_by_rider = {}
@@ -4150,23 +4156,23 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                             s = s[:-2]
                         return s
 
-                    # ---- 申请名单: 骑手ID / 身份证号 / 电话号 索引与映射 ----
+                    # ---- 身份证号 / 电话号 索引与映射：优先灯塔骑手档案，未获取到再回退申请名单 ----
                     _a_rid = get_col_idx(df_apply, ["骑手ID", "ID", "id"], 1)
                     _a_idc = get_col_idx(df_apply, ["身份证号", "身份证", "证件号码", "证件"], -1)
                     _a_ph = get_col_idx(df_apply, ["电话号", "手机号", "手机", "联系电话", "电话"], -1)
                     _apply_by_rid = {}
                     _apply_by_idc = {}
                     _apply_by_ph = {}
-                    if _a_idc >= 0 or _a_ph >= 0:
+                    if _a_idc >= 0 or _a_ph >= 0 or archive_identity:
                         for _ar in df_apply.itertuples(index=False):
                             _rid = _norm_id(_ar[_a_rid])
-                            _idc = _norm_id(_ar[_a_idc]) if _a_idc >= 0 else ""
-                            _ph = _norm_id(_ar[_a_ph]) if _a_ph >= 0 else ""
+                            _app_idc = _norm_id(_ar[_a_idc]) if _a_idc >= 0 else ""
+                            _app_ph = _norm_id(_ar[_a_ph]) if _a_ph >= 0 else ""
                             _info = archive_identity.get(_rid, {})
-                            if not _idc:
-                                _idc = _info.get('idcard', '')
-                            if not _ph:
-                                _ph = _info.get('phone', '')
+                            _arc_idc = _norm_id(_info.get('idcard', ''))
+                            _arc_ph = _norm_id(_info.get('phone', ''))
+                            _idc = _arc_idc or _app_idc
+                            _ph = _arc_ph or _app_ph
                             if not (_idc or _ph):
                                 continue
                             _rec = (_idc, _ph)
@@ -4261,7 +4267,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                             if _cur != _new_bind:
                                 _ws_inc4.cell(row=_r, column=_c_bind).value = _new_bind
                                 _n_bind += 1
-                    log(f">>> 📌 配送所得表 收款人身份证={_n_id} 手机={_n_ph} 行已按申请名单(骑手ID/关键字)填充；商翼绑定={_n_bind} 行已按骑手支付绑定(状态)填充(未匹配填'未绑定')", "INFO")
+                    log(f">>> 📌 配送所得表 收款人身份证={_n_id} 手机={_n_ph} 行已按灯塔骑手档案优先/申请名单兜底填充；商翼绑定={_n_bind} 行已按骑手支付绑定(状态)填充(未匹配填'未绑定')", "INFO")
         except Exception as e:
             log(f"收款人身份证/手机/商翼绑定匹配失败(不影响其余功能): {e}", "WARN")
 
@@ -4906,6 +4912,27 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
         except Exception as e:
             log(f"管理费表四列复制失败(不影响其余功能): {e}", "WARN")
 
+        roster_check_detail_rows = []
+        try:
+            from payroll_extra_sheets import (
+                build_roster_check_details,
+                enrich_delivery_sheet_with_archive,
+                extract_applicant_roster,
+            )
+            _roster = extract_applicant_roster(wb1)
+            roster_check_detail_rows = build_roster_check_details(wb1)
+            if roster_check_detail_rows:
+                _id_err_cnt = sum(1 for _row in roster_check_detail_rows if len(_row) >= 5 and "错误" in _row[4])
+                log(
+                    f"-> 名单核对完成：申请名单缺失 {len(roster_check_detail_rows)} 人（其中骑手ID错误 {_id_err_cnt} 人，周期内无单量 {len(roster_check_detail_rows) - _id_err_cnt} 人）",
+                    "INFO",
+                )
+            _ws_delivery_out = _resolve_delivery_sheet(wb1)
+            if _ws_delivery_out is not None:
+                enrich_delivery_sheet_with_archive(_ws_delivery_out, source_folder, log, roster=_roster)
+        except Exception as _extra_exc:
+            log(f"处理蓝橙员工档案列与名单核对时提示（不影响主核算）: {_extra_exc}", "WARN")
+
         wb1.save(final_save_path)
         
         log(">>> 🎯 核心指纹MD5与本地源验证匹配，数据链路干净！", "SUCCESS")
@@ -4921,6 +4948,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
         stats_info["no_price"] = len(no_price_records) if 'no_price_records' in locals() else 0
         stats_info["no_price_details"] = no_price_detail_rows if 'no_price_detail_rows' in locals() else []
         stats_info["unbound_details"] = unbound_detail_rows if 'unbound_detail_rows' in locals() else []
+        stats_info["roster_check_details"] = roster_check_detail_rows if 'roster_check_detail_rows' in locals() else []
         
         log(f">>> {random.choice(theme['msg_end'])}", "SYSTEM")
         log(f"事件总循环驻留时长: {elapsed_time:.2f} 秒")

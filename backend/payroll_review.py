@@ -47,7 +47,7 @@ def metric_value(stats, key):
     return sum(values)
 
 
-def detail_rows(stats, key):
+def detail_rows(stats, key, max_cols=4):
     batches = list(stats['batch_stats'].values()) if isinstance(stats, dict) and isinstance(stats.get('batch_stats'), dict) else [stats]
     rows = []
     for batch in batches:
@@ -58,7 +58,7 @@ def detail_rows(stats, key):
             continue
         for item in raw:
             if isinstance(item, (list, tuple)):
-                vals = [str(v if v is not None else '').strip() for v in list(item)[:4]]
+                vals = [str(v if v is not None else '').strip() for v in list(item)[:max_cols]]
                 if any(vals):
                     rows.append(vals)
     return rows
@@ -67,6 +67,7 @@ def detail_rows(stats, key):
 def build_review(state, stats, application=None):
     no_price_rows = detail_rows(stats, 'no_price_details')
     unbound_rows = detail_rows(stats, 'unbound_details')
+    roster_check_rows = detail_rows(stats, 'roster_check_details', max_cols=5)
     has_no_price_details = isinstance(stats, dict) and (
         'no_price_details' in stats
         or (isinstance(stats.get('batch_stats'), dict)
@@ -109,6 +110,7 @@ def build_review(state, stats, application=None):
             'issues': issues, 'sources': sources, 'application': application,
             'no_price_details': no_price_rows,
             'unbound_details': unbound_rows,
+            'roster_check_details': roster_check_rows,
             'template': {'name': state['plan']['template'], 'sha256': state.get('template_hash')},
             'deduction_version': state.get('deductions', {}).get('version'),
             'input_check': '按可读取资料执行；未进行站点归属、SHA256及跨来源一致性校验' if state.get('input_policy')=='readable_delivery_v1' else '运行前已按保存的SHA256校验输入；不代表业务数据本身准确完整',

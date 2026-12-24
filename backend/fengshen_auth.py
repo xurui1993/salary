@@ -195,25 +195,38 @@ class AuthBroker:
         with self.lock: self.release = value
 
     @contextmanager
-    def operation(self, owner, cancelled, notify=lambda _: None, transport="browser"):
+    def operation(self, owner, cancelled, notify=lambda _: None, transport="browser", shared=False):
         with self.lock:
             if self.active:
-                raise AuthError("另一项风神登录或采集正在进行，请等待完成")
-            self.release = {}
-            self.active = {"owner": owner, "id": secrets.token_urlsafe(32), "stage": "checking", "transport": transport,
-                           "cancelled": cancelled, "notify": notify}
-            self.send_count = self.verify_count = 0
-            self.phone_mask = ""
-            self.update("checking", "正在验证风神登录状态")
+                if shared and self.active.get("owner") == owner and self.active.get("transport") == transport:
+                    self.active["refcount"] = int(self.active.get("refcount") or 1) + 1
+                    self.active.setdefault("notifiers", []).append(notify)
+                else:
+                    raise AuthError("另一项风神登录或采集正在进行，请等待完成")
+            else:
+                self.release = {}
+                self.active = {"owner": owner, "id": secrets.token_urlsafe(32), "stage": "checking", "transport": transport,
+                               "cancelled": cancelled, "notify": notify, "notifiers": [notify], "refcount": 1}
+                self.send_count = self.verify_count = 0
+                self.phone_mask = ""
+                self.update("checking", "正在验证风神登录状态")
         try:
             yield self
         finally:
             with self.lock:
-                self.drain()
-                self.active = None
-                if self.state not in ("ready", "error", "signed_out"):
-                    self.state = "saved" if self.vault.path.exists() else "signed_out"
-                    self.message = "会话待验证" if self.state == "saved" else "登录未完成"
+                if self.active:
+                    notifiers = self.active.get("notifiers")
+                    if isinstance(notifiers, list) and notify in notifiers:
+                        notifiers.remove(notify)
+                    remaining = int(self.active.get("refcount") or 1) - 1
+                    if remaining > 0:
+                        self.active["refcount"] = remaining
+                    else:
+                        self.drain()
+                        self.active = None
+                        if self.state not in ("ready", "error", "signed_out"):
+                            self.state = "saved" if self.vault.path.exists() else "signed_out"
+                            self.message = "会话待验证" if self.state == "saved" else "登录未完成"
 
     def update(self, state, message):
         with self.lock:
@@ -222,7 +235,12 @@ class AuthBroker:
             if self.active:
                 self.active["stage"] = state
                 if changed:
-                    self.active["notify"](self.status(self.active["owner"]))
+                    status_payload = self.status(self.active["owner"])
+                    notifiers = list(self.active.get("notifiers") or ())
+                    if not notifiers and self.active.get("notify"):
+                        notifiers = [self.active["notify"]]
+                    for callback in notifiers:
+                        callback(status_payload)
 
     def drain(self):
         while True:

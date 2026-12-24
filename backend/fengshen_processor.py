@@ -81,27 +81,27 @@ def _detect_csv_encodings(file_path):
         return ('gbk', 'utf-8')
 
 
-def _fast_read_ordinary_delivery_csv(file_path):
+def _fast_read_ordinary_delivery_csv(file_path, valid_rider_ids=None, return_name_records=False):
     import codecs
     import csv as _csv
     import polars as pl
     from payroll_performance import current_session
     path = Path(file_path) if 'Path' in globals() else __import__('pathlib').Path(file_path)
     if path.stat().st_size < 4 * 1024 * 1024:
-        return None
+        return (None, None) if return_name_records else None
     with path.open('rb') as stream:
         sample = stream.read(65536)
     try:
         codecs.getincrementaldecoder('utf-8-sig')().decode(sample, final=False)
     except UnicodeDecodeError:
-        return None
+        return (None, None) if return_name_records else None
     with path.open(encoding='utf-8-sig', newline='') as stream:
         raw_header = next(_csv.reader(stream), None)
     if not raw_header or len(raw_header) <= 15 or len(set(raw_header)) != len(raw_header):
-        return None
+        return (None, None) if return_name_records else None
     stripped_set = {str(h).strip() for h in raw_header}
     if not {'账单时间', '团队名称', '骑手ID', '骑手名称', '运单号'}.issubset(stripped_set):
-        return None
+        return (None, None) if return_name_records else None
     keep_names = {
         '账单时间', '团队ID', '团队名称', '骑手ID', '骑手名称', '详情', '订单号', '运单号',
         '业务交易时间', '订单来源', '标品', '门店ID', '门店名称', '订单标签', '基础配送费',
@@ -109,6 +109,7 @@ def _fast_read_ordinary_delivery_csv(file_path):
     selected_cols = [h for h in raw_header if str(h).strip() in keep_names]
     session = current_session()
     checksum = session.fingerprint(path) if session is not None else ""
+    pre_name_records = None
     with timed("read_csv_seconds", "读取核算资料：" + path.name):
         pl_df = pl.read_csv(
             path,
@@ -119,13 +120,34 @@ def _fast_read_ordinary_delivery_csv(file_path):
             rechunk=True,
         )
         pl_df = pl_df.with_columns(pl.all().str.strip_chars(' ="\t\r\n'))
-        pdf = pl_df.to_pandas()
+        if valid_rider_ids:
+            rid_col = next((c for c in pl_df.columns if str(c).strip() == '骑手ID'), None)
+            if rid_col is not None:
+                norm_rid_expr = pl.col(rid_col).str.replace_all('.0', '', literal=True).str.strip_chars()
+                if return_name_records:
+                    dt_col = next((c for c in pl_df.columns if str(c).strip() == '业务交易时间'), None) or next((c for c in pl_df.columns if str(c).strip() == '账单时间'), None)
+                    tm_col = next((c for c in pl_df.columns if str(c).strip() == '团队名称'), None)
+                    nm_col = next((c for c in pl_df.columns if str(c).strip() == '骑手名称'), None)
+                    if dt_col and tm_col and nm_col:
+                        pre_name_records = (
+                            pl_df.select([
+                                pl.col(dt_col).alias('_d'),
+                                pl.col(tm_col).alias('_t'),
+                                pl.col(nm_col).alias('_n'),
+                                norm_rid_expr.alias('_r'),
+                            ])
+                            .unique()
+                            .rows()
+                        )
+                valid_list = [str(x).replace('.0', '').strip() for x in valid_rider_ids if str(x).strip()]
+                pl_df = pl_df.filter(norm_rid_expr.is_in(valid_list))
+        pdf = pd.DataFrame({col: pl_df[col].to_list() for col in pl_df.columns}, dtype=object)
     if session is not None:
         if session.fingerprint(path) != checksum:
             raise ValueError("核算资料在读取期间发生变化，已停止")
         session.misses += 1
-    for col in pdf.columns:
-        pdf[col] = pdf[col].astype(object)
+    if return_name_records:
+        return pdf, pre_name_records
     return pdf
 
 
@@ -1540,6 +1562,9 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
             if "|" in _vrd:
                 _vr, _vd = _vrd.split("|", 1)
                 _valid_dates_by_rider.setdefault(_vr, set()).add(_vd)
+        _prefilter_rider_ids = set(_valid_dates_by_rider.keys())
+        _prefiltered_sheet_stats = {}
+        _prefilter_detail_id_index = {}
         _rid_str_cache = {}
         _empty_date_set = frozenset()
 
@@ -1563,6 +1588,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                 )
 
                 _pre_stripped_csv = False
+                _pre_delivery_name_records = None
                 if is_price_archive or is_payment_binding or is_rider_bill_only or is_rider_detail_only:
                     df_source = pd.DataFrame()
                 elif file_path.lower().endswith('.csv'):
@@ -1570,13 +1596,18 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                     df_source = None
                     if (not is_xiaoxiang) and ("配送费" in wb_name) and ("欺诈单" not in wb_name):
                         try:
-                            df_source = _fast_read_ordinary_delivery_csv(file_path)
+                            df_source, _pre_delivery_name_records = _fast_read_ordinary_delivery_csv(
+                                file_path,
+                                valid_rider_ids=_valid_dates_by_rider.keys() if _valid_dates_by_rider else None,
+                                return_name_records=True,
+                            )
                             if df_source is not None:
                                 _pre_stripped_csv = True
                         except ValueError:
                             raise
                         except Exception:
                             df_source = None
+                            _pre_delivery_name_records = None
                     if df_source is None:
                         enc_first, enc_second = _detect_csv_encodings(file_path)
                         try:
@@ -1631,7 +1662,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                         try:
                             s_replaced = df_source[col]
                             if pd.api.types.is_object_dtype(s_replaced):
-                                s_replaced = s_replaced.replace("", np.nan)
+                                s_replaced = s_replaced.mask(s_replaced == "", np.nan)
                             s_num = pd.to_numeric(s_replaced)
                             if not s_num.isna().any() or (pd.api.types.is_object_dtype(s_replaced) and s_replaced.isna().equals(s_num.isna())):
                                 df_source[col] = s_num
@@ -1762,13 +1793,22 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
 
                         # Check name uniqueness before filtering out non-applicants.
                         if match_key == "配送费" and team_col_idx >= 0 and name_col_idx >= 0:
-                            _seen_dn = set()
-                            for rid, date, team, name in zip(rider_list, date_list,
-                                                             df_source.iloc[:, team_col_idx], df_source.iloc[:, name_col_idx]):
-                                _dn_key = (date, team, name, rid)
-                                if _dn_key not in _seen_dn:
-                                    _seen_dn.add(_dn_key)
-                                    record_daily_name(source_name_riders, date, team, name, rid)
+                            if _pre_delivery_name_records is not None:
+                                _seen_dn = set()
+                                for _raw_d, team, name, rid in _pre_delivery_name_records:
+                                    date = _norm_date(_raw_d)[:10]
+                                    _dn_key = (date, team, name, rid)
+                                    if _dn_key not in _seen_dn:
+                                        _seen_dn.add(_dn_key)
+                                        record_daily_name(source_name_riders, date, team, name, rid)
+                            else:
+                                _seen_dn = set()
+                                for rid, date, team, name in zip(rider_list, date_list,
+                                                                 df_source.iloc[:, team_col_idx], df_source.iloc[:, name_col_idx]):
+                                    _dn_key = (date, team, name, rid)
+                                    if _dn_key not in _seen_dn:
+                                        _seen_dn.add(_dn_key)
+                                        record_daily_name(source_name_riders, date, team, name, rid)
                         site_vals = df_source.iloc[:, team_col_idx].values if team_col_idx >= 0 else None
                         mask_valid = build_applicant_match_mask(
                             rider_list,
@@ -3004,24 +3044,43 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                                 except (ValueError, TypeError):
                                     return s_val
 
+                            bill_id_candidates = ("骑手ID", "骑手id", "人员ID", "配送员ID")
+                            bill_rid_idx = next((i for i, h in enumerate(headers_fengshen) if h in bill_id_candidates), None)
+                            can_prefilter_bill = (not is_xiaoxiang) and bool(_prefilter_rider_ids) and (bill_rid_idx is not None)
+                            bill_rows_total = 0
                             bill_rows_added = 0
                             for r_i in range(len(data_df_bill)):
                                 r_vals = data_df_bill.iloc[r_i].values
                                 if all(pd.isna(v) or str(v).strip() in ['', 'nan', 'None'] for v in r_vals):
                                     continue
-                                
+                                if can_prefilter_bill:
+                                    raw_rid = r_vals[bill_rid_idx] if bill_rid_idx < len(r_vals) else None
+                                    norm_rid = "" if (raw_rid is None or (isinstance(raw_rid, float) and pd.isna(raw_rid))) else str(raw_rid).strip()
+                                    if norm_rid.endswith(".0"):
+                                        norm_rid = norm_rid[:-2]
+                                    bill_rows_total += 1
+                                    if not norm_rid or norm_rid not in _prefilter_rider_ids:
+                                        continue
+
                                 processed_row = []
                                 for c_i in range(len(r_vals)):
                                     col_hdr = headers_fengshen[c_i] if c_i < len(headers_fengshen) else f"列{c_i+1}"
                                     processed_row.append(_clean_fengshen_cell(r_vals[c_i], col_hdr))
                                 
                                 if all(v is None or str(v).strip() in ['', 'nan', 'None'] for v in processed_row):
+                                    if can_prefilter_bill:
+                                        bill_rows_total -= 1
                                     continue
 
                                 ws_fengshen.append(processed_row)
                                 bill_rows_added += 1
 
-                            log(f"-> 成功提取【{wb_name}】风神账单数据 {bill_rows_added} 行，写入【风神账单】表", "SUCCESS")
+                            if can_prefilter_bill:
+                                prev_b, prev_a = _prefiltered_sheet_stats.get("风神账单", (0, 0))
+                                _prefiltered_sheet_stats["风神账单"] = (prev_b + bill_rows_total, prev_a + bill_rows_added)
+                                log(f"-> 成功提取【{wb_name}】风神账单数据 {bill_rows_total} 行（预过滤写入 {bill_rows_added} 行），写入【风神账单】表", "SUCCESS")
+                            else:
+                                log(f"-> 成功提取【{wb_name}】风神账单数据 {bill_rows_added} 行，写入【风神账单】表", "SUCCESS")
                     except Exception as e:
                         raise RuntimeError(f"提取风神账单 [{wb_name}] 失败，核算已停止: {e}") from e
 
@@ -3078,10 +3137,32 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                             is_text_col = [any(tok in hdr for tok in text_col_tokens) for hdr in detail_headers]
                             is_id_col = ["id" in hdr.lower() for hdr in detail_headers]
 
+                            rd_id_candidates = ("骑手ID", "骑手id", "人员ID", "配送员ID")
+                            rd_team_candidates = ("团队名称", "站点名称", "骑手所属站点名称", "配送站名称", "团队")
+                            rd_name_candidates = ("骑手姓名", "姓名", "配送员姓名")
+                            rd_rid_idx = next((i for i, h in enumerate(detail_headers) if h in rd_id_candidates), None)
+                            rd_team_idx = next((i for i, h in enumerate(detail_headers) if h in rd_team_candidates), None)
+                            rd_name_idx = next((i for i, h in enumerate(detail_headers) if h in rd_name_candidates), None)
+                            can_prefilter_rd = (not is_xiaoxiang) and bool(_prefilter_rider_ids) and (rd_rid_idx is not None)
+
+                            rd_total = 0
                             rd_added = 0
                             for raw_row in detail_rows:
                                 if not raw_row or all(v is None or (isinstance(v, float) and pd.isna(v)) or str(v).strip() in ('', 'nan', 'None') for v in raw_row):
                                     continue
+                                if can_prefilter_rd:
+                                    raw_rid = raw_row[rd_rid_idx] if rd_rid_idx < len(raw_row) else None
+                                    norm_rid = "" if (raw_rid is None or (isinstance(raw_rid, float) and pd.isna(raw_rid))) else str(raw_rid).strip()
+                                    if norm_rid.endswith(".0"):
+                                        norm_rid = norm_rid[:-2]
+                                    if rd_team_idx is not None and rd_name_idx is not None and norm_rid:
+                                        _dt = str(raw_row[rd_team_idx] or "").strip() if rd_team_idx < len(raw_row) else ""
+                                        _dn = str(raw_row[rd_name_idx] or "").strip() if rd_name_idx < len(raw_row) else ""
+                                        if _dt and _dn and _dt.lower() != "nan" and _dn.lower() != "nan":
+                                            _prefilter_detail_id_index.setdefault((_dt, _dn), set()).add(norm_rid)
+                                    rd_total += 1
+                                    if not norm_rid or norm_rid not in _prefilter_rider_ids:
+                                        continue
                                 out_row = []
                                 for idx_c, cell_v in enumerate(raw_row):
                                     if cell_v is None or (isinstance(cell_v, float) and pd.isna(cell_v)):
@@ -3120,7 +3201,12 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                                         out_row.append(s)
                                 ws_rd.append(out_row)
                                 rd_added += 1
-                            log(f"-> 成功提取【{wb_name}】骑手数据明细 {rd_added} 行，写入【骑手详情】表", "SUCCESS")
+                            if can_prefilter_rd:
+                                prev_b, prev_a = _prefiltered_sheet_stats.get("骑手详情", (0, 0))
+                                _prefiltered_sheet_stats["骑手详情"] = (prev_b + rd_total, prev_a + rd_added)
+                                log(f"-> 成功提取【{wb_name}】骑手数据明细 {rd_total} 行（预过滤写入 {rd_added} 行），写入【骑手详情】表", "SUCCESS")
+                            else:
+                                log(f"-> 成功提取【{wb_name}】骑手数据明细 {rd_added} 行，写入【骑手详情】表", "SUCCESS")
                     except Exception as e:
                         log(f"提取骑手数据明细 [{wb_name}] 失败（不影响主核算继续）: {e}", "WARN")
 
@@ -4380,8 +4466,8 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
             if _ws_skip is not None:
                 _binding_headers = {"商翼绑定", "支付绑定", "骑手支付绑定", "绑定情况", "绑定状态", "是否绑定", "发薪工具绑定"}
                 _binding_cols = {
-                    _c for _r in range(1, 4) for _c in range(1, _ws_skip.max_column + 1)
-                    if any(_h in str(_ws_skip.cell(row=_r, column=_c).value or "").strip() for _h in _binding_headers)
+                    _c for _c in range(1, _ws_skip.max_column + 1)
+                    if any(_h in str(_ws_skip.cell(row=3, column=_c).value or "").strip() for _h in _binding_headers)
                 }
                 for _r in range(4, _ws_skip.max_row + 1):
                     if _ws_skip.cell(row=_r, column=3).value in (None, ""):
@@ -4460,12 +4546,24 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                 for _month in _months
             )
 
+        def _is_bound_status(_val):
+            _s = str(_val or "").strip()
+            if not _s:
+                return False
+            if "未" in _s or "否" in _s or "失败" in _s:
+                return False
+            if "已绑定" in _s or "已签约" in _s:
+                return True
+            if "审批通过" in _s and ("代发" in _s or "代领" in _s):
+                return True
+            return False
+
         unbound_records = []
         if skip_binding_check:
             log("绑定校验已跳过，发薪工具未绑名单仅保留表头；空名单不表示所有人员已绑定。", "INFO")
         elif is_xiaoxiang:
             # 小象口径：直接取「配送所得表」商翼绑定列（上文三列联动块已填充），
-            # 筛商翼绑定值既不含「已签约」也不含「已绑定」的行入未绑名单；绑定情况列=商翼绑定列实际值。
+            # 筛商翼绑定值非已签约/已绑定且非审批通过代领代发的行入未绑名单；绑定情况列=商翼绑定列实际值。
             _ws_ub = _resolve_delivery_sheet(wb1)
             _ub_col = None
             if _ws_ub is not None:
@@ -4490,7 +4588,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                     if _proxy_covered(_ub_id, _ub_idc):
                         _proxy_hits += 1
                         continue
-                    if "已签约" not in _ub_status and "已绑定" not in _ub_status:
+                    if not _is_bound_status(_ub_status):
                         unbound_records.append([_ub_team, _ub_id, _ub_name, _ub_status or "未绑定"])
             else:
                 log("⚠ 配送所得表未定位到「商翼绑定」列，发薪工具未绑名单输出为空", "WARN")
@@ -4534,8 +4632,8 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                         if f_id in bind_map:
                             match_data = bind_map[f_id]
                             status_val = match_data[3]
-                            if "未" in status_val or "否" in status_val or "失败" in status_val or status_val == "": unbound_records.append(
-                                match_data)
+                            if not _is_bound_status(status_val):
+                                unbound_records.append(match_data)
                         else:
                             unbound_records.append([f_team, f_id, f_name, "不在支付绑定名单中"])
 
@@ -4573,14 +4671,14 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
             from openpyxl.styles import Alignment
             from openpyxl.utils import get_column_letter
 
-            exclude_format_sheets = ["配送所得表", "配送所得"]
+            exclude_format_sheets = {"配送所得表", "配送所得", "风神账单", "骑手详情", "骑手支付绑定", "线上拉新", "骑手兼全职变更"}
             center_alignment = Alignment(horizontal='center', vertical='center')
             from openpyxl.styles import PatternFill
             header_fill = PatternFill(start_color="F8CBAD", end_color="F8CBAD", fill_type="solid")
 
             for sheet_name in wb1.sheetnames:
                 sheet = wb1[sheet_name]
-                if sheet_name not in ("配送所得表", "配送所得"):
+                if sheet_name not in exclude_format_sheets:
                     for cell in sheet[1]:
                         if cell.value is not None:
                             cell.fill = header_fill
@@ -4624,12 +4722,15 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                             if adjusted_width > 2:
                                 ws_to_format.column_dimensions[col_letter].width = adjusted_width
             
-            # 全局移除科学计数法: 确保长数值以常规数值格式显示
+            # 全局移除科学计数法: 直接遍历非空 _cells 字典并跳过后续独立排版的 5 张表，大幅减少大表扫描耗时
+            _skip_sci_sheets = {"风神账单", "骑手详情", "骑手支付绑定", "线上拉新", "骑手兼全职变更"}
             for sheet in wb1.worksheets:
-                for row in sheet.iter_rows():
-                    for cell in row:
-                        if isinstance(cell.value, (int, float)) and cell.value >= 1e10:
-                            cell.number_format = '0'
+                if sheet.title in _skip_sci_sheets:
+                    continue
+                for cell in sheet._cells.values():
+                    val = cell.value
+                    if isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 1e10:
+                        cell.number_format = '0'
 
             log("工作表格式与列宽整理完成", "INFO")
         except Exception as e:
@@ -4976,8 +5077,10 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
             log(f"管理费表四列复制失败(不影响其余功能): {e}", "WARN")
 
         # 蓝橙员工档案匹配填充配送所得表新增 6 列 + 5 个子表按申请名单过滤 + 写入线上拉新/骑手兼全职变更 + 规范子表顺序
+        roster_check_detail_rows = []
         try:
             from payroll_extra_sheets import (
+                build_roster_check_details,
                 enrich_delivery_sheet_with_archive,
                 extract_applicant_roster,
                 filter_worksheet_by_roster,
@@ -4985,6 +5088,13 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                 reorder_payroll_sheets,
             )
             _roster = extract_applicant_roster(wb1)
+            roster_check_detail_rows = build_roster_check_details(wb1, extra_detail_index=_prefilter_detail_id_index)
+            if roster_check_detail_rows:
+                _id_err_cnt = sum(1 for _row in roster_check_detail_rows if len(_row) >= 5 and "错误" in _row[4])
+                log(
+                    f"-> 名单核对完成：申请名单缺失 {len(roster_check_detail_rows)} 人（其中骑手ID错误 {_id_err_cnt} 人，周期内无单量 {len(roster_check_detail_rows) - _id_err_cnt} 人）",
+                    "INFO",
+                )
             _ws_delivery_out = _resolve_delivery_sheet(wb1)
             if _ws_delivery_out is not None:
                 enrich_delivery_sheet_with_archive(_ws_delivery_out, source_folder, log, roster=_roster)
@@ -4997,6 +5107,10 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                 if isinstance(_snap, dict) and isinstance(_snap.get("plan"), dict):
                     _plan_month = str(_snap["plan"].get("month") or _snap["plan"].get("start") or "")[:7]
             for _sheet_to_filter in ("风神账单", "骑手详情", "骑手支付绑定"):
+                if _sheet_to_filter in _prefiltered_sheet_stats:
+                    _pf_before, _pf_after = _prefiltered_sheet_stats[_sheet_to_filter]
+                    log(f"-> 子表【{_sheet_to_filter}】已按申请名单过滤：{_pf_before} → {_pf_after} 行", "INFO")
+                    continue
                 filter_worksheet_by_roster(
                     wb1,
                     _sheet_to_filter,
@@ -5048,6 +5162,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
         stats_info["no_price"] = len(no_price_records) if 'no_price_records' in locals() else 0
         stats_info["no_price_details"] = no_price_detail_rows if 'no_price_detail_rows' in locals() else []
         stats_info["unbound_details"] = unbound_detail_rows if 'unbound_detail_rows' in locals() else []
+        stats_info["roster_check_details"] = roster_check_detail_rows if 'roster_check_detail_rows' in locals() else []
         if 'base_delivery_fee_matrix' in locals() and base_delivery_fee_matrix:
             stats_info["base_delivery_fee_matrix"] = base_delivery_fee_matrix
 

@@ -88,7 +88,7 @@ def eligible_details(frame, plan):
 
 @profiled('payment_binding', 4, 'raw')
 def generate_binding(paths, employees, proxies, plan, raw, log, cancelled,
-                     full_binding_dir=None, write_full_binding=False):
+                     full_binding_dir=None, write_full_binding=False, refresh_binding_only=False):
     from salary_bind_processor import _read_file_fast, run_salary_bind_gen
     raw = Path(raw)
     inputs, outputs = raw / 'inputs', raw / 'generated'
@@ -98,23 +98,33 @@ def generate_binding(paths, employees, proxies, plan, raw, log, cancelled,
     from concurrent.futures import ThreadPoolExecutor
     from contextvars import copy_context
     with stage('prepare_inputs'):
-        details = eligible_details(read_frame(paths['rider_detail'], _read_file_fast), plan)
-        selected_proxies = approved_proxies(read_frame(proxies, _read_file_fast), plan.city, plan.month)
-        # Match the established CSV->reader normalization without writing that CSV.
-        prepared = {'骑手数据明细.csv': process_rider_detail_df(details.fillna('').astype(str).copy()),
-                    '薪资代领.csv': selected_proxies.fillna('').astype(str).copy()}
-        sources = [(paths['rider_info'], '骑手信息.csv'), (paths['receive_account'], '收薪账户.csv'),
-                   (employees, 'merchantFreelancer_白泽全量.csv')]
-        with ThreadPoolExecutor(max_workers=4) as readers:
-            futures = [(name, readers.submit(copy_context().run, read_frame, source, _read_file_fast))
-                       for source, name in sources]
-            for name, future in futures:
-                prepared[name] = future.result()
+        sources = [
+            ('rider_detail', paths['rider_detail']),
+            ('proxies', proxies),
+            ('骑手信息.csv', paths['rider_info']),
+            ('收薪账户.csv', paths['receive_account']),
+            ('merchantFreelancer_白泽全量.csv', employees),
+        ]
+        with ThreadPoolExecutor(max_workers=5) as readers:
+            futures = {name: readers.submit(copy_context().run, read_frame, source, _read_file_fast)
+                       for name, source in sources}
+            raw_details = futures['rider_detail'].result()
+            raw_proxies = futures['proxies'].result()
+            details = eligible_details(raw_details, plan)
+            selected_proxies = approved_proxies(raw_proxies, plan.city, plan.month)
+            prepared = {
+                '骑手数据明细.csv': process_rider_detail_df(details.fillna('').astype(str).copy()),
+                '薪资代领.csv': selected_proxies.fillna('').astype(str).copy(),
+                '骑手信息.csv': futures['骑手信息.csv'].result(),
+                '收薪账户.csv': futures['收薪账户.csv'].result(),
+                'merchantFreelancer_白泽全量.csv': futures['merchantFreelancer_白泽全量.csv'].result(),
+            }
         atomic_json(inputs / 'input_manifest.json', {'mode': 'verified_in_memory',
                     'source_files_retained': True, 'detail_rows': len(details), 'proxy_rows': len(selected_proxies)})
     scope = {'month': plan.month, 'start': plan.start, 'end': plan.end,
              'full_binding_dir': str(full_binding_dir) if full_binding_dir else '',
              'write_full_binding': bool(write_full_binding),
+             'refresh_binding_only': bool(refresh_binding_only),
              'team_cities': {re.sub(r'[\s\u200b\u200c\u200d\u2060\ufeff]+', '', str(team)).replace('（', '(').replace('）', ')'):
                              plan.city for team in details['团队名称'].unique()}}
     final = {}

@@ -1739,11 +1739,6 @@ def _legacy_generate_abnormal_followup(binding_file, ub_file, price_file, archiv
             raise BillCollectionError('生成结构缺少子表：分析表')
         analysis_rows = _write_analysis_sheet(analysis_ws, main_ws, month)
         progress(f'[异常骑手跟进] 分析表已生成：{analysis_rows} 个站点（按站点汇总）')
-        guide_ws = _find_sheet(book, GUIDE_FIELD)
-        if guide_ws is None:
-            raise BillCollectionError('生成结构缺少子表：说明')
-        _write_guide_sheet(guide_ws, main_ws, city, month)
-        progress('[异常骑手跟进] 说明表已生成：本期概览/异常规则/字段口径/常见 QA')
         year, mon = (int(part) for part in month.split('-'))
         target = output_dir / archive_filename(
             city, 'abnormal_followup', f'{month}-01', f'{month}-{monthrange(year, mon)[1]:02d}',
@@ -1889,8 +1884,8 @@ def _legacy_build_followup_summaries(root, config, files, items, cancelled):
             if analysis_ws is not None and main_summary is not None:
                 _write_analysis_sheet(analysis_ws, main_summary, month, summary=True)
             guide_ws = _find_sheet(base, GUIDE_FIELD)
-            if guide_ws is not None and main_summary is not None:
-                _write_guide_sheet(guide_ws, main_summary, '多城市汇总', month)
+            if guide_ws is not None:
+                base.remove(guide_ws)
             target = root / archive_filename(
                 '多城市汇总', 'abnormal_followup', sources[0]['start'], sources[0]['end'],
                 suffix='.xlsx', stamp=config.get('archive_created_at'))

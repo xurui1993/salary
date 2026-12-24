@@ -502,6 +502,7 @@ def create_xiaoxiang(source, plan, template, wid, root=None, download_owner=None
                 'rider_orders': {'label': '骑手订单明细', 'status': 'pending', 'files': []},
                 'rider_archive': {'label': '骑手档案', 'status': 'pending', 'files': []},
                 'lanorange_part_price': {'label': '价格档案', 'status': 'pending', 'files': []},
+                'lcmdr_archive': {'label': '蓝橙员工档案', 'status': 'pending', 'files': []},
                 'payment_binding': {'label': '商翼绑定', 'status': 'pending'},
              }}
     from baize_accounts import snapshot as baize_snapshot
@@ -578,6 +579,10 @@ def start_xiaoxiang_download(folder, state, manager):
                                          'start': first.isoformat(), 'end': last.isoformat(),
                                          'lanorange_months': months, 'mdr_projects': ['小象超市'],
                                          'task_kind': 'payroll_source'}))
+    configs.append(('lcmdr_archive', {'cities': [ALL_CITIES], 'datasets': ['lcmdr_archive'],
+                                      'start': first.isoformat(), 'end': last.isoformat(),
+                                      'mdr_projects': ['小象超市'],
+                                      'task_kind': 'payroll_source'}))
     if not state.get('skip_baize'):
         configs.append(('baize_employees', {'cities': [ALL_CITIES], 'datasets': ['baize_employees'],
                                             'start': datetime.now(SHANGHAI).date().isoformat(),
@@ -602,36 +607,23 @@ def start_download(folder, state, manager):
         return start_xiaoxiang_download(folder, state, manager)
     from download_service import validate_request
     plan = state['plan']
-    # 风神仅保留近约 2 个月数据：账期超出 58 天时，优先从本地历史月度备份自动复用
-    try:
-        from datetime import date as _date, datetime as _dt, timedelta as _td, timezone as _tz
-        _today = _dt.now(_tz(_td(hours=8))).date()
-        _first = _date.fromisoformat(str(plan['start'])[:10])
-        _beyond_window = (_today - _first).days > 58
-    except Exception:
-        _beyond_window = False
-    if _beyond_window:
-        usable_dir = (folder / 'input' / 'usable') if state.get('input_policy') == 'readable_delivery_v1' else None
-        for kind in list(LABELS):
-            if kind == 'payment_binding':
-                continue
-            if state['items'].get(kind, {}).get('status') == 'pending':
-                _try_reuse_historical_backup(
-                    folder, state, kind, usable_dir=usable_dir, reason='账期超出风神可抓取范围'
-                )
-        if usable_dir is not None and any(v.get('reused_backup') for v in state['items'].values()):
-            template = folder / 'input' / plan['template']
-            if template.is_file():
-                usable_dir.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(template, usable_dir / Path(plan['template']).name)
-                state['calculation_input'] = 'usable'
     config = validate_request({'cities': [plan['city']], 'start': plan['start'], 'end': plan['end'],
                                'datasets': ['delivery_fee'], 'refresh_history': True})
     # Optional order-window restrictions are evaluated per item by the executor;
     # they must not prevent collection of the mandatory delivery bill.
+    if state.get('skip_baize'):
+        pb_item = state.get('items', {}).get('payment_binding')
+        if isinstance(pb_item, dict) and pb_item.get('status') == 'pending':
+            state['items']['payment_binding'] = {
+                'label': pb_item.get('label', '骑手支付绑定'),
+                'status': 'omitted',
+                'note': '已按选项跳过支付绑定',
+            }
     config['datasets'] = [
         'lcmdr_part_price' if kind == 'lanorange_part_price' else kind
-        for kind in LABELS if state['items'][kind]['status'] == 'pending'
+        for kind in LABELS
+        if state['items'][kind]['status'] == 'pending'
+        and not (kind == 'payment_binding' and state.get('skip_baize'))
     ]
     if not config['datasets']:
         readiness(state)
@@ -666,6 +658,8 @@ def start_download(folder, state, manager):
     config['lanorange_by_city'] = True
     if 'invitation_records' in config['datasets']:
         config['merchant_by_city'] = True
+    if state.get('force_refresh_binding'):
+        config['force_refresh_binding'] = True
     config.update(task_kind='payroll_source', parent_batch_id=state['id'], parent_workspace=folder.parent.name)
     if state.get('input_policy')=='readable_delivery_v1':
         config.update(payroll_unified=True,payroll_scope_mode='single')
@@ -710,6 +704,7 @@ XIAOXIANG_JOB_ITEMS = {
     'rider_archive': 'rider_archive',
     'lanorange_part_price': 'lanorange_part_price',
     'lcmdr_part_price': 'lanorange_part_price',
+    'lcmdr_archive': 'lcmdr_archive',
     'baize_employees': 'baize_source',
 }
 
@@ -736,24 +731,27 @@ def collect_xiaoxiang(folder, state, manager):
                 errors[kind] = '成品读取失败，请核对原任务文件完整性'
                 continue
             staged.setdefault(kind, []).append((Path(path), job_id, candidates[0]['id']))
-    for kind in ('delivery_fee', 'rider_orders', 'rider_archive', 'lanorange_part_price'):
+    for kind in ('delivery_fee', 'rider_orders', 'rider_archive', 'lanorange_part_price', 'lcmdr_archive'):
+        if kind not in state['items']:
+            continue
         label = state['items'][kind]['label']
+        optional = kind == 'lcmdr_archive'
         if kind in errors:
-            state['items'][kind] = {'label': label, 'status': 'failed', 'error': errors[kind], 'files': []}
+            state['items'][kind] = {'label': label, 'status': 'omitted' if optional else 'failed', 'error': errors[kind], 'files': []}
             continue
         entries = []
         used = set()
         for index, (path, job_id, file_id) in enumerate(staged.get(kind, [])):
-            name = path.name
+            name = ('蓝橙员工档案' + path.suffix) if kind == 'lcmdr_archive' else path.name
             if name in used:
-                name = path.stem + '_' + str(index + 1) + path.suffix
+                name = Path(name).stem + '_' + str(index + 1) + Path(name).suffix
             used.add(name)
             target = folder / 'input' / name
             shutil.copy2(path, target)
             entries.append({'file': name, 'sha256': digest(target),
                             'origin': {'run_id': job_id, 'file_id': file_id}})
         if not entries:
-            state['items'][kind] = {'label': label, 'status': 'failed', 'error': '未获取到可用资料', 'files': []}
+            state['items'][kind] = {'label': label, 'status': 'omitted' if optional else 'failed', 'error': '未获取到可用资料', 'files': []}
         else:
             state['items'][kind] = {'label': label, 'status': 'ready', 'files': entries}
     try:
@@ -794,8 +792,6 @@ def collect_finished(folder, state, manager):
             if kind not in state['items'] or state['items'][kind]['status'] in ('ready', 'omitted'):
                 continue
             if item['status'] != 'success':
-                if kind != 'payment_binding' and _try_reuse_historical_backup(folder, state, kind, reason='风神实时抓取未成功'):
-                    continue
                 state['items'][kind].update(status='failed', error=item.get('error') or '下载未完成',
                     recovery_allowed=item.get('recovery', {}).get('mode') in ('resume_existing', 'retry_unsubmitted'),
                     run_id=job_id, recovery_reason=item.get('recovery', {}).get('reason', ''))
@@ -1040,6 +1036,7 @@ async def _run_payroll_in_slot(config, request, *, context=None):
             state.update(exclude_separation=bool(getattr(config,'payrollExcludeSeparation',True)), download_scope='single_selection')
         if bool(getattr(config, 'payrollSkipPaymentBinding', False)):
             state['skip_baize'] = True
+            state.pop('force_refresh_binding', None)
             pb_item = state.get('items', {}).get('payment_binding')
             if isinstance(pb_item, dict) and pb_item.get('status') == 'pending':
                 state['items']['payment_binding'] = {
@@ -1047,6 +1044,8 @@ async def _run_payroll_in_slot(config, request, *, context=None):
                     'status': 'omitted',
                     'note': '已按选项跳过支付绑定',
                 }
+        elif bool(getattr(config, 'payrollForceRefreshBinding', False)):
+            state['force_refresh_binding'] = True
         save(folder,state)
     with batch_lock(folder):
         folder, state = load(wid, state['id'], owner)
@@ -1297,7 +1296,7 @@ async def _run_payroll(config, request, folder, state, cancelled, *, context=Non
                 if all(run['status'] not in ACTIVE_STATUSES for run in runs):
                     break
                 yield ': heartbeat\n\n'
-                await asyncio.sleep(1)
+                await asyncio.sleep(0.35)
             checkpoint(cancelled)
             state['execution'] = {'waiting_login': False, 'phase': 'validating'}
             for row in state.get('downloads', []):
@@ -1382,22 +1381,30 @@ async def _run_payroll(config, request, folder, state, cancelled, *, context=Non
         yield log_event('本次未提供：' + '、'.join(omitted), 'WARN')
     yield log_event(f"核算范围：{plan['city']} / {plan['start']} 至 {plan['end']} / {plan['applicants']} 条申请；各骑手仍按申请周期核算")
     from payroll_review import application_summary, build_review
-    try:
-        application = await asyncio.to_thread(application_summary, inputs / plan['template'])
-    except Exception:
-        application = None
-        yield log_event('申请名单复核统计不可用，核算仍按原规则执行；请人工核对申请记录。', 'WARN')
-    proxy_cards = None
-    if state['items'].get('payment_binding', {}).get('status') != 'omitted':
+    need_proxy = state['items'].get('payment_binding', {}).get('status') != 'omitted'
+
+    async def _load_app_summary():
+        try:
+            return await asyncio.to_thread(application_summary, inputs / plan['template']), None
+        except Exception:
+            return None, '申请名单复核统计不可用，核算仍按原规则执行；请人工核对申请记录。'
+
+    async def _load_proxies():
+        if not need_proxy:
+            return None, []
         try:
             from payroll_proxies import proxy_cards as load_proxy_cards
-            proxy_cards, proxy_warnings = await asyncio.to_thread(
-                load_proxy_cards, plan['city'], plan['start'], plan['end'])
-            for warning in proxy_warnings:
-                yield log_event(warning, 'WARN')
+            return await asyncio.to_thread(load_proxy_cards, plan['city'], plan['start'], plan['end'])
         except Exception as error:
-            proxy_cards = None
-            yield log_event('蓝橙代领数据未读取，本次未绑名单未剔除代领骑手：' + str(error), 'WARN')
+            return None, ['蓝橙代领数据未读取，本次未绑名单未剔除代领骑手：' + str(error)]
+
+    (application, app_warn), (proxy_cards, proxy_warnings) = await asyncio.gather(
+        _load_app_summary(), _load_proxies()
+    )
+    if app_warn:
+        yield log_event(app_warn, 'WARN')
+    for warning in proxy_warnings:
+        yield log_event(warning, 'WARN')
     async for event in tasks.run_main_calculation_gen(plan['city'], plan['cycle'], str(inputs),
             config.basePath, config.theme, config.enableInterceptor, config.enableCrossStationMerge,
             deductionRules=state['deductions']['rows'], taskQueue=[Path(plan['template']).name if relaxed else plan['template']], strict_inputs=True,
@@ -1428,9 +1435,16 @@ async def _run_payroll(config, request, folder, state, cancelled, *, context=Non
                     save(folder, state)
                 review = build_review(state, result.get('stats'), application)
                 result['review_summary'] = review
+                raw_stats = result.get('stats') or {}
+                base_fee_matrix = raw_stats.get('base_delivery_fee_matrix')
+                if not base_fee_matrix and isinstance(raw_stats.get('batch_stats'), dict):
+                    for sub_stats in raw_stats['batch_stats'].values():
+                        if isinstance(sub_stats, dict) and sub_stats.get('base_delivery_fee_matrix'):
+                            base_fee_matrix = sub_stats['base_delivery_fee_matrix']
+                            break
                 state['result'] = {'output': result.get('out_file'), 'input_hashes_verified': not relaxed, 'review_summary': review,
                                    'delivery_layout':'payroll_workbooks_v1',
-                                   **({'base_delivery_fee_matrix': (result.get('stats') or {}).get('base_delivery_fee_matrix')} if (result.get('stats') or {}).get('base_delivery_fee_matrix') else {})}
+                                   **({'base_delivery_fee_matrix': base_fee_matrix} if base_fee_matrix else {})}
                 save(folder, state)
                 try:
                     destination=publish_result(wid,folder,state)
@@ -1776,6 +1790,79 @@ def download_material_file(key: str, kind: str, request: Request, file_id: str |
                 arcname = f'{stem}_{idx}{suffix}'
             used_arcnames.add(arcname)
             zf.write(e['path'], arcname=arcname)
+    encoded = quote(zip_name)
+    return Response(
+        content=buf.getvalue(),
+        media_type='application/zip',
+        headers={'Content-Disposition': f"attachment; filename*=UTF-8''{encoded}"},
+    )
+
+
+@router.post('/{key}/materials/open-dir')
+def open_materials_directory(key: str, request: Request):
+    import os
+    import sys
+
+    wid, owner = workspace(request), account(request)
+    folder, state = load(wid, key, owner)
+    candidates = [folder / 'usable', folder / 'input', folder]
+    target_dir = next((d for d in candidates if d.is_dir() and any(d.iterdir())), None)
+    if target_dir is None:
+        target_dir = next((d for d in candidates if d.is_dir()), None)
+    if target_dir is None:
+        raise HTTPException(404, '该批次尚未生成本地资料目录')
+
+    opened = False
+    if sys.platform == 'win32':
+        try:
+            os.startfile(str(target_dir))  # type: ignore[attr-defined]
+            opened = True
+        except OSError:
+            opened = False
+    return {'success': True, 'opened': opened, 'path': str(target_dir)}
+
+
+@router.get('/{key}/materials/download-all')
+def download_all_materials(key: str, request: Request):
+    wid, owner = workspace(request), account(request)
+    folder, state = load(wid, key, owner)
+    items = state.get('items') if isinstance(state.get('items'), dict) else {}
+    collected: list[tuple[Path, str]] = []
+    seen_paths: set[str] = set()
+    for kind in items.keys():
+        try:
+            _item, entries = _resolve_material_download_entries(folder, state, kind, owner)
+        except Exception:
+            continue
+        for entry in entries:
+            p = Path(entry['path'])
+            if p.is_file() and str(p.resolve()) not in seen_paths:
+                seen_paths.add(str(p.resolve()))
+                collected.append((p, entry['name']))
+
+    if not collected:
+        raise HTTPException(404, '当前批次暂无已就绪的原始资料文件可打包')
+
+    buf = io.BytesIO()
+    used_arcnames: set[str] = set()
+    with zipfile.ZipFile(buf, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+        for fpath, name in collected:
+            arcname = name
+            if arcname in used_arcnames:
+                stem, suffix = Path(arcname).stem, Path(arcname).suffix
+                idx = 2
+                while f'{stem}_{idx}{suffix}' in used_arcnames:
+                    idx += 1
+                arcname = f'{stem}_{idx}{suffix}'
+            used_arcnames.add(arcname)
+            zf.write(fpath, arcname=arcname)
+
+    plan = state.get('plan') if isinstance(state.get('plan'), dict) else {}
+    city = re.sub(r'[\\/:*?"<>|\r\n]+', '_', str(plan.get('city') or '兼职'))
+    start = str(plan.get('start') or '')[:10]
+    end = str(plan.get('end') or '')[:10]
+    period = f'_{start}_{end}' if (start and end) else ''
+    zip_name = f'{city}{period}_核算资料包.zip'
     encoded = quote(zip_name)
     return Response(
         content=buf.getvalue(),

@@ -33,6 +33,7 @@ import { WorkbenchConfirmModal, WorkbenchToast, type ToastNotice } from './Workb
 import { SkeletonRows } from './SkeletonRows';
 import { EmptyState } from './EmptyState';
 import { TaskDetailDrawer, type TaskDetailItem, type TaskDetailTab } from './TaskDetailDrawer';
+import type { DownloadReviewSummaryData } from './DownloadReviewSummary';
 import { taskTone, toneClass } from '../lib/statusSemantics';
 import {
   buildTaskProgressPopoverData,
@@ -101,6 +102,7 @@ export function DownloadRecords({
   selectedRunId,
   onOpenAttempt,
   execution,
+  reviewSummary,
   datasetLabel,
   refreshVersion = 0,
   recordModule,
@@ -129,6 +131,7 @@ export function DownloadRecords({
   selectedRunId: string;
   onOpenAttempt: (id: string) => void;
   execution: React.ReactNode;
+  reviewSummary?: DownloadReviewSummaryData | null;
   datasetLabel: (id: string) => string;
   refreshVersion?: number;
   unified?: boolean;
@@ -1617,6 +1620,7 @@ export function DownloadRecords({
           syncMs={syncMs}
           selectedRunId={selectedRunId}
           execution={execution}
+          reviewSummary={reviewSummary}
           error={error}
           platformName={platform}
           kindLabel={kindLabel}
