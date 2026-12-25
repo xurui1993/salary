@@ -34,11 +34,13 @@ LABELS = {
     "receive_account": "骑手风神绑定", "rider_detail": "骑手数据明细", "rider_info": "骑手信息",
     "payment_binding": "骑手支付绑定", "goods_rent": "物资租用登记",
     "abnormal_followup": "异常骑手跟进", "abnormal_riders": "异常骑手整理",
+    "xiaoxiang_abnormal_followup": "小象异常骑手跟进",
     **{key: '新蓝橙' + value['label'] for key, value in MDR_DATASETS.items()},
 }
-MONTHLY = frozenset({"rider_monthly", "receive_account", "abnormal_followup"})
+MONTHLY = frozenset({"rider_monthly", "receive_account", "abnormal_followup", "xiaoxiang_abnormal_followup"})
 # 生成工作簿按「城市 + 业务月份 + 名称 + 生成日期MMDD」命名。
 WORKBOOK_TITLES = {"abnormal_followup": "异常骑手跟进明细表",
+                   "xiaoxiang_abnormal_followup": "小象异常骑手跟进明细表",
                    "abnormal_riders": "异常骑手整理明细表"}
 _MONTHLY_WORKBOOKS = MONTHLY | {"payment_binding"}
 _NO_PERIOD_WORKBOOKS = frozenset({"rider_info", "goods_rent", "invitation_records", "invitation_summary",
@@ -117,7 +119,8 @@ def task_archive_label(datasets):
         if key == 'baize_employees': return 'baize'
         if key in ('rider_daily','detail_orders','detail_kesu','detail_reviews','rider_archive',
                    'rider_order_detail','xiaoxiang_attendance_detail',
-                   'xiaoxiang_activity_site','xiaoxiang_activity_person'): return 'xiaoxiang'
+                   'xiaoxiang_activity_site','xiaoxiang_activity_person',
+                   'xiaoxiang_abnormal_followup'): return 'xiaoxiang'
         if key in MDR_DATASETS or key.startswith('lcmdr_') or key == 'abnormal_riders': return 'lanorange_mdr'
         return 'fengshen'
     platforms = {'fengshen':'风神', 'lanorange_mdr':'新蓝橙', 'baize':'商翼', 'xiaoxiang':'灯塔'}

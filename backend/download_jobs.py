@@ -208,6 +208,11 @@ def _initial_items(config):
     from lanorange_mdr_catalog import ALL_CITIES
     from download_service import expand_followup_datasets
     datasets = expand_followup_datasets(config['datasets'])
+    if 'xiaoxiang_abnormal_followup' in datasets:
+        return [{'city': ALL_CITIES, 'dataset': dataset,
+                 'start': config['start'], 'end': config['end'],
+                 'status': 'queued', 'phase': 'queued', 'error': '',
+                 'submission_state': 'not_submitted'} for dataset in datasets]
     items = []
     if 'abnormal_riders' in datasets:
         # 异常骑手整理按「全部城市」生成一份工作簿，不进入按城市子项。
@@ -282,7 +287,7 @@ def delivery_scope_error(info, config, suffix):
                              and item['end'] == info.get('end')
                              for item in _initial_items(config)))
     global_scope = (not is_summary and info.get('city') == ALL_CITIES
-                    and info.get('dataset') in mdr_datasets
+                    and (info.get('dataset') in mdr_datasets or 'xiaoxiang_abnormal_followup' in config['datasets'])
                     and info.get('dataset') in allowed_datasets)
     merged_scope = (not is_summary and info.get('city') == '多城市' and info.get('dataset') == 'rider_detail'
                     and 'rider_detail' in allowed_datasets and len(config['cities']) > 1
@@ -293,9 +298,17 @@ def delivery_scope_error(info, config, suffix):
                     and 'delivery_waybill' in allowed_datasets and len(config['cities']) > 1
                     and suffix == '.xlsx'
                     and info.get('start') == config['start'] and info.get('end') == config['end'])
-    if not summary_scope and not merged_scope and not global_scope and (is_summary or info.get("city") not in config["cities"] or info.get("dataset") not in allowed_datasets):
+    xiaoxiang_followup_scope = (
+        info.get('dataset') == 'xiaoxiang_abnormal_followup'
+        and 'xiaoxiang_abnormal_followup' in config['datasets']
+        and suffix == '.xlsx'
+        and bool(info.get('city'))
+    )
+    if (not summary_scope and not merged_scope and not global_scope and not xiaoxiang_followup_scope
+            and (is_summary or info.get("city") not in config["cities"] or info.get("dataset") not in allowed_datasets)):
         return "下载文件范围无效"
-    if not summary_scope and not merged_scope and _key(info) not in {_key(item) for item in _initial_items(config)}:
+    if (not summary_scope and not merged_scope and not xiaoxiang_followup_scope
+            and _key(info) not in {_key(item) for item in _initial_items(config)}):
         return "下载文件周期无效"
     return None
 
@@ -1457,7 +1470,16 @@ class DownloadManager:
                     row, _ = self._find(connection, owner, run_id)
                 config = json.loads(row["config_json"])
                 verified = [self._file_entry(run, info, config) for info in change["files"]]
-                if any(_key(entry) != _key(target) for entry in verified):
+                is_xiaoxiang_multi_city = (
+                    target.get("dataset") == "xiaoxiang_abnormal_followup"
+                    and all(
+                        entry.get("dataset") == "xiaoxiang_abnormal_followup"
+                        and entry.get("start") == target.get("start")
+                        and entry.get("end") == target.get("end")
+                        for entry in verified
+                    )
+                )
+                if not is_xiaoxiang_multi_city and any(_key(entry) != _key(target) for entry in verified):
                     raise ValueError("子项文件不属于本项")
                 self._merge_files(run, verified)
             phase = change.get("phase") or {"queued": "queued", "success": "completed", "error": "failed",
@@ -1525,8 +1547,14 @@ class DownloadManager:
                     or _fingerprint(checkpoint["config"]) != _fingerprint(config)):
                 return
             successful = {_key(item) for item in checkpoint.get("items", []) if item.get("status") == "success"}
+            xx_followup_ok = any(
+                item.get("dataset") == "xiaoxiang_abnormal_followup" and item.get("status") == "success"
+                for item in checkpoint.get("items", [])
+            )
             for info in checkpoint.get("files", []):
-                if _key(info) not in successful:
+                if _key(info) not in successful and not (
+                    xx_followup_ok and info.get("dataset") == "xiaoxiang_abnormal_followup"
+                ):
                     continue
                 try:
                     self._merge_files(run, [self._file_entry(run, info, config)])
@@ -2011,14 +2039,26 @@ class DownloadManager:
                     continue
             run["files"] = verified
             success_keys = {_key(info) for info in verified}
+            xx_followup_periods = {
+                (info.get("start"), info.get("end"))
+                for info in verified
+                if info.get("dataset") == "xiaoxiang_abnormal_followup"
+            }
+            def _item_has_file(item):
+                if _key(item) in success_keys:
+                    return True
+                return (
+                    item.get("dataset") == "xiaoxiang_abnormal_followup"
+                    and (item.get("start"), item.get("end")) in xx_followup_periods
+                )
             for item in run["items"]:
                 if item["status"] == "error":
                     continue
                 if item["status"] == "success":
-                    if _key(item) not in success_keys:
+                    if not _item_has_file(item):
                         item.update(status="error", error=error or "本项下载未生成可验证的文件，请重试")
                     continue
-                if _key(item) in success_keys:
+                if _item_has_file(item):
                     item.update(status="success", error="")
                 elif cancelled.is_set():
                     item.update(status="cancelled", error="")

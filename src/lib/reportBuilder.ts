@@ -9,7 +9,7 @@ import {
 export interface ReportDefinition {
   id: string;
   label: string;
-  scope: 'all' | 'city_month' | 'city_range';
+  scope: 'all' | 'all_month' | 'city_month' | 'city_range';
   description?: string;
   systems?: string[];
   sources: string[];
@@ -79,7 +79,7 @@ export function reportRange(
   end: string,
   today?: string,
 ): { start: string; end: string; months: number } | null {
-  if (!report || !['all', 'city_month', 'city_range'].includes(report.scope)) return null;
+  if (!report || !['all', 'all_month', 'city_month', 'city_range'].includes(report.scope)) return null;
   if (report.scope === 'all') return { start: '', end: '', months: 0 };
   if (!validDate(start) || !validDate(end) || start > end) return null;
   const maxDate = today && validDate(today) ? resolveYesterdayDate(today) : '';
@@ -270,7 +270,7 @@ export function summarizeSelectedReportsScope(
     };
   }
   const scopedReports = selectedReports.filter(report => report.scope !== 'all');
-  const needsCity = scopedReports.length > 0;
+  const needsCity = selectedReports.some(report => report.scope === 'city_month' || report.scope === 'city_range');
   const needsDate = scopedReports.length > 0;
   const needsSeparation = scopedReports.some(report => report.station_rule === 'separation');
   const allGlobal = !needsCity;
@@ -282,11 +282,14 @@ export function summarizeSelectedReportsScope(
   );
   const primaryScoped = scopedReports[0];
   const effectiveScope: SelectedReportsScopeSummary['effectiveScope'] = primaryScoped
-    ? primaryScoped.scope
+    ? (primaryScoped.scope === 'all_month' ? 'city_month' : primaryScoped.scope)
     : 'all';
-  const monthChunks = primaryScoped?.scope === 'city_month' ? rawMonthChunks : [];
+  const monthChunks =
+    primaryScoped?.scope === 'city_month' || primaryScoped?.scope === 'all_month'
+      ? rawMonthChunks
+      : [];
   const range = primaryScoped
-    ? primaryScoped.scope === 'city_month' && monthChunks.length > 0
+    ? (primaryScoped.scope === 'city_month' || primaryScoped.scope === 'all_month') && monthChunks.length > 0
       ? {
           start: monthChunks[0].start,
           end: monthChunks[monthChunks.length - 1].end,
@@ -372,13 +375,17 @@ export function buildGenerateBatchPayloads(
       continue;
     }
 
-    if (report.scope === 'city_month' && chunks.length > 0) {
+    const targetCities =
+      report.scope === 'all_month'
+        ? (cities.length > 0 ? [...cities] : ['全部城市'])
+        : [...cities];
+    if ((report.scope === 'city_month' || report.scope === 'all_month') && chunks.length > 0) {
       for (const chunk of chunks) {
         payloads.push({
           task_kind: 'generate',
           generation_target: report.id,
           datasets: [report.id],
-          cities: [...cities],
+          cities: targetCities,
           start: chunk.start,
           end: chunk.end,
           ...separationField,
@@ -392,7 +399,7 @@ export function buildGenerateBatchPayloads(
       task_kind: 'generate',
       generation_target: report.id,
       datasets: [report.id],
-      cities: [...cities],
+      cities: targetCities,
       start: computed?.start || start,
       end: computed?.end || end,
       ...separationField,
@@ -420,6 +427,15 @@ export const DEFAULT_REPORT_DEFINITIONS: ReportDefinition[] = [
     systems: ['风神', '蓝橙', '商翼'],
     sources: [],
     station_rule: 'separation',
+  },
+  {
+    id: 'xiaoxiang_abnormal_followup',
+    label: '小象异常跟进',
+    scope: 'all_month',
+    description: '联合采集小象骑手档案、日维度分析与蓝橙、商翼资料，按城市生成小象异常骑手跟进明细表及汇总表。',
+    systems: ['灯塔', '蓝橙', '商翼'],
+    sources: ['骑手档案（小象灯塔）', '日维度骑手分析（小象灯塔）', '蓝橙兼职价格档案', '蓝橙骑手档案', '商翼员工资料（全量）'],
+    station_rule: 'none',
   },
   {
     id: 'abnormal_riders',

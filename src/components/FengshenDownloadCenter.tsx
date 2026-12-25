@@ -2948,7 +2948,9 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                           ? moduleAcceptsDataset(value.id, 'fengshen')
                           : group === 'lanorange_mdr'
                             ? moduleAcceptsDataset(value.id, 'lanorange_mdr')
-                            : !isGenerator(value.id) && datasetGroup(value.id) === group,
+                            : group === 'xiaoxiang'
+                              ? moduleAcceptsDataset(value.id, 'xiaoxiang')
+                              : !isGenerator(value.id) && datasetGroup(value.id) === group,
                       );
                       const displayedDatasets = filteredDatasets;
                       const ids = displayedDatasets.map(value => value.id);
@@ -3070,7 +3072,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                               );
                             };
 
-                            if (group === 'fengshen' || group === 'lanorange_mdr') {
+                            if (group === 'fengshen' || group === 'lanorange_mdr' || group === 'xiaoxiang') {
                               const rawItems = displayedDatasets.filter(item => !isGenerator(item.id));
                               const genItems = displayedDatasets.filter(item => isGenerator(item.id));
                               if (rawItems.length > 0 && genItems.length > 0) {
@@ -3094,35 +3096,6 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                                       </div>
                                       <div className="wbx-dc-grid">
                                         {genItems.map(renderDatasetCard)}
-                                      </div>
-                                    </div>
-                                  </div>
-                                );
-                              }
-                            }
-
-                            if (group === 'xiaoxiang') {
-                              const datedItems = displayedDatasets.filter(item => !isRiderArchive(item.id));
-                              const snapshotItems = displayedDatasets.filter(item => isRiderArchive(item.id));
-                              if (datedItems.length > 0 && snapshotItems.length > 0) {
-                                return (
-                                  <div className="wbx-dc-subgroups">
-                                    <div className="wbx-dc-subgroup">
-                                      <div className="wbx-dc-subgroup__head">
-                                        <span>按日期区间采集</span>
-                                        <small className="tabular-nums">{datedItems.length} 项 · 按下方所选日期区间合并</small>
-                                      </div>
-                                      <div className="wbx-dc-grid is-two-col">
-                                        {datedItems.map(renderDatasetCard)}
-                                      </div>
-                                    </div>
-                                    <div className="wbx-dc-subgroup">
-                                      <div className="wbx-dc-subgroup__head">
-                                        <span>全城实时快照</span>
-                                        <small className="tabular-nums">{snapshotItems.length} 项 · 自动读取当前最新全站档案（不限日期）</small>
-                                      </div>
-                                      <div className="wbx-dc-grid is-single-wide">
-                                        {snapshotItems.map(renderDatasetCard)}
                                       </div>
                                     </div>
                                   </div>

@@ -77,6 +77,7 @@ DATASETS = {
     "receive_account": "骑手风神绑定", "rider_detail": "骑手数据明细", "rider_info": "骑手信息导出",
     "payment_binding": "骑手支付绑定（生成表）", "goods_rent": "物资租用登记",
     "abnormal_followup": "异常骑手跟进（生成表）",
+    "xiaoxiang_abnormal_followup": "小象异常骑手跟进（生成表）",
     "abnormal_riders": "异常骑手整理（生成表）",
     **{key: '新蓝橙' + value['label'] for key, value in MDR_DATASETS.items()},
 }
@@ -89,11 +90,21 @@ FOLLOWUP_DEPENDENCIES = ('payment_binding', 'rider_monthly', 'goods_rent',
 ABNORMAL_RIDERS_DEPENDENCIES = ('lcmdr_batch_exit', 'lcmdr_exit',
                                 'lcmdr_exit_report', 'lcmdr_leave',
                                 'lcmdr_archive')
+# 小象异常骑手跟进（生成表）自动关联小象灯塔、新蓝橙与商翼 5 项全量源资料，不依赖风神登录。
+XIAOXIANG_FOLLOWUP_DEPENDENCIES = (
+    RIDER_ARCHIVE_DATASET,
+    RIDER_DAILY_DATASET,
+    'lcmdr_part_price',
+    'lcmdr_archive',
+    BAIZE_DATASET,
+)
 GENERATOR_DEPENDENCIES = {'abnormal_followup': FOLLOWUP_DEPENDENCIES,
+                          'xiaoxiang_abnormal_followup': XIAOXIANG_FOLLOWUP_DEPENDENCIES,
                           'abnormal_riders': ABNORMAL_RIDERS_DEPENDENCIES}
 # 已有专属业务排版的生成表与成品表，发布时保留原生排版，禁止二次覆盖导致跨城市排版不一致与耗时飙升。
 NATIVE_FORMATTED_DATASETS = frozenset({
     'abnormal_followup',
+    'xiaoxiang_abnormal_followup',
     'payment_binding',
     'abnormal_riders',
     'rider_monthly',
@@ -202,8 +213,8 @@ def get_options():
             "mdr_cities": mdr_cities, "mdr_cities_source": mdr_cities_source,
             "mdr_projects": mdr_projects, "mdr_allowed_projects": mdr_allowed_projects,
             "datasets": [{"id": key, "label": label,
-                          "group": 'baize' if key == BAIZE_DATASET else 'xiaoxiang' if key in XIAOXIANG_SELECTION else 'lanorange_mdr' if key in MDR_DATASETS or key == 'abnormal_riders' else 'fengshen',
-                          "scope": 'all' if key == BAIZE_DATASET or key in XIAOXIANG_SELECTION or key == 'abnormal_riders' else 'city'}
+                          "group": 'baize' if key == BAIZE_DATASET else 'xiaoxiang' if key in XIAOXIANG_SELECTION or key == 'xiaoxiang_abnormal_followup' else 'lanorange_mdr' if key in MDR_DATASETS or key == 'abnormal_riders' else 'fengshen',
+                          "scope": 'all' if key == BAIZE_DATASET or key in XIAOXIANG_SELECTION or key in ('abnormal_riders', 'xiaoxiang_abnormal_followup') else 'city'}
                          for key, label in DATASETS.items()],
             "generators": generators(), "timezone": "Asia/Shanghai", "order_window_days": 60, "problem_window_days": 90}
 
@@ -384,6 +395,35 @@ def validate_request(payload, today=None):
                 'datasets': ['abnormal_riders'],
                 'start': today.isoformat(), 'end': today.isoformat(),
                 'months': covered_months(today, today)}
+    if isinstance(selected, list) and selected == ['xiaoxiang_abnormal_followup']:
+        try:
+            for field in ("start", "end"):
+                if not isinstance(payload.get(field), str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", payload[field]):
+                    raise ValueError()
+            first, last = dt.date.fromisoformat(payload["start"]), dt.date.fromisoformat(payload["end"])
+        except ValueError:
+            raise ValidationError("请选择有效的开始和结束日期") from None
+        if first > last:
+            raise ValidationError("开始日期不能晚于结束日期")
+        today = today or dt.datetime.now(SHANGHAI).date()
+        if last > today:
+            raise ValidationError("周期资料不能选择未来日期")
+        chosen_cities = []
+        if isinstance(selected_cities, list):
+            for c in selected_cities:
+                if isinstance(c, str) and c.strip():
+                    name = c.strip()
+                    if name != ALL_CITIES and name.endswith('市') and len(name) > 1:
+                        name = name[:-1]
+                    if name not in chosen_cities:
+                        chosen_cities.append(name)
+        if not chosen_cities or ALL_CITIES in chosen_cities:
+            chosen_cities = [ALL_CITIES]
+        return {**task_intent, 'cities': chosen_cities,
+                'datasets': ['xiaoxiang_abnormal_followup'],
+                'start': first.isoformat(), 'end': last.isoformat(),
+                'months': covered_months(first, last),
+                'mdr_projects': ['小象超市']}
     try:
         allowed = city_catalog.selectable_cities()
     except city_catalog.CityCatalogError as exc:
@@ -855,6 +895,9 @@ def _progress_marker(message):
 
 
 def _requested_items(config):
+    if 'xiaoxiang_abnormal_followup' in config['datasets']:
+        return [{"city": ALL_CITIES, "dataset": kind, "start": config['start'], "end": config['end']}
+                for kind in config['datasets']]
     items = [{"city": ALL_CITIES, "dataset": kind, "start": config['start'], "end": config['end']}
              for kind in config['datasets']
              if kind == 'abnormal_riders']
@@ -910,7 +953,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
         for dep in deps
         if dep not in primary_datasets or generator in primary_datasets
     )
-    mapping = cities() if config.get('merchant_by_city') or any(kind not in MDR_DATASETS and kind not in MERCHANT_DATASETS and kind not in ('abnormal_riders', BAIZE_DATASET, RIDER_DAILY_DATASET, RIDER_ARCHIVE_DATASET, RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET, *XIAOXIANG_ACTIVITY_DATASETS)
+    mapping = cities() if config.get('merchant_by_city') or any(kind not in MDR_DATASETS and kind not in MERCHANT_DATASETS and kind not in ('abnormal_riders', 'xiaoxiang_abnormal_followup', BAIZE_DATASET, RIDER_DAILY_DATASET, RIDER_ARCHIVE_DATASET, RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET, *XIAOXIANG_ACTIVITY_DATASETS)
                               for kind in selected) else {}
     requested = _requested_items(config)
     if config.get('payroll_agencies'):
@@ -1244,8 +1287,16 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
         try:
             staged = operation()
             _checkpoint(cancelled)
+            is_xiaoxiang_multi_city = (
+                len(items) == 1
+                and items[0].get('dataset') == 'xiaoxiang_abnormal_followup'
+                and isinstance(staged, list)
+                and len(staged) > 0
+                and all(isinstance(v, dict) and v.get('dataset') == 'xiaoxiang_abnormal_followup' for v in staged)
+            )
             if (not isinstance(staged, list)
-                    or {_item_key(value) for value in staged} != {_item_key(value) for value in items}):
+                    or (not is_xiaoxiang_multi_city
+                        and {_item_key(value) for value in staged} != {_item_key(value) for value in items})):
                 raise BillCollectionError("分项文件清单与本次业务范围不一致，未发布文件")
             warning = next((info.get("warning") for info in staged
                             if isinstance(info, dict) and info.get("warning")), None)
@@ -1337,7 +1388,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
 
     @contextmanager
     def managed_runner():
-        if baize_only:
+        if baize_only or 'xiaoxiang_abnormal_followup' in selected:
             yield None
             return
         if all(value['dataset'] in MDR_DATASETS
@@ -1363,6 +1414,124 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             if not cancelled.is_set() or not entered:
                 raise
             # A cancellation after earlier steps retains their validated files.
+
+    if 'xiaoxiang_abnormal_followup' in selected:
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        from binding_sources_http import BindingSources
+        from lanorange_mdr_catalog import source_directory as mdr_source_directory
+        from lanorange_mdr_download import collect as mdr_collect
+        from xiaoxiang_abnormal_followup import generate_xiaoxiang_abnormal_followup
+        from xiaoxiang_board import generate_rider_daily, generate_rider_daily_range
+        from xiaoxiang_rider_archive import generate_rider_archive
+
+        source_paths = {}
+        gen_items = []
+        source_items = []
+        for description in requested:
+            if description['dataset'] == 'xiaoxiang_abnormal_followup':
+                gen_items.append(description)
+            else:
+                source_items.append(description)
+
+        proj_code = None
+        if any(desc['dataset'] in MDR_DATASETS for desc in source_items):
+            try:
+                import lanorange_mdr_directory as _mdr_dir
+                _dir_data = _mdr_dir.load(progress_log, cancelled)
+                for _proj in _dir_data.get('projects') or []:
+                    pname = str(_proj.get('name') or '')
+                    if _proj.get('code') and ('小象超市' in pname or '小象' in pname):
+                        proj_code = _proj['code']
+                        break
+            except Exception:
+                pass
+
+        def _fetch_source(description):
+            ds_key = description['dataset']
+            _checkpoint(cancelled)
+            if ds_key in (RIDER_ARCHIVE_DATASET, RIDER_DAILY_DATASET):
+                directory = root / '小象灯塔来源' / ds_key
+                directory.mkdir(parents=True, exist_ok=True)
+                if ds_key == RIDER_ARCHIVE_DATASET:
+                    wb_path = generate_rider_archive(directory, log=progress_log, cancelled=cancelled)
+                else:
+                    if description['start'] == description['end']:
+                        wb_path = generate_rider_daily(description['start'], directory,
+                                                       log=progress_log, cancelled=cancelled)
+                    else:
+                        wb_path = generate_rider_daily_range(description['start'], description['end'], directory,
+                                                             log=progress_log, cancelled=cancelled)
+                return directory, wb_path
+            if ds_key in MDR_DATASETS:
+                directory = mdr_source_directory(root, ALL_CITIES, ds_key)
+                directory.mkdir(parents=True, exist_ok=True)
+                months = (config.get('lanorange_months') or config.get('months') or None) if (
+                    ds_key in MDR_MONTH_DATASETS or ds_key in MDR_PRICE_DATASETS
+                ) else None
+                wb_path = mdr_collect(ds_key, directory, progress_log, cancelled,
+                                      city=ALL_CITIES, project_code=proj_code, months=months)
+                if wb_path is None:
+                    raise BillCollectionError(f"新蓝橙{DATASETS.get(ds_key, ds_key)}无有效数据")
+                return directory, wb_path
+            if ds_key == BAIZE_DATASET:
+                raw = root / 'baize_source'
+                wb_path = BindingSources(raw, progress_log, cancelled, use_shared_cache=True).employees()
+                return raw / 'baize', wb_path
+            raise BillCollectionError(f"不支持的依赖来源：{ds_key}")
+
+        # 6 项源表分属小象灯塔/新蓝橙/商翼独立只读接口，并发拉取后在主线程串行 publish 与回写状态，避免闭包竞态。
+        if len(source_items) > 1:
+            with ThreadPoolExecutor(max_workers=min(6, len(source_items))) as pool:
+                future_map = {pool.submit(_fetch_source, desc): desc for desc in source_items}
+                for fut in as_completed(future_map):
+                    description = future_map[fut]
+                    ds_key = description['dataset']
+                    def _publish_fetched(fut=fut, description=description, ds_key=ds_key):
+                        raw_dir, wb_path = fut.result()
+                        context.update(raw=raw_dir, kind=ds_key)
+                        info = publish(wb_path, root, description)
+                        source_paths[ds_key] = (root / info['relative_path']).resolve()
+                        return [info]
+                    run_step([description], _publish_fetched)
+        else:
+            for description in source_items:
+                ds_key = description['dataset']
+                def _single_fetch(description=description, ds_key=ds_key):
+                    raw_dir, wb_path = _fetch_source(description)
+                    context.update(raw=raw_dir, kind=ds_key)
+                    info = publish(wb_path, root, description)
+                    source_paths[ds_key] = (root / info['relative_path']).resolve()
+                    return [info]
+                run_step([description], _single_fetch)
+
+        for gen_desc in gen_items:
+            def _gen_xx_followup(gen_desc=gen_desc):
+                missing = [k for k in XIAOXIANG_FOLLOWUP_DEPENDENCIES if k not in source_paths]
+                if missing:
+                    raise BillCollectionError(
+                        '小象异常骑手跟进缺少来源资料：' + '、'.join(DATASETS.get(k, k) for k in missing))
+                generated_dir = root / '小象异常跟进成品'
+                generated_dir.mkdir(parents=True, exist_ok=True)
+                context.update(raw=generated_dir, kind='xiaoxiang_abnormal_followup')
+                set_phase('generating')
+                month_key = gen_desc['start'][:7]
+                outputs = generate_xiaoxiang_abnormal_followup(
+                    source_paths, month_key, generated_dir,
+                    selected_cities=config.get('cities'),
+                    log=progress_log, cancelled=cancelled,
+                    stamp=config.get('archive_created_at'),
+                )
+                published = []
+                for out in outputs:
+                    desc = {
+                        **gen_desc,
+                        'city': out['city'],
+                        **({'artifact_role': out['artifact_role']} if out.get('artifact_role') else {}),
+                    }
+                    published.append(publish(out['path'], root, desc))
+                return published
+            run_step([gen_desc], _gen_xx_followup)
+        return files
 
     if baize_only:
         from binding_sources_http import BindingSources

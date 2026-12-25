@@ -51,6 +51,7 @@ export const DOWNLOAD_PLATFORMS: Array<{
 export function moduleAcceptsDataset(id: string, platform: DownloadPlatform): boolean {
   if (platform === 'fengshen') return datasetGroup(id) === 'fengshen' || isBaize(id);
   if (platform === 'lanorange_mdr') return datasetGroup(id) === 'lanorange_mdr';
+  if (platform === 'xiaoxiang') return datasetGroup(id) === 'xiaoxiang';
   if (platform === 'payout') return isBaize(id);
   if (inferTaskKind([id]) !== 'download') return false;
   return datasetGroup(id) === platform;

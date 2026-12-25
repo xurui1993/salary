@@ -587,8 +587,8 @@ export function ReportBuilder(props: ReportBuilderProps) {
                 </div>
                 <div className="rb-fixed-scope-item">
                   <span className="rb-fixed-scope-label">资料周期</span>
-                  <strong>当前全量 · 不按日期筛选</strong>
-                  <small>直接汇总蓝橙 5 类在职/离职与请假最新档案</small>
+                  <strong>{scopeSummary.needsDate ? '按下方所选月份 / 日期范围' : '当前全量 · 不按日期筛选'}</strong>
+                  <small>{scopeSummary.needsDate ? '全量拉取业务数据后自动按城市拆分并生成汇总表' : '直接汇总蓝橙 5 类在职/离职与请假最新档案'}</small>
                 </div>
               </div>
               {scopeSummary.sources.length > 0 && (

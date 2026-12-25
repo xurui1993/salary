@@ -341,9 +341,9 @@ export function inferDatasetSystemTag(datasetId: string, mode?: string): '风神
 }
 
 export interface GenerationReportCardMeta {
-  id: 'payment_binding' | 'abnormal_followup' | 'abnormal_riders' | 'problem';
+  id: 'payment_binding' | 'abnormal_followup' | 'xiaoxiang_abnormal_followup' | 'abnormal_riders' | 'problem';
   title: string;
-  systems: ('风神' | '新蓝橙')[];
+  systems: ('风神' | '新蓝橙' | '小象灯塔' | '商翼')[];
   granularity: string;
   summary: string;
   requiresCityAndDate: boolean;
@@ -365,6 +365,14 @@ export const GENERATION_REPORT_CARDS: GenerationReportCardMeta[] = [
     granularity: '按城市 · 按月拆分',
     summary: '以支付绑定为基准，关联物资租用、月度UB账单、新蓝橙价格与骑手档案，定位异常待跟进名单。',
     requiresCityAndDate: true,
+  },
+  {
+    id: 'xiaoxiang_abnormal_followup',
+    title: '小象异常跟进',
+    systems: ['小象灯塔', '新蓝橙', '商翼'],
+    granularity: '小象全城 · 按月拆分',
+    summary: '联合采集小象灯塔骑手档案、日维度分析与蓝橙、商翼资料，按城市输出异常跟进明细与汇总表。',
+    requiresCityAndDate: false,
   },
   {
     id: 'abnormal_riders',
@@ -1091,6 +1099,12 @@ const DATASET_CARD_META_MAP: Record<string, Omit<DatasetCardMeta, 'id'>> = {
     scopeTag: '生成·按月',
     tone: 'monthly',
     desc: '以支付绑定为基准，关联物资、UB账单与新蓝橙价格档案，输出异常待跟进表',
+  },
+  xiaoxiang_abnormal_followup: {
+    title: '小象异常跟进',
+    scopeTag: '生成·按月',
+    tone: 'monthly',
+    desc: '联合采集小象灯塔、新蓝橙与商翼 5 项资料，按城市输出小象异常骑手跟进表及汇总',
   },
   abnormal_riders: {
     title: '异常名单',

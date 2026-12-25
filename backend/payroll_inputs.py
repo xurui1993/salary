@@ -371,7 +371,7 @@ def readiness(state):
         state['status'] = 'pending_download'
 
 
-def create(source, wid, mode, download_owner=None, root=None):
+def create(source, wid, mode, download_owner=None, root=None, skip_baize=False):
     preparation_started = time.perf_counter()
     if mode not in ('manual', 'fengshen', 'xiaoxiang'):
         raise SourceError('未知兼职数据来源')
@@ -379,7 +379,7 @@ def create(source, wid, mode, download_owner=None, root=None):
     from payroll_business import inspect_payroll
     plan, template, mode = inspect_payroll(folder, mode)
     if mode == 'xiaoxiang':
-        result_folder, result_state = create_xiaoxiang(folder, plan, template, wid, root, download_owner)
+        result_folder, result_state = create_xiaoxiang(folder, plan, template, wid, root, download_owner, skip_baize=skip_baize)
         result_state['performance'] = {'preparation_seconds': time.perf_counter() - preparation_started}
         upload_metrics = read_upload_timing(folder)
         if upload_metrics:result_state['performance']['upload'] = upload_metrics
@@ -478,7 +478,7 @@ def _create_xiaoxiang_manual(source, plan, template, wid, root, download_owner):
     return folder, state
 
 
-def create_xiaoxiang(source, plan, template, wid, root=None, download_owner=None):
+def create_xiaoxiang(source, plan, template, wid, root=None, download_owner=None, skip_baize=False):
     from payroll_business import xiaoxiang_delivery_files
     files = source_files(source)
     supplemental = [path for path in files if path != template and (
@@ -505,9 +505,10 @@ def create_xiaoxiang(source, plan, template, wid, root=None, download_owner=None
                 'lcmdr_archive': {'label': '蓝橙员工档案', 'status': 'pending', 'files': []},
                 'payment_binding': {'label': '商翼绑定', 'status': 'pending'},
              }}
-    from baize_accounts import snapshot as baize_snapshot
-    account = baize_snapshot(force=True)
-    state['baize_account'] = account
+    if not skip_baize:
+        from baize_accounts import snapshot as baize_snapshot
+        account = baize_snapshot(force=True)
+        state['baize_account'] = account
     # 账号类型不匹配时不在此处暂停：开始准备时会自动切换到小象账号，
     # 切换失败再暂停并给出具体原因。
     save(folder, state)
@@ -534,29 +535,39 @@ def start_xiaoxiang_download(folder, state, manager):
     owner = state.get('download_owner')
     if not owner:
         raise SourceError('小象自动核算需要工作区下载身份，请刷新后重试')
-    from baize_accounts import snapshot as baize_snapshot
-    account = baize_snapshot(force=True)
-    state['baize_account'] = account
     state.pop('auth_required', None)
-    if account.get('state') not in (None, 'ready') or account.get('account_type') != 'xiaoxiang':
-        def account_log(text):
-            entries = state.setdefault('execution_logs', [])
-            if not entries or entries[-1].get('text') != text:
-                entries.append({'text': text, 'level': 'INFO'})
-        from account_autoswitch import AccountSwitchError, ensure_account
-        try:
-            account = ensure_account('baize', 'xiaoxiang', log=account_log)
-        except AccountSwitchError as exc:
-            state['status'] = 'waiting_materials'
-            state['pause_reason'] = str(exc)
-            state['auth_required'] = {'source': 'baize', 'account_type': 'xiaoxiang',
-                                      'message': str(exc)}
-            state['baize_account'] = account
-            save(folder, state)
-            return
+    if state.get('skip_baize'):
+        pb_item = state.get('items', {}).get('payment_binding')
+        if isinstance(pb_item, dict) and pb_item.get('status') == 'pending':
+            state['items']['payment_binding'] = {
+                'label': pb_item.get('label', '商翼绑定'),
+                'status': 'omitted',
+                'note': '已按选项跳过支付绑定',
+                'files': [],
+            }
+    else:
+        from baize_accounts import snapshot as baize_snapshot
+        account = baize_snapshot(force=True)
         state['baize_account'] = account
-        state.pop('auth_required', None)
-        save(folder, state)
+        if account.get('state') not in (None, 'ready') or account.get('account_type') != 'xiaoxiang':
+            def account_log(text):
+                entries = state.setdefault('execution_logs', [])
+                if not entries or entries[-1].get('text') != text:
+                    entries.append({'text': text, 'level': 'INFO'})
+            from account_autoswitch import AccountSwitchError, ensure_account
+            try:
+                account = ensure_account('baize', 'xiaoxiang', log=account_log)
+            except AccountSwitchError as exc:
+                state['status'] = 'waiting_materials'
+                state['pause_reason'] = str(exc)
+                state['auth_required'] = {'source': 'baize', 'account_type': 'xiaoxiang',
+                                          'message': str(exc)}
+                state['baize_account'] = account
+                save(folder, state)
+                return
+            state['baize_account'] = account
+            state.pop('auth_required', None)
+            save(folder, state)
     try:
         first, last = date.fromisoformat(plan['start']), date.fromisoformat(plan['end'])
     except (KeyError, TypeError, ValueError):
@@ -754,24 +765,32 @@ def collect_xiaoxiang(folder, state, manager):
             state['items'][kind] = {'label': label, 'status': 'omitted' if optional else 'failed', 'error': '未获取到可用资料', 'files': []}
         else:
             state['items'][kind] = {'label': label, 'status': 'ready', 'files': entries}
-    try:
-        if 'baize_source' in errors:
-            raise ValueError(errors['baize_source'])
-        source = staged.get('baize_source', [])
-        if not source:
-            raise ValueError('未获取到商翼员工资料')
-        target = folder / 'input' / '骑手支付绑定.xlsx'
-        from baize_binding import build_binding
-        count = build_binding(source[0][0], target, '小象超市')
+    if state.get('skip_baize'):
         state['items']['payment_binding'] = {
-            'label': '商翼绑定', 'status': 'ready',
-            'file': target.name, 'sha256': digest(target),
-            'origin': {'run_id': source[0][1], 'file_id': source[0][2]},
-            'rows': count,
+            'label': '商翼绑定',
+            'status': 'omitted',
+            'note': '已按选项跳过支付绑定',
+            'files': [],
         }
-    except Exception as error:
-        state['items']['payment_binding'] = {'label': '商翼绑定', 'status': 'failed',
-                                             'error': '商翼绑定生成失败：' + str(error), 'files': []}
+    else:
+        try:
+            if 'baize_source' in errors:
+                raise ValueError(errors['baize_source'])
+            source = staged.get('baize_source', [])
+            if not source:
+                raise ValueError('未获取到商翼员工资料')
+            target = folder / 'input' / '骑手支付绑定.xlsx'
+            from baize_binding import build_binding
+            count = build_binding(source[0][0], target, '小象超市')
+            state['items']['payment_binding'] = {
+                'label': '商翼绑定', 'status': 'ready',
+                'file': target.name, 'sha256': digest(target),
+                'origin': {'run_id': source[0][1], 'file_id': source[0][2]},
+                'rows': count,
+            }
+        except Exception as error:
+            state['items']['payment_binding'] = {'label': '商翼绑定', 'status': 'failed',
+                                                 'error': '商翼绑定生成失败：' + str(error), 'files': []}
     readiness(state)
     save(folder, state)
 
@@ -1026,7 +1045,8 @@ async def _run_payroll_in_slot(config, request, *, context=None):
         if state['status'] in ('calculated', 'calculating'):
             raise SourceError('本次资料已核算或正在核算，请先核对原结果；重新上传可发起新核算')
     else:
-        folder, state = await asyncio.to_thread(create, config.sourcePath, wid, mode, owner)
+        skip_baize = bool(getattr(config, 'payrollSkipPaymentBinding', False))
+        folder, state = await asyncio.to_thread(create, config.sourcePath, wid, mode, owner, skip_baize=skip_baize)
         from station_names import normalize_match_mode
         raw_match = getattr(config, 'payrollMatchMode', 'auto')
         if raw_match in ('auto', '', None):
