@@ -620,9 +620,9 @@ async def api_refresh_fulltime_live(
     payload: FulltimeLiveRefreshPayload,
     request: Request,
 ):
-    import asyncio
     from delivery_store import digest as file_digest, project_store
-    from fulltime_live_refresh import refresh_fulltime_live_sheets
+    from fulltime_live_refresh import LIVE_REFRESH_TARGETS, refresh_fulltime_live_sheets
+    from workspace_context import spawn_in_context
 
     user = require_permission(request, "payroll")
     wid = current_workspace()
@@ -638,35 +638,74 @@ async def api_refresh_fulltime_live(
     if not salary_path.is_file():
         raise HTTPException(404, "未找到该批次的全职工资表文件")
 
+    req_targets = [t for t in (payload.targets or LIVE_REFRESH_TARGETS) if t in LIVE_REFRESH_TARGETS]
+    if not req_targets:
+        raise HTTPException(400, "请至少勾选 1 项需要刷新的实时数据")
+
     owner = str(task.get("owner") or user.get("username") or "admin")
-
-    def _do_refresh() -> dict:
-        res = refresh_fulltime_live_sheets(
-            owner=owner,
-            city=task["city"],
-            month=task["month"],
-            workbook_path=salary_path,
-            targets=payload.targets,
-            exclude_separation=bool(task.get("exclude_separation", True)),
-            log_cb=lambda msg, lvl="INFO": queue._append_log(task, f"[实时刷新] {msg}", lvl),
-        )
-        store = project_store()
-        with store.db() as db:
-            db.execute(
-                "UPDATE artifacts SET sha256=?, bytes=? WHERE task_key=? AND file_id='fulltime_payroll'",
-                (file_digest(salary_path), salary_path.stat().st_size, f"fulltime:{wid}:{task_id}"),
-            )
-        return res
-
     try:
-        res = await asyncio.to_thread(_do_refresh)
+        updated_task, run = queue.start_live_refresh_run(wid, task_id, req_targets)
     except SourceError as err:
-        raise HTTPException(400, str(err)) from err
-    except Exception as exc:
-        raise HTTPException(500, f"实时刷新失败：{exc}") from exc
+        raise HTTPException(409, str(err)) from err
 
-    updated_task = queue.record_live_refresh(wid, task_id, res)
-    return {"success": True, "message": res.get("summary", "实时数据刷新完成"), "result": res, "task": updated_task}
+    run_id = run["id"]
+    city = task["city"]
+    month = task["month"]
+    exclude_sep = bool(task.get("exclude_separation", True))
+
+    def _worker() -> None:
+        try:
+            res = refresh_fulltime_live_sheets(
+                owner=owner,
+                city=city,
+                month=month,
+                workbook_path=salary_path,
+                targets=req_targets,
+                exclude_separation=exclude_sep,
+                log_cb=lambda msg, lvl="INFO": queue.update_live_refresh_run(
+                    wid, task_id, run_id, log_msg=msg, log_level=lvl
+                ),
+                progress_cb=lambda pct, stage: queue.update_live_refresh_run(
+                    wid, task_id, run_id, progress=pct, stage=stage
+                ),
+            )
+            store = project_store()
+            with store.db() as db:
+                db.execute(
+                    "UPDATE artifacts SET sha256=?, bytes=? WHERE task_key=? AND file_id='fulltime_payroll'",
+                    (file_digest(salary_path), salary_path.stat().st_size, f"fulltime:{wid}:{task_id}"),
+                )
+            queue.update_live_refresh_run(
+                wid,
+                task_id,
+                run_id,
+                status="completed",
+                progress=100,
+                stage="实时数据刷新完成",
+                message=res.get("summary", "实时数据刷新完成"),
+                result=res,
+            )
+        except Exception as exc:
+            queue.update_live_refresh_run(
+                wid,
+                task_id,
+                run_id,
+                status="error",
+                stage="实时刷新失败",
+                message=str(exc) or "实时数据刷新失败",
+                log_msg=f"实时刷新异常终止：{exc}",
+                log_level="ERROR",
+            )
+
+    t = spawn_in_context(_worker, name=f"ft-live-refresh-{run_id}")
+    t.start()
+    return {
+        "success": True,
+        "started": True,
+        "message": "已启动后台实时数据刷新，请在「实时刷新」子页查看实时进度与日志",
+        "run": run,
+        "task": updated_task,
+    }
 
 
 @router.post("/refresh-live-upload")

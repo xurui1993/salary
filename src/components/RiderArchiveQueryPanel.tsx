@@ -629,14 +629,14 @@ export function RiderArchiveQueryPanel({ apiFetch, active = true }: RiderArchive
             <table className="pa-table ra-table">
               <thead>
                 <tr>
-                  <th className="ra-sticky-col-1">姓名</th>
-                  <th className="ra-sticky-col-2">在职状态</th>
-                  <th>项目</th>
-                  <th>城市</th>
-                  <th>站点</th>
+                  <th className="ra-sticky-col-1">项目</th>
+                  <th className="ra-sticky-col-2">城市</th>
+                  <th className="ra-sticky-col-3">站点</th>
+                  <th className="ra-sticky-col-4">姓名</th>
                   <th>骑手ID</th>
                   <th>身份证号</th>
                   <th>手机号</th>
+                  <th>在职状态</th>
                   <th>入职日期</th>
                   <th>招聘来源</th>
                   <th>骑手类型</th>
@@ -671,29 +671,20 @@ export function RiderArchiveQueryPanel({ apiFetch, active = true }: RiderArchive
                     const isVacation = row.vacationWorker === '是';
                     return (
                       <tr key={rowKey}>
-                        <td className="pa-cell-rider ra-sticky-col-1">{row.realName || '—'}</td>
-                        <td className="ra-cell-nowrap ra-sticky-col-2">
-                          {row.status ? (
-                            <span className={`ra-status-tag ${isActiveStatus ? 'is-active' : 'is-left'}`}>
-                              {row.status}
-                            </span>
-                          ) : (
-                            <span className="pa-muted">—</span>
-                          )}
-                        </td>
-                        <td className="ra-cell-nowrap">
+                        <td className="ra-cell-nowrap ra-sticky-col-1">
                           {row.projectName ? (
                             <span className="pa-cycle-tag">{row.projectName}</span>
                           ) : (
                             <span className="pa-muted">—</span>
                           )}
                         </td>
-                        <td className="pa-cell-city">{row.cityName || '—'}</td>
-                        <td>
+                        <td className="pa-cell-city ra-sticky-col-2">{row.cityName || '—'}</td>
+                        <td className="ra-sticky-col-3">
                           <div className="pa-cell-station" title={row.stationName || ''}>
                             {row.stationName || '—'}
                           </div>
                         </td>
+                        <td className="pa-cell-rider ra-sticky-col-4">{row.realName || '—'}</td>
                         <td className="tabular-nums ra-cell-nowrap">
                           {renderCopyChip(row.riderId, `rid:${rowKey}`, '点击复制骑手ID')}
                         </td>
@@ -702,6 +693,15 @@ export function RiderArchiveQueryPanel({ apiFetch, active = true }: RiderArchive
                         </td>
                         <td className="tabular-nums ra-cell-nowrap">
                           {renderCopyChip(row.phone, `mob:${rowKey}`, '点击复制手机号')}
+                        </td>
+                        <td className="ra-cell-nowrap">
+                          {row.status ? (
+                            <span className={`ra-status-tag ${isActiveStatus ? 'is-active' : 'is-left'}`}>
+                              {row.status}
+                            </span>
+                          ) : (
+                            <span className="pa-muted">—</span>
+                          )}
                         </td>
                         <td className="tabular-nums pa-cell-date">{row.entryDate || '—'}</td>
                         <td className="ra-cell-nowrap">{row.recruitSource || <span className="pa-muted">—</span>}</td>

@@ -1070,16 +1070,16 @@ export function PlatformAuthCenterPage({
             </div>
           )}
 
-          {/* 一体化授权管理工作台容器：整合顶栏概览 + 筛选检索 + 分组双列平台卡片 */}
-          <div className="rounded-2xl bg-[var(--wbx-surface)] border border-[var(--wbx-border)] shadow-[0_1px_3px_rgba(15,23,42,0.03)] overflow-hidden">
+          {/* 一体化授权管理工作台容器：整合顶栏概览 + 筛选检索 + 统一双列宽卡片 */}
+          <div className="rounded-2xl bg-[var(--wbx-surface)] border border-[var(--wbx-border)] shadow-[0_1px_4px_rgba(15,23,42,0.035)] overflow-hidden">
             {/* 1. 顶栏标题与全局概览区 */}
-            <div className="px-5 py-3.5 border-b border-[var(--wbx-border)] flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
+            <div className="px-5 sm:px-6 py-4 border-b border-[var(--wbx-border)] flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 min-w-0">
                 <h1 className="text-[16px] font-bold text-[var(--wbx-text)] tracking-tight leading-none">
                   授权管理
                 </h1>
-                <span className="hidden sm:inline-block h-3.5 w-px bg-[var(--wbx-surface-muted)]" aria-hidden="true" />
-                <div className="text-[12px] text-[var(--wbx-text-secondary)] tabular-nums flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                <span className="hidden sm:inline-block h-3.5 w-px bg-[var(--wbx-border-strong)]" aria-hidden="true" />
+                <div className="text-[12px] text-[var(--wbx-text-secondary)] tabular-nums flex flex-wrap items-center gap-x-3 gap-y-1">
                   <span className="inline-flex items-center gap-1.5">
                     <span
                       className={`w-1.5 h-1.5 rounded-full ${
@@ -1094,7 +1094,7 @@ export function PlatformAuthCenterPage({
                       </strong>
                     </span>
                   </span>
-                  <span className="text-[var(--wbx-text-subtle)]" aria-hidden="true">·</span>
+                  <span className="text-[var(--wbx-border-strong)]" aria-hidden="true">·</span>
                   <span>
                     已驻留{' '}
                     <strong className="font-semibold text-[var(--wbx-text)]">
@@ -1104,7 +1104,7 @@ export function PlatformAuthCenterPage({
                   </span>
                   {overview.attentionCount > 0 && (
                     <>
-                      <span className="text-[var(--wbx-text-subtle)]" aria-hidden="true">·</span>
+                      <span className="text-[var(--wbx-border-strong)]" aria-hidden="true">·</span>
                       <button
                         type="button"
                         onClick={() => setStateFilter('attention')}
@@ -1116,7 +1116,7 @@ export function PlatformAuthCenterPage({
                   )}
                   {lastInspectedAt && (
                     <>
-                      <span className="text-[var(--wbx-text-subtle)]" aria-hidden="true">·</span>
+                      <span className="text-[var(--wbx-border-strong)]" aria-hidden="true">·</span>
                       <span className="text-[var(--wbx-text-subtle)]">上次巡检 {lastInspectedAt}</span>
                     </>
                   )}
@@ -1127,7 +1127,7 @@ export function PlatformAuthCenterPage({
                 type="button"
                 disabled={anyVerifying}
                 onClick={() => void handleCheckAllPlatforms()}
-                className="h-8 inline-flex items-center gap-1.5 rounded-lg bg-[var(--wbx-primary-solid)] hover:bg-[var(--wbx-primary-solid-hover)] text-white px-3.5 text-[12px] font-semibold shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-60"
+                className="h-8.5 inline-flex items-center gap-1.5 rounded-lg bg-[var(--wbx-primary-solid)] hover:bg-[var(--wbx-primary-solid-hover)] text-white px-3.5 text-[12px] font-semibold shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-60"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${anyVerifying ? 'animate-spin' : ''}`} />
                 <span>一键巡检全部</span>
@@ -1135,7 +1135,7 @@ export function PlatformAuthCenterPage({
             </div>
 
             {/* 2. 融合式筛选与检索工具条 */}
-            <div className="px-5 py-2.5 border-b border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] flex flex-wrap items-center justify-between gap-2.5">
+            <div className="px-5 sm:px-6 py-2.5 border-b border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex flex-wrap items-center gap-2.5">
                 <div
                   className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--wbx-surface-muted)]"
@@ -1164,10 +1164,10 @@ export function PlatformAuthCenterPage({
                   ))}
                 </div>
 
-                <span className="hidden sm:inline-block w-px h-4 bg-[var(--wbx-surface-muted)]" aria-hidden="true" />
+                <span className="hidden sm:inline-block w-px h-4 bg-[var(--wbx-border-strong)]" aria-hidden="true" />
 
                 <div
-                  className="inline-flex items-center gap-0.5"
+                  className="inline-flex items-center gap-1"
                   role="group"
                   aria-label="按连接状态筛选"
                 >
@@ -1185,7 +1185,7 @@ export function PlatformAuthCenterPage({
                       onClick={() => setStateFilter(key)}
                       className={`h-7 px-2.5 rounded-md text-[12px] transition whitespace-nowrap cursor-pointer ${
                         stateFilter === key
-                          ? 'bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] font-semibold ring-1 ring-inset ring-[var(--wbx-primary-soft)]'
+                          ? 'bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] font-semibold ring-1 ring-inset ring-[var(--wbx-primary-border)]'
                           : 'text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface-hover)] hover:text-[var(--wbx-text)]'
                       }`}
                     >
@@ -1195,7 +1195,7 @@ export function PlatformAuthCenterPage({
                 </div>
               </div>
 
-              <div className="relative w-full sm:w-[230px]">
+              <div className="relative w-full sm:w-[248px]">
                 <Search className="w-3.5 h-3.5 text-[var(--wbx-text-subtle)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
@@ -1218,7 +1218,7 @@ export function PlatformAuthCenterPage({
               </div>
             </div>
 
-            {/* 3. 分组双列平台授权卡片矩阵 */}
+            {/* 3. 分组统一双列宽卡片矩阵（顶部对齐 items-start，避免多账户时同行卡片拉伸变形） */}
             {filteredCards.length === 0 ? (
               <div className="py-14 px-6 text-center space-y-2.5">
                 <div className="w-9 h-9 rounded-lg bg-[var(--wbx-surface-muted)] text-[var(--wbx-text-secondary)] flex items-center justify-center mx-auto">
@@ -1241,12 +1241,12 @@ export function PlatformAuthCenterPage({
               </div>
             ) : (
               <div
-                className="p-4 sm:p-5 space-y-5 bg-[var(--wbx-surface-subtle)]"
+                className="p-5 sm:p-6 space-y-6 bg-[var(--wbx-surface-subtle)]"
                 role="list"
                 aria-label="业务系统平台账户列表"
               >
                 {groupedSections.map(section => (
-                  <section key={section.id} className="space-y-2.5">
+                  <section key={section.id} className="space-y-3">
                     {/* 分组标题条 */}
                     <div className="flex items-center justify-between gap-3 px-0.5">
                       <div className="flex items-center gap-2">
@@ -1256,11 +1256,11 @@ export function PlatformAuthCenterPage({
                           }`}
                           aria-hidden="true"
                         />
-                        <h2 className="text-[12.5px] font-bold text-[var(--wbx-text)] tracking-tight">
+                        <h2 className="text-[13px] font-bold text-[var(--wbx-text)] tracking-tight">
                           {section.title}
                         </h2>
-                        <span className="text-[11.5px] text-[var(--wbx-text-muted)] tabular-nums">
-                          ({section.items.length})
+                        <span className="inline-flex items-center justify-center min-w-[20px] h-4.5 px-1.5 rounded-full bg-[var(--wbx-surface-muted)] text-[11px] font-medium text-[var(--wbx-text-secondary)] tabular-nums">
+                          {section.items.length}
                         </span>
                       </div>
                       <span className="hidden sm:inline text-[11.5px] text-[var(--wbx-text-muted)]">
@@ -1268,441 +1268,459 @@ export function PlatformAuthCenterPage({
                       </span>
                     </div>
 
-                    {/* 对称响应式平台卡片网格：3项个人通道宽屏3列对称，2项共享通道2列对称 */}
-                    <div
-                      className={`grid grid-cols-1 gap-3.5 ${
-                        section.items.length === 3
-                          ? 'md:grid-cols-2 xl:grid-cols-3'
-                          : 'lg:grid-cols-2'
-                      }`}
-                    >
+                    {/* 统一 2 列对称宽卡片 + items-start 顶部对齐：个人与共享通道列宽一致，单卡多账户增高绝不拉伸同行卡片 */}
+                    <div className="grid grid-cols-1 lg:grid-cols-2 items-start gap-4">
                       {section.items.map(card => {
                         const { entry, badge, accounts } = card;
                         const Icon = PLATFORM_ICONS[entry.key] || Compass;
                         const isFocused = focusedPlatformKey === entry.key;
                         const pendingAction = pendingActions[entry.key];
                         const warnProbes = card.probes.filter(p => p.tone === 'warn');
+                        const topStripeClass =
+                          badge.tone === 'ready'
+                            ? 'bg-emerald-500/70'
+                            : badge.tone === 'warn'
+                              ? 'bg-amber-400/80'
+                              : badge.tone === 'busy'
+                                ? 'bg-[var(--wbx-primary-solid)]/75'
+                                : 'bg-transparent';
 
                         return (
                           <article
                             key={entry.key}
                             role="listitem"
                             data-platform-card={entry.key}
-                            className={`rounded-xl bg-[var(--wbx-surface)] border p-4 flex flex-col transition-all duration-150 ${
+                            className={`relative rounded-xl bg-[var(--wbx-surface)] border overflow-hidden flex flex-col transition-all duration-150 ${
                               isFocused
                                 ? 'border-[var(--wbx-primary)] ring-2 ring-[var(--wbx-primary-soft)] shadow-sm'
-                                : 'border-[var(--wbx-border)] hover:border-[var(--wbx-border-strong)] shadow-[0_1px_2px_rgba(15,23,42,0.025)] hover:shadow-[0_4px_12px_rgba(15,23,42,0.04)]'
+                                : 'border-[var(--wbx-border)] hover:border-[var(--wbx-border-strong)] shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:shadow-[0_6px_16px_rgba(15,23,42,0.05)]'
                             }`}
                           >
-                            {/* 卡片主体区：平台标识 + 账户列表 + 告警提示紧凑贴顶排布，避免同行等高拉伸时中部悬空 */}
-                            <div className="flex flex-col pb-3.5">
-                            {/* 卡片上半部：平台标识 + 状态与克制主操作 */}
-                            <div className="flex items-start justify-between gap-2.5">
-                              <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                                <span
-                                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                                    ACCENT_ICON_STYLES[entry.accent] || ACCENT_ICON_STYLES.sky
-                                  }`}
-                                  aria-hidden="true"
-                                >
-                                  <Icon size={18} />
-                                </span>
+                            {/* 顶部状态微感色条 */}
+                            <div className={`h-[2px] w-full ${topStripeClass}`} aria-hidden="true" />
 
-                                <div className="min-w-0 flex-1 pt-0.5">
-                                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                                    <h3 className="text-[15px] font-bold text-[var(--wbx-text)] tracking-tight">
-                                      {entry.displayName}
-                                    </h3>
-                                    <span className="text-[11px] font-medium text-[var(--wbx-text-secondary)] bg-[var(--wbx-surface-muted)] px-1.5 py-0.5 rounded shrink-0">
-                                      {entry.scope === 'personal' ? '个人独立' : '全局共享'}
-                                    </span>
-                                    {accounts.length > 1 && (
-                                      <span className="text-[11px] font-semibold text-[var(--wbx-primary)] bg-[var(--wbx-primary-soft)] px-1.5 py-0.5 rounded tabular-nums shrink-0">
-                                        {accounts.length} 账户
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="text-[12px] text-[var(--wbx-text-secondary)] mt-1 truncate">
-                                    <span>{entry.authMethodLabel}</span>
-                                    <span className="mx-1.5 text-[var(--wbx-text-subtle)]" aria-hidden="true">
-                                      ·
-                                    </span>
-                                    <span className="text-[var(--wbx-text-muted)]">{entry.businessLine}</span>
-                                  </div>
-                                </div>
-                              </div>
-
-                              {/* 右侧：状态指示 + 连通性刷新 + 登录/添加按钮 */}
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                <span
-                                  className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[11.5px] font-medium tabular-nums ${
-                                    badge.tone === 'ready'
-                                      ? 'bg-[var(--wbx-success-soft)] text-[var(--wbx-success)]'
-                                      : badge.tone === 'warn'
-                                        ? 'bg-[var(--wbx-warn-soft)] text-[var(--wbx-warn)]'
-                                        : badge.tone === 'busy'
-                                          ? 'bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)]'
-                                          : 'bg-[var(--wbx-surface-muted)] text-[var(--wbx-text-secondary)]'
-                                  }`}
-                                >
+                            <div className="p-4 sm:px-5 sm:py-4 flex flex-col">
+                              {/* 卡片头栏：左侧平台标识 + 右侧紧凑状态与操作区 */}
+                              <div className="flex items-start justify-between gap-3">
+                                <div className="flex items-start gap-3 min-w-0 flex-1">
                                   <span
-                                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                      badge.tone === 'ready'
-                                        ? 'bg-emerald-500'
-                                        : badge.tone === 'warn'
-                                          ? 'bg-amber-500'
-                                          : badge.tone === 'busy'
-                                            ? 'bg-[var(--wbx-primary-solid)]'
-                                            : 'bg-slate-400'
+                                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                                      ACCENT_ICON_STYLES[entry.accent] || ACCENT_ICON_STYLES.sky
                                     }`}
                                     aria-hidden="true"
-                                  />
-                                  <span>{badge.label}</span>
-                                </span>
+                                  >
+                                    <Icon size={18} />
+                                  </span>
 
-                                <button
-                                  type="button"
-                                  disabled={Boolean(pendingAction)}
-                                  onClick={() => void handleCheckPlatform(entry.key)}
-                                  title="检测该平台连通性"
-                                  aria-label={`检测${entry.displayName}连接`}
-                                  className="w-8 h-8 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text-muted)] hover:text-[var(--wbx-text)] hover:border-[var(--wbx-border-strong)] hover:bg-[var(--wbx-surface-hover)] inline-flex items-center justify-center transition cursor-pointer disabled:opacity-45"
-                                >
-                                  <RefreshCw
-                                    className={`w-3.5 h-3.5 ${pendingAction === 'verify' ? 'animate-spin' : ''}`}
-                                  />
-                                </button>
-
-                                {accounts.length === 0 ? (
-                                  card.canManage ? (
-                                    <button
-                                      type="button"
-                                      disabled={Boolean(pendingAction && pendingAction !== 'verify')}
-                                      onClick={() => void handleStartLogin(entry.key, true)}
-                                      className={`h-8 px-3 rounded-lg text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 transition duration-150 cursor-pointer disabled:opacity-55 whitespace-nowrap ${
-                                        badge.tone === 'warn'
-                                          ? 'bg-amber-500 hover:bg-amber-600 text-white shadow-xs'
-                                          : 'border border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] hover:bg-[var(--wbx-primary-solid-hover)] hover:text-white hover:border-[var(--wbx-primary)]'
-                                      }`}
-                                    >
-                                      <LogIn className="w-3.5 h-3.5" />
-                                      <span>{badge.tone === 'warn' ? '重新验证' : '登录授权'}</span>
-                                    </button>
-                                  ) : (
-                                    <span className="px-2 text-[11.5px] text-[var(--wbx-text-subtle)]">
-                                      管理员维护
-                                    </span>
-                                  )
-                                ) : (
-                                  card.canManage && supportsMultiAccount(entry.key) && (
-                                    <button
-                                      type="button"
-                                      disabled={Boolean(pendingAction && pendingAction !== 'verify')}
-                                      onClick={() => void handleAddNewAccount(card)}
-                                      title="保持现有账户在线，再同时登录另一个账户"
-                                      className="h-8 px-2.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:border-[var(--wbx-primary)] hover:text-[var(--wbx-primary)] hover:bg-[var(--wbx-primary-soft-hover)] text-[var(--wbx-text-secondary)] text-[12px] font-medium inline-flex items-center justify-center gap-1 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                                    >
-                                      <Plus className="w-3.5 h-3.5" />
-                                      <span>同时登录新账户</span>
-                                    </button>
-                                  )
-                                )}
-                              </div>
-                            </div>
-
-                            {/* 已登录多账户驻留与一键切换子区 */}
-                            {accounts.length > 0 && (
-                              <div
-                                className="mt-3.5 rounded-lg bg-[var(--wbx-surface-subtle)] border border-[var(--wbx-border)] divide-y divide-[var(--wbx-border)] overflow-hidden"
-                                role="list"
-                                aria-label={`${entry.displayName}已登录账户列表`}
-                              >
-                                {accounts.map(slot => {
-                                  const compositeKey = `${entry.key}:${slot.slotId}`;
-                                  const isEditingAlias = editingSlotKey === compositeKey;
-
-                                  return (
-                                    <div
-                                      key={slot.slotId}
-                                      role="listitem"
-                                      className={`px-3 py-2.5 transition-colors ${
-                                        slot.isActive
-                                          ? 'bg-[var(--wbx-primary-soft)]'
-                                          : 'bg-transparent hover:bg-[var(--wbx-surface-hover)]'
-                                      }`}
-                                    >
-                                      {isEditingAlias ? (
-                                        <div className="flex items-center gap-2">
-                                          <input
-                                            type="text"
-                                            value={editingAliasValue}
-                                            onChange={e => setEditingAliasValue(e.target.value)}
-                                            placeholder="输入账户备注名（如：闪购主号）"
-                                            aria-label="账户备注名称"
-                                            autoFocus
-                                            onKeyDown={e => {
-                                              if (e.key === 'Enter') {
-                                                void handleSaveAccountAlias(entry.key, slot.slotId);
-                                              } else if (e.key === 'Escape') {
-                                                setEditingSlotKey('');
-                                              }
-                                            }}
-                                            className="flex-1 h-7 rounded-md border border-[var(--wbx-primary)] bg-[var(--wbx-surface)] px-2.5 text-[12px] text-[var(--wbx-text)] focus:outline-none"
-                                          />
-                                          <button
-                                            type="button"
-                                            onClick={() => void handleSaveAccountAlias(entry.key, slot.slotId)}
-                                            className="h-7 px-2.5 rounded-md bg-[var(--wbx-primary-solid)] text-white text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                                          >
-                                            <Check className="w-3 h-3" />
-                                            <span>保存</span>
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => setEditingSlotKey('')}
-                                            className="h-7 px-2 rounded-md border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text-secondary)] text-[11.5px] cursor-pointer"
-                                          >
-                                            取消
-                                          </button>
-                                        </div>
-                                      ) : (
-                                        <div className="flex items-center justify-between gap-2.5">
-                                          <div className="flex items-center gap-2 min-w-0 flex-1">
-                                            <span
-                                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                                slot.tone === 'ready'
-                                                  ? 'bg-emerald-500 ring-3 ring-emerald-500/20'
-                                                  : 'bg-amber-500 ring-3 ring-amber-500/20'
-                                              }`}
-                                              aria-hidden="true"
-                                            />
-
-                                            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0 flex-1">
-                                              <span
-                                                className="text-[12.5px] font-semibold text-[var(--wbx-text)] truncate"
-                                                title={slot.displayTitle}
-                                              >
-                                                {slot.displayTitle}
-                                              </span>
-                                              <span
-                                                className={`text-[11px] shrink-0 font-medium ${
-                                                  slot.tone === 'ready'
-                                                    ? 'text-[var(--wbx-success)]'
-                                                    : 'text-[var(--wbx-warn)]'
-                                                }`}
-                                              >
-                                                {slot.badgeText}
-                                              </span>
-                                              {slot.subtitle && (
-                                                <span
-                                                  className="text-[11.5px] text-[var(--wbx-text-muted)] truncate max-w-[260px]"
-                                                  title={slot.subtitle}
-                                                >
-                                                  · {slot.subtitle}
-                                                </span>
-                                              )}
-                                            </div>
-                                          </div>
-
-                                          {card.canManage && (
-                                            <div className="flex items-center gap-1 shrink-0">
-                                              {supportsMultiAccount(entry.key) &&
-                                                slot.slotId !== 'active_default' && (
-                                                  <button
-                                                    type="button"
-                                                    disabled={Boolean(pendingAction)}
-                                                    onClick={() =>
-                                                      void handleCheckAccountSlot(entry.key, slot)
-                                                    }
-                                                    title="单独检测此账户在线状态"
-                                                    className="h-6.5 px-2 rounded-md border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-hover)] text-[var(--wbx-text-secondary)] text-[11.5px] font-medium inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                                                  >
-                                                    <RefreshCw className="w-3 h-3" />
-                                                    <span>检测</span>
-                                                  </button>
-                                                )}
-
-                                              {slot.tone !== 'ready' && (
-                                                <button
-                                                  type="button"
-                                                  disabled={Boolean(pendingAction && pendingAction !== 'verify')}
-                                                  onClick={() => void handleReloginAccountSlot(entry.key, slot)}
-                                                  className="h-6.5 px-2.5 rounded-md bg-[var(--wbx-primary-solid)] hover:bg-[var(--wbx-primary-solid-hover)] text-white text-[11.5px] font-semibold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                                                >
-                                                  <LogIn className="w-3 h-3" />
-                                                  <span>重新登录</span>
-                                                </button>
-                                              )}
-
-                                              {supportsMultiAccount(entry.key) &&
-                                                slot.slotId !== 'active_default' && (
-                                                <button
-                                                  type="button"
-                                                  disabled={Boolean(pendingAction && pendingAction !== 'verify')}
-                                                  onClick={() => {
-                                                    setEditingSlotKey(compositeKey);
-                                                    setEditingAliasValue(slot.alias || slot.displayTitle);
-                                                  }}
-                                                  title="修改备注名"
-                                                  aria-label={`修改${slot.displayTitle}备注`}
-                                                  className="w-6.5 h-6.5 rounded-md text-[var(--wbx-text-subtle)] hover:text-[var(--wbx-text)] hover:bg-[var(--wbx-surface-hover)] inline-flex items-center justify-center transition cursor-pointer disabled:opacity-45"
-                                                >
-                                                  <Edit3 className="w-3.5 h-3.5" />
-                                                </button>
-                                              )}
-
-                                              <button
-                                                type="button"
-                                                disabled={Boolean(pendingAction && pendingAction !== 'verify')}
-                                                onClick={() =>
-                                                  void handleRemoveAccountSlot(entry.key, slot)
-                                                }
-                                                title={
-                                                  slot.isActive
-                                                    ? '退出并移除当前账户'
-                                                    : '移除此驻留账户'
-                                                }
-                                                aria-label={`移除${slot.displayTitle}`}
-                                                className="w-6.5 h-6.5 rounded-md text-[var(--wbx-text-subtle)] hover:text-[var(--wbx-danger)] hover:bg-[var(--wbx-danger-soft)] inline-flex items-center justify-center transition cursor-pointer disabled:opacity-45"
-                                              >
-                                                {slot.isActive ? (
-                                                  <LogOut className="w-3.5 h-3.5" />
-                                                ) : (
-                                                  <Trash2 className="w-3.5 h-3.5" />
-                                                )}
-                                              </button>
-                                            </div>
-                                          )}
-                                        </div>
+                                  <div className="min-w-0 flex-1 pt-0.5">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <h3 className="text-[15px] font-bold text-[var(--wbx-text)] tracking-tight leading-snug truncate">
+                                        {entry.displayName}
+                                      </h3>
+                                      {accounts.length > 1 && (
+                                        <span className="text-[11px] font-semibold text-[var(--wbx-primary)] bg-[var(--wbx-primary-soft)] px-1.5 py-0.5 rounded-md tabular-nums shrink-0">
+                                          {accounts.length} 账户
+                                        </span>
                                       )}
                                     </div>
-                                  );
-                                })}
+                                    <p
+                                      className="text-[12px] text-[var(--wbx-text-secondary)] mt-0.5 truncate"
+                                      title={`${entry.authMethodLabel} · ${entry.businessLine}`}
+                                    >
+                                      <span>{entry.authMethodLabel}</span>
+                                      <span className="mx-1.5 text-[var(--wbx-text-subtle)]" aria-hidden="true">
+                                        ·
+                                      </span>
+                                      <span className="text-[var(--wbx-text-muted)]">{entry.businessLine}</span>
+                                    </p>
+                                  </div>
+                                </div>
 
-                                {card.pendingNewAccount && card.canManage && (
-                                  <div className="px-3 py-2 bg-[var(--wbx-primary-soft)] flex items-center justify-between gap-2">
-                                    <span className="text-[12px] text-[var(--wbx-primary)]">
-                                      等待登录新账户（已有账户已保留）
-                                    </span>
-                                    <div className="flex items-center gap-1.5 shrink-0">
-                                      {accounts.length > 0 && (
-                                        <button
-                                          type="button"
-                                          disabled={Boolean(pendingAction && pendingAction !== 'verify')}
-                                          onClick={() => {
-                                            const latestSlot =
-                                              [...accounts].sort((a, b) =>
-                                                String(b.raw.updated_at || '').localeCompare(
-                                                  String(a.raw.updated_at || ''),
-                                                ),
-                                              )[0] || accounts[0];
-                                            void handleActivateAccountSlot(entry.key, latestSlot);
-                                          }}
-                                          className="h-6.5 px-2.5 rounded-md border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-hover)] text-[var(--wbx-text-secondary)] text-[11.5px] font-medium cursor-pointer disabled:opacity-50"
-                                        >
-                                          取消添加
-                                        </button>
-                                      )}
+                                {/* 右侧：状态徽章 + 连通性刷新 + 精简主操作按钮（永不折行挤压） */}
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <span
+                                    className={`inline-flex items-center gap-1.5 h-7.5 px-2.5 rounded-lg text-[11.5px] font-medium tabular-nums whitespace-nowrap ${
+                                      badge.tone === 'ready'
+                                        ? 'bg-[var(--wbx-success-soft)] text-[var(--wbx-success)]'
+                                        : badge.tone === 'warn'
+                                          ? 'bg-[var(--wbx-warn-soft)] text-[var(--wbx-warn)]'
+                                          : badge.tone === 'busy'
+                                            ? 'bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)]'
+                                            : 'bg-[var(--wbx-surface-muted)] text-[var(--wbx-text-secondary)]'
+                                    }`}
+                                  >
+                                    <span
+                                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                        badge.tone === 'ready'
+                                          ? 'bg-emerald-500'
+                                          : badge.tone === 'warn'
+                                            ? 'bg-amber-500'
+                                            : badge.tone === 'busy'
+                                              ? 'bg-[var(--wbx-primary-solid)]'
+                                              : 'bg-slate-400'
+                                      }`}
+                                      aria-hidden="true"
+                                    />
+                                    <span>{badge.label}</span>
+                                  </span>
+
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(pendingAction)}
+                                    onClick={() => void handleCheckPlatform(entry.key)}
+                                    title="检测该平台连通性"
+                                    aria-label={`检测${entry.displayName}连接`}
+                                    className="w-7.5 h-7.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text-muted)] hover:text-[var(--wbx-text)] hover:border-[var(--wbx-border-strong)] hover:bg-[var(--wbx-surface-hover)] inline-flex items-center justify-center transition cursor-pointer disabled:opacity-45"
+                                  >
+                                    <RefreshCw
+                                      className={`w-3.5 h-3.5 ${pendingAction === 'verify' ? 'animate-spin' : ''}`}
+                                    />
+                                  </button>
+
+                                  {accounts.length === 0 ? (
+                                    card.canManage ? (
                                       <button
                                         type="button"
                                         disabled={Boolean(pendingAction && pendingAction !== 'verify')}
                                         onClick={() => void handleStartLogin(entry.key, true)}
-                                        className="h-6.5 px-2.5 rounded-md bg-[var(--wbx-primary-solid)] hover:bg-[var(--wbx-primary-solid-hover)] text-white text-[11.5px] font-semibold cursor-pointer disabled:opacity-50"
+                                        className={`h-7.5 px-3 rounded-lg text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 transition duration-150 cursor-pointer disabled:opacity-55 whitespace-nowrap ${
+                                          badge.tone === 'warn'
+                                            ? 'bg-amber-500 hover:bg-amber-600 text-white shadow-xs'
+                                            : 'border border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] hover:bg-[var(--wbx-primary-solid-hover)] hover:text-white hover:border-[var(--wbx-primary)]'
+                                        }`}
                                       >
-                                        继续登录
+                                        <LogIn className="w-3.5 h-3.5" />
+                                        <span>{badge.tone === 'warn' ? '重新验证' : '登录授权'}</span>
                                       </button>
-                                    </div>
-                                  </div>
-                                )}
+                                    ) : (
+                                      <span className="px-2 text-[11.5px] text-[var(--wbx-text-subtle)] whitespace-nowrap">
+                                        管理员维护
+                                      </span>
+                                    )
+                                  ) : (
+                                    card.canManage && supportsMultiAccount(entry.key) && (
+                                      <button
+                                        type="button"
+                                        disabled={Boolean(pendingAction && pendingAction !== 'verify')}
+                                        onClick={() => void handleAddNewAccount(card)}
+                                        title="保持现有账户在线，再同时登录另一个账户"
+                                        className="h-7.5 px-2.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:border-[var(--wbx-primary)] hover:text-[var(--wbx-primary)] hover:bg-[var(--wbx-primary-soft)] text-[var(--wbx-text-secondary)] text-[12px] font-medium inline-flex items-center justify-center gap-1 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                      >
+                                        <Plus className="w-3.5 h-3.5" />
+                                        <span>添加账户</span>
+                                      </button>
+                                    )
+                                  )}
+                                </div>
                               </div>
-                            )}
 
-                            {/* 子通道告警提示 */}
-                            {warnProbes.length > 0 && accounts.length > 0 && (
-                              <div className="mt-2.5 rounded-lg bg-[var(--wbx-warn-soft)] border border-[var(--wbx-warn-border)] px-3 py-1.5 text-[11.5px] text-[var(--wbx-warn)] flex items-center justify-between gap-2">
-                                <span className="truncate">
-                                  {warnProbes.map(p => `${p.label}${p.statusText}`).join(' · ')}
-                                </span>
-                                {card.canManage && (
+                              {/* 中部主体区：结构化双行多账户列表 或 紧凑未登录引导态 */}
+                              {accounts.length > 0 ? (
+                                <div
+                                  className="mt-3.5 rounded-xl bg-[var(--wbx-surface-subtle)] border border-[var(--wbx-border)] divide-y divide-[var(--wbx-border)] overflow-hidden"
+                                  role="list"
+                                  aria-label={`${entry.displayName}已登录账户列表`}
+                                >
+                                  {accounts.map(slot => {
+                                    const compositeKey = `${entry.key}:${slot.slotId}`;
+                                    const isEditingAlias = editingSlotKey === compositeKey;
+
+                                    return (
+                                      <div
+                                        key={slot.slotId}
+                                        role="listitem"
+                                        className={`px-3.5 py-2.5 transition-colors ${
+                                          slot.isActive
+                                            ? 'bg-[var(--wbx-primary-soft)]/75'
+                                            : 'bg-transparent hover:bg-[var(--wbx-surface-hover)]'
+                                        }`}
+                                      >
+                                        {isEditingAlias ? (
+                                          <div className="flex items-center gap-2">
+                                            <input
+                                              type="text"
+                                              value={editingAliasValue}
+                                              onChange={e => setEditingAliasValue(e.target.value)}
+                                              placeholder="输入账户备注名（如：闪购主号）"
+                                              aria-label="账户备注名称"
+                                              autoFocus
+                                              onKeyDown={e => {
+                                                if (e.key === 'Enter') {
+                                                  void handleSaveAccountAlias(entry.key, slot.slotId);
+                                                } else if (e.key === 'Escape') {
+                                                  setEditingSlotKey('');
+                                                }
+                                              }}
+                                              className="flex-1 h-7 rounded-md border border-[var(--wbx-primary)] bg-[var(--wbx-surface)] px-2.5 text-[12px] text-[var(--wbx-text)] focus:outline-none"
+                                            />
+                                            <button
+                                              type="button"
+                                              onClick={() => void handleSaveAccountAlias(entry.key, slot.slotId)}
+                                              className="h-7 px-2.5 rounded-md bg-[var(--wbx-primary-solid)] text-white text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                            >
+                                              <Check className="w-3 h-3" />
+                                              <span>保存</span>
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => setEditingSlotKey('')}
+                                              className="h-7 px-2 rounded-md border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text-secondary)] text-[11.5px] cursor-pointer"
+                                            >
+                                              取消
+                                            </button>
+                                          </div>
+                                        ) : (
+                                          <div className="space-y-1">
+                                            {/* 首行：状态点 + 账户名 + 状态标签 + 右侧固定紧凑操作 */}
+                                            <div className="flex items-center justify-between gap-2.5">
+                                              <div className="flex items-center gap-2 min-w-0 flex-1">
+                                                <span
+                                                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                                    slot.tone === 'ready'
+                                                      ? 'bg-emerald-500 ring-3 ring-emerald-500/20'
+                                                      : 'bg-amber-500 ring-3 ring-amber-500/20'
+                                                  }`}
+                                                  aria-hidden="true"
+                                                />
+                                                <span
+                                                  className="text-[12.5px] font-semibold text-[var(--wbx-text)] truncate"
+                                                  title={slot.displayTitle}
+                                                >
+                                                  {slot.displayTitle}
+                                                </span>
+                                                <span
+                                                  className={`text-[11px] px-1.5 py-0.5 rounded font-medium shrink-0 leading-none ${
+                                                    slot.tone === 'ready'
+                                                      ? 'bg-[var(--wbx-success-soft)] text-[var(--wbx-success)]'
+                                                      : 'bg-[var(--wbx-warn-soft)] text-[var(--wbx-warn)]'
+                                                  }`}
+                                                >
+                                                  {slot.badgeText}
+                                                </span>
+                                              </div>
+
+                                              {card.canManage && (
+                                                <div className="flex items-center gap-1 shrink-0">
+                                                  {supportsMultiAccount(entry.key) &&
+                                                    slot.slotId !== 'active_default' && (
+                                                      <button
+                                                        type="button"
+                                                        disabled={Boolean(pendingAction)}
+                                                        onClick={() =>
+                                                          void handleCheckAccountSlot(entry.key, slot)
+                                                        }
+                                                        title="单独检测此账户在线状态"
+                                                        className="h-6.5 px-2 rounded-md border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-hover)] text-[var(--wbx-text-secondary)] text-[11px] font-medium inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                                      >
+                                                        <RefreshCw className="w-3 h-3" />
+                                                        <span>检测</span>
+                                                      </button>
+                                                    )}
+
+                                                  {slot.tone !== 'ready' && (
+                                                    <button
+                                                      type="button"
+                                                      disabled={Boolean(pendingAction && pendingAction !== 'verify')}
+                                                      onClick={() => void handleReloginAccountSlot(entry.key, slot)}
+                                                      className="h-6.5 px-2.5 rounded-md bg-[var(--wbx-primary-solid)] hover:bg-[var(--wbx-primary-solid-hover)] text-white text-[11px] font-semibold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                                    >
+                                                      <LogIn className="w-3 h-3" />
+                                                      <span>重新登录</span>
+                                                    </button>
+                                                  )}
+
+                                                  {supportsMultiAccount(entry.key) &&
+                                                    slot.slotId !== 'active_default' && (
+                                                      <button
+                                                        type="button"
+                                                        disabled={Boolean(pendingAction && pendingAction !== 'verify')}
+                                                        onClick={() => {
+                                                          setEditingSlotKey(compositeKey);
+                                                          setEditingAliasValue(slot.alias || slot.displayTitle);
+                                                        }}
+                                                        title="修改备注名"
+                                                        aria-label={`修改${slot.displayTitle}备注`}
+                                                        className="w-6.5 h-6.5 rounded-md text-[var(--wbx-text-subtle)] hover:text-[var(--wbx-text)] hover:bg-[var(--wbx-surface-hover)] inline-flex items-center justify-center transition cursor-pointer disabled:opacity-45"
+                                                      >
+                                                        <Edit3 className="w-3.5 h-3.5" />
+                                                      </button>
+                                                    )}
+
+                                                  <button
+                                                    type="button"
+                                                    disabled={Boolean(pendingAction && pendingAction !== 'verify')}
+                                                    onClick={() =>
+                                                      void handleRemoveAccountSlot(entry.key, slot)
+                                                    }
+                                                    title={
+                                                      slot.isActive
+                                                        ? '退出并移除当前账户'
+                                                        : '移除此驻留账户'
+                                                    }
+                                                    aria-label={`移除${slot.displayTitle}`}
+                                                    className="w-6.5 h-6.5 rounded-md text-[var(--wbx-text-subtle)] hover:text-[var(--wbx-danger)] hover:bg-[var(--wbx-danger-soft)] inline-flex items-center justify-center transition cursor-pointer disabled:opacity-45"
+                                                  >
+                                                    {slot.isActive ? (
+                                                      <LogOut className="w-3.5 h-3.5" />
+                                                    ) : (
+                                                      <Trash2 className="w-3.5 h-3.5" />
+                                                    )}
+                                                  </button>
+                                                </div>
+                                              )}
+                                            </div>
+
+                                            {/* 次行：归属组织/加密凭据等辅助信息（整齐缩进，不挤占首行） */}
+                                            {slot.subtitle && (
+                                              <div
+                                                className="pl-3.5 text-[11.5px] text-[var(--wbx-text-muted)] truncate"
+                                                title={slot.subtitle}
+                                              >
+                                                {slot.subtitle}
+                                              </div>
+                                            )}
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+
+                                  {card.pendingNewAccount && card.canManage && (
+                                    <div className="px-3.5 py-2.5 bg-[var(--wbx-primary-soft)] flex items-center justify-between gap-2">
+                                      <span className="text-[12px] text-[var(--wbx-primary)]">
+                                        等待登录新账户（已有账户已保留）
+                                      </span>
+                                      <div className="flex items-center gap-1.5 shrink-0">
+                                        {accounts.length > 0 && (
+                                          <button
+                                            type="button"
+                                            disabled={Boolean(pendingAction && pendingAction !== 'verify')}
+                                            onClick={() => {
+                                              const latestSlot =
+                                                [...accounts].sort((a, b) =>
+                                                  String(b.raw.updated_at || '').localeCompare(
+                                                    String(a.raw.updated_at || ''),
+                                                  ),
+                                                )[0] || accounts[0];
+                                              void handleActivateAccountSlot(entry.key, latestSlot);
+                                            }}
+                                            className="h-6.5 px-2.5 rounded-md border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-hover)] text-[var(--wbx-text-secondary)] text-[11.5px] font-medium cursor-pointer disabled:opacity-50"
+                                          >
+                                            取消添加
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          disabled={Boolean(pendingAction && pendingAction !== 'verify')}
+                                          onClick={() => void handleStartLogin(entry.key, true)}
+                                          className="h-6.5 px-2.5 rounded-md bg-[var(--wbx-primary-solid)] hover:bg-[var(--wbx-primary-solid-hover)] text-white text-[11.5px] font-semibold cursor-pointer disabled:opacity-50"
+                                        >
+                                          继续登录
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <div className="mt-3.5 rounded-xl border border-dashed border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] px-3.5 py-2.5 flex items-center justify-between gap-2 text-[12px] text-[var(--wbx-text-muted)]">
+                                  <span className="truncate">
+                                    {card.canManage
+                                      ? '暂未连接账户，点击右上角「登录授权」完成接入'
+                                      : '由系统管理员统一维护连接，就绪后自动复用'}
+                                  </span>
+                                  {supportsMultiAccount(entry.key) && (
+                                    <span className="text-[11px] text-[var(--wbx-text-subtle)] shrink-0">
+                                      支持多账户驻留
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+
+                              {/* 子通道告警提示 */}
+                              {warnProbes.length > 0 && accounts.length > 0 && (
+                                <div className="mt-2.5 rounded-lg bg-[var(--wbx-warn-soft)] border border-[var(--wbx-warn-border)] px-3 py-1.5 text-[11.5px] text-[var(--wbx-warn)] flex items-center justify-between gap-2">
+                                  <span className="truncate">
+                                    {warnProbes.map(p => `${p.label}${p.statusText}`).join(' · ')}
+                                  </span>
+                                  {card.canManage && (
+                                    <button
+                                      type="button"
+                                      disabled={Boolean(pendingAction && pendingAction !== 'verify')}
+                                      onClick={() => void handleStartLogin(entry.key, true)}
+                                      className="text-[var(--wbx-warn)] font-semibold hover:underline shrink-0 cursor-pointer"
+                                    >
+                                      去处理
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+
+                              {/* 平台操作错误提示 */}
+                              {card.errorText && (
+                                <div
+                                  role="alert"
+                                  className="mt-2.5 rounded-lg bg-[var(--wbx-danger-soft)] border border-[var(--wbx-danger-border)] px-3 py-1.5 text-[11.5px] text-[var(--wbx-danger)] flex items-center justify-between gap-2"
+                                >
+                                  <span>{card.errorText}</span>
                                   <button
                                     type="button"
-                                    disabled={Boolean(pendingAction && pendingAction !== 'verify')}
-                                    onClick={() => void handleStartLogin(entry.key, true)}
-                                    className="text-[var(--wbx-warn)] hover:text-[var(--wbx-warn)] font-semibold shrink-0 cursor-pointer"
+                                    onClick={() =>
+                                      setErrors(prev => {
+                                        const next = { ...prev };
+                                        delete next[entry.key];
+                                        return next;
+                                      })
+                                    }
+                                    className="text-[var(--wbx-danger)] shrink-0 cursor-pointer"
+                                    aria-label="忽略错误提示"
                                   >
-                                    去处理
+                                    <X className="w-3.5 h-3.5" />
                                   </button>
-                                )}
-                              </div>
-                            )}
+                                </div>
+                              )}
 
-                            {/* 平台操作错误提示 */}
-                            {card.errorText && (
-                              <div
-                                role="alert"
-                                className="mt-2.5 rounded-lg bg-[var(--wbx-danger-soft)] border border-[var(--wbx-danger-border)] px-3 py-1.5 text-[11.5px] text-[var(--wbx-danger)] flex items-center justify-between gap-2"
-                              >
-                                <span>{card.errorText}</span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setErrors(prev => {
-                                      const next = { ...prev };
-                                      delete next[entry.key];
-                                      return next;
-                                    })
-                                  }
-                                  className="text-[var(--wbx-danger)] hover:text-[var(--wbx-danger)] shrink-0 cursor-pointer"
-                                  aria-label="忽略错误提示"
+                              {/* 卡片底部结构化能力与关联业务信息栏 */}
+                              <div className="mt-3.5 pt-3 border-t border-[var(--wbx-border)] flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-[11.5px]">
+                                <div
+                                  className="flex items-center gap-1 min-w-0 text-[var(--wbx-text-secondary)]"
+                                  title={`关联业务模块：${entry.usedByModules.join(' / ')}`}
                                 >
-                                  <X className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            )}
-
-                            </div>
-
-                            {/* 卡片底部结构化能力与关联业务信息栏（沉底对齐，保持同行网格底边工整） */}
-                            <div className="mt-auto pt-3 border-t border-[var(--wbx-border)] flex items-center justify-between gap-2.5 text-[11.5px]">
-                              <div
-                                className="flex items-center gap-1 min-w-0 flex-1 text-[var(--wbx-text-secondary)]"
-                                title={`关联业务模块：${entry.usedByModules.join(' / ')}`}
-                              >
-                                <span className="text-[var(--wbx-text-subtle)] shrink-0">关联模块：</span>
-                                <span className="font-medium text-[var(--wbx-text-secondary)] truncate">
-                                  {entry.usedByModules.join(' / ')}
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-1.5 shrink-0 text-[var(--wbx-text-muted)]">
-                                {card.probes.map((probe, idx) => (
-                                  <React.Fragment key={probe.id}>
-                                    {idx > 0 && (
-                                      <span className="text-[var(--wbx-text-subtle)] select-none" aria-hidden="true">
-                                        ·
-                                      </span>
-                                    )}
-                                    <span
-                                      className={`inline-flex items-center gap-1 whitespace-nowrap ${
-                                        probe.tone === 'ready'
-                                          ? 'text-[var(--wbx-success)] font-medium'
-                                          : probe.tone === 'warn'
-                                            ? 'text-[var(--wbx-warn)] font-medium'
-                                            : 'text-[var(--wbx-text-muted)]'
-                                      }`}
-                                      title={`${probe.label}：${probe.statusText}`}
-                                    >
-                                      {(probe.tone === 'ready' || probe.tone === 'warn') && (
-                                        <span
-                                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                            probe.tone === 'ready' ? 'bg-emerald-500' : 'bg-amber-500'
-                                          }`}
-                                          aria-hidden="true"
-                                        />
+                                  <span className="text-[var(--wbx-text-subtle)] shrink-0">关联模块：</span>
+                                  <span className="font-medium text-[var(--wbx-text-secondary)] truncate">
+                                    {entry.usedByModules.join(' / ')}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0 text-[var(--wbx-text-muted)]">
+                                  {card.probes.map((probe, idx) => (
+                                    <React.Fragment key={probe.id}>
+                                      {idx > 0 && (
+                                        <span className="text-[var(--wbx-text-subtle)] select-none" aria-hidden="true">
+                                          ·
+                                        </span>
                                       )}
-                                      <span>{probe.label}</span>
-                                    </span>
-                                  </React.Fragment>
-                                ))}
+                                      <span
+                                        className={`inline-flex items-center gap-1 whitespace-nowrap ${
+                                          probe.tone === 'ready'
+                                            ? 'text-[var(--wbx-success)] font-medium'
+                                            : probe.tone === 'warn'
+                                              ? 'text-[var(--wbx-warn)] font-medium'
+                                              : 'text-[var(--wbx-text-muted)]'
+                                        }`}
+                                        title={`${probe.label}：${probe.statusText}`}
+                                      >
+                                        {(probe.tone === 'ready' || probe.tone === 'warn') && (
+                                          <span
+                                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                              probe.tone === 'ready' ? 'bg-emerald-500' : 'bg-amber-500'
+                                            }`}
+                                            aria-hidden="true"
+                                          />
+                                        )}
+                                        <span>{probe.label}</span>
+                                      </span>
+                                    </React.Fragment>
+                                  ))}
+                                </div>
                               </div>
                             </div>
                           </article>

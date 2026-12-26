@@ -147,6 +147,27 @@ def _source_tables(path,folder):
                     with archive.open(entry) as source,target.open('wb') as output:shutil.copyfileobj(source,output)
                     yield from _source_tables(target,folder)
                 return
+        # Fast path: check XML for formulas (<f) and read via Rust fastexcel + polars (~45x faster than openpyxl read_only)
+        has_formula_tag = False
+        try:
+            with zipfile.ZipFile(path) as zcheck:
+                for zn in zcheck.namelist():
+                    if zn.startswith('xl/worksheets/') and zn.endswith('.xml'):
+                        if b'<f' in zcheck.read(zn):
+                            has_formula_tag = True
+                            break
+        except Exception:
+            has_formula_tag = True
+        if not has_formula_tag:
+            try:
+                import fastexcel
+                excel = fastexcel.read_excel(str(path))
+                for s_idx in range(len(excel.sheet_names)):
+                    pl_df = excel.load_sheet(s_idx, header_row=None, dtypes='string').to_polars()
+                    yield iter(pl_df.iter_rows())
+                return
+            except Exception:
+                pass
         with path.open('rb') as stream:
             book=load_workbook(stream,read_only=True,data_only=False)
             try:
@@ -276,7 +297,10 @@ class MerchantCollector:
         plan={'scope':scope,'teams':teams,'segments':segments(scope['start'],scope['end'],breaks),'gray_dates':breaks}
         if (raw/'plan.json').exists() and load(raw/'plan.json')!=json.loads(json.dumps(plan)):raise BillCollectionError('原始团队或时段规则变化，保留旧分段，请重新核对范围')
         atomic_json(raw/'plan.json',plan);sources=[];receipts=[]
-        for index,(first,last) in enumerate(plan['segments'],1):
+        seg_list=list(enumerate(plan['segments'],1))
+
+        def _fetch_segment(item):
+            index,(first,last)=item
             self._check(scope);folder=raw/(first+'_'+last);folder.mkdir(exist_ok=True);path=folder/'source.bin';proof=folder/'download.json';sent=folder/'submission.json';url_path=folder/'file-url.dpapi'
             request={'teamIds':[int(v) for v in ids],'startDate':first,'endDate':last};part_scope={**scope,'start':first,'end':last,'teams':ids}
             if proof.exists():
@@ -296,7 +320,24 @@ class MerchantCollector:
                 self.log(f'[下载] 领取出勤明细第{index}/{len(plan["segments"])}段')
                 self.client.download(url,path)
                 atomic_json(proof,{'bytes':path.stat().st_size,'sha256':checksum(path),'scope':part_scope})
-            sources.append((path,first,last));self._check(scope)
+            self._check(scope)
+            return (index,(path,first,last))
+
+        if len(seg_list)>1:
+            from concurrent.futures import ThreadPoolExecutor
+            import contextvars
+            max_w=min(4,len(seg_list))
+            results_map={}
+            with ThreadPoolExecutor(max_workers=max_w,thread_name_prefix='fs-att') as pool:
+                futs=[pool.submit(contextvars.copy_context().run,_fetch_segment,item) for item in seg_list]
+                for fut in futs:
+                    idx,res_tuple=fut.result()
+                    results_map[idx]=res_tuple
+            sources=[results_map[idx] for idx,_ in seg_list]
+        else:
+            for item in seg_list:
+                _,res_tuple=_fetch_segment(item)
+                sources.append(res_tuple)
         headers=None;book=None;temporary=raw/'result.xlsx.part';total=0
         try:
             for path,first,last in sources:

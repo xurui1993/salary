@@ -4,7 +4,7 @@ from openpyxl.styles.cell_style import StyleArray
 from openpyxl.cell.cell import Cell
 
 
-def style_applier(sheet, *, font=None, alignment=None, border=None):
+def style_applier(sheet, *, font=None, alignment=None, border=None, fill=None):
     book = sheet.parent
     changes = {}
     if font is not None:
@@ -13,6 +13,8 @@ def style_applier(sheet, *, font=None, alignment=None, border=None):
         changes['alignmentId'] = book._alignments.add(alignment)
     if border is not None:
         changes['borderId'] = book._borders.add(border)
+    if fill is not None:
+        changes['fillId'] = book._fills.add(fill)
     cache = {}
 
     def apply(cell):

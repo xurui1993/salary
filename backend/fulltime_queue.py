@@ -16,9 +16,19 @@ import uuid
 from delivery_store import DeliveryStore, project_store
 from download_archive import archive_component
 from download_concurrency import is_rate_limit_or_transient
-from fulltime_audit_backup import export_cleaned_waybills_csv, generate_monthly_audit_backups
+from fulltime_audit_backup import (
+    export_cleaned_waybills_csv,
+    generate_monthly_audit_backups,
+    generate_monthly_audit_backups_isolated,
+    rebuild_problem_deliverables_from_prepared,
+)
 from fulltime_plan_store import load_salary_plan
-from fulltime_processor import run_fulltime_calculation
+from fulltime_processor import run_fulltime_calculation, run_fulltime_calculation_isolated
+from payroll_fast_sheets import process_pool_allowed
+
+_ORIG_RUN_FULLTIME_CALC = run_fulltime_calculation
+_ORIG_AUDIT_BACKUP = generate_monthly_audit_backups
+_REMOVED_DOWNLOAD_DATASETS = frozenset({"material_rental"})
 from fulltime_template_spec import inspect_fulltime_template
 from parttime_source import ROOT, SourceError
 from template_library import fulltime_template_path
@@ -54,9 +64,42 @@ DATASET_LABELS_CN: dict[str, str] = {
 }
 
 
+_NOISY_SUB_LOG_PATTERNS = (
+    "下载任务已排队",
+    "开始执行下载任务",
+    "下载任务已完成",
+    "下载任务部分完成",
+    "[汇总] 各城市成品已提交",
+    "[账单] 运单完成日期和全城市范围已核对",
+    "[下载] 正在获取本批",
+    "[资料] 正在通过接口采集运单第",
+    "[分批] 周期",
+    "[导出] 出勤明细第",
+    "[下载] 领取出勤明细第",
+    "[完成] 已合并",
+    "[下载] 新蓝橙",
+    "[完成] 新蓝橙",
+    "取分离站点过滤（排除）",
+    "站点口径过滤（排除取分离）",
+    "[格式化]",
+    "成品生成完成",
+)
+
+
+def _should_forward_sub_log(txt: str, level: str) -> bool:
+    """Filter repetitive low-level download chatter; always keep warnings/errors and business milestones."""
+    if level in ("WARN", "WARNING", "ERROR", "SUCCESS"):
+        return True
+    if any(pat in txt for pat in _NOISY_SUB_LOG_PATTERNS):
+        return False
+    return True
+
+
 def _init_materials(required: list[str], skip_payment_binding: bool) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     for ds in required:
+        if ds in _REMOVED_DOWNLOAD_DATASETS:
+            continue
         skipped = ds == "payment_binding" and skip_payment_binding
         items.append({
             "key": ds,
@@ -206,6 +249,14 @@ class FulltimePayrollQueue:
                 prev["count"] = int(prev.get("count") or 1) + 1
                 self._save(task)
                 return
+            # 防止多线程并行采集时相同 INFO 里程碑交错重复刷屏
+            if level == "INFO":
+                for existing in reversed(logs[-60:]):
+                    if existing.get("level") == "INFO" and existing.get("text") == clean_msg:
+                        existing["time"] = now_s
+                        existing["count"] = int(existing.get("count") or 1) + 1
+                        self._save(task)
+                        return
         logs.append({
             "time": now_s,
             "level": level,
@@ -240,7 +291,7 @@ class FulltimePayrollQueue:
             tpl_path = fulltime_template_path(self.root, city)
             spec = inspect_fulltime_template(tpl_path, city=city)
             # 全部城市均拉取整月「骑手考勤」（查账备份）+ 蓝橙全量离职/价格档案 + 上月骑手详情（发薪名单判定 & N-3 异常核验）
-            required_ds = list(spec.required_datasets)
+            required_ds = [ds for ds in spec.required_datasets if ds not in _REMOVED_DOWNLOAD_DATASETS]
             for extra_ds in (
                 "attendance_detail",
                 "lcmdr_batch_exit",
@@ -272,6 +323,7 @@ class FulltimePayrollQueue:
                 "warnings": [],
                 "problem_exclude_history": [],
                 "live_refresh_history": [],
+                "live_refresh_runs": [],
                 "salary_plan_info": None,
                 "roster_export_file": "",
                 "roster_export_filename": "",
@@ -475,11 +527,120 @@ class FulltimePayrollQueue:
             "summary": summary.get("summary", ""),
             "renamed_sheets": summary.get("renamed_sheets", {}),
             "abnormal_summary": summary.get("abnormal_summary"),
+            "timing": summary.get("timing"),
         })
         if len(history) > 15:
             del history[15:]
         self._append_log(task, f"一键实时刷新完成：{summary.get('summary', '')}", "SUCCESS")
         return task
+
+    def start_live_refresh_run(
+        self,
+        wid: str,
+        task_id: str,
+        targets: list[str],
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        import uuid
+        with self.lock:
+            task = self.get_task(wid, task_id)
+            runs = task.setdefault("live_refresh_runs", [])
+            if any(r.get("status") == "running" for r in runs):
+                raise SourceError("该批次已有实时刷新任务正在执行，请等待完成后再试")
+            now_ts = time.time()
+            run = {
+                "id": f"lr_{uuid.uuid4().hex[:10]}",
+                "status": "running",
+                "progress": 5,
+                "stage": "正在初始化实时刷新任务…",
+                "targets": list(targets),
+                "created_at": _now_iso(),
+                "started_ts": now_ts,
+                "finished_at": "",
+                "elapsed_seconds": 0.0,
+                "message": "",
+                "logs": [
+                    {
+                        "time": dt.datetime.now().strftime("%H:%M:%S"),
+                        "level": "INFO",
+                        "text": f"已启动实时刷新（勾选 {len(targets)} 项数据源）",
+                    }
+                ],
+                "result": None,
+            }
+            runs.insert(0, run)
+            if len(runs) > 15:
+                del runs[15:]
+            self._save(task)
+            return task, dict(run)
+
+    def update_live_refresh_run(
+        self,
+        wid: str,
+        task_id: str,
+        run_id: str,
+        *,
+        progress: int | None = None,
+        stage: str | None = None,
+        log_msg: str | None = None,
+        log_level: str = "INFO",
+        status: str | None = None,
+        message: str | None = None,
+        result: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        with self.lock:
+            try:
+                task = self.get_task(wid, task_id)
+            except SourceError:
+                return None
+            runs = task.setdefault("live_refresh_runs", [])
+            run = next((r for r in runs if r.get("id") == run_id), None)
+            if run is None:
+                return None
+            started_ts = float(run.get("started_ts") or time.time())
+            run["elapsed_seconds"] = round(max(0.0, time.time() - started_ts), 2)
+            if progress is not None:
+                run["progress"] = max(0, min(100, int(progress)))
+            if stage is not None:
+                run["stage"] = str(stage)
+            if log_msg:
+                clean = str(log_msg).strip()
+                if clean:
+                    logs = run.setdefault("logs", [])
+                    logs.append({
+                        "time": dt.datetime.now().strftime("%H:%M:%S"),
+                        "level": log_level,
+                        "text": clean,
+                    })
+                    if len(logs) > 200:
+                        del logs[:-200]
+            if message is not None:
+                run["message"] = str(message)
+            if result is not None:
+                run["result"] = result
+            if status is not None:
+                run["status"] = status
+                if status in ("completed", "error"):
+                    run["finished_at"] = _now_iso()
+                    if status == "completed":
+                        run["progress"] = 100
+                        if result:
+                            history = task.setdefault("live_refresh_history", [])
+                            history.insert(0, {
+                                "time": run["finished_at"],
+                                "date_suffix": result.get("date_suffix", ""),
+                                "targets": result.get("targets", []),
+                                "summary": result.get("summary", ""),
+                                "renamed_sheets": result.get("renamed_sheets", {}),
+                                "abnormal_summary": result.get("abnormal_summary"),
+                                "timing": result.get("timing"),
+                            })
+                            if len(history) > 15:
+                                del history[15:]
+                            self._append_log(task, f"一键实时刷新完成：{result.get('summary', '')}", "SUCCESS")
+                    elif status == "error":
+                        self._append_log(task, f"一键实时刷新失败：{message or '未知错误'}", "ERROR")
+            self._save(task)
+            return task
 
     def delete_task(self, wid: str, task_id: str) -> None:
         task = self.get_task(wid, task_id)
@@ -524,6 +685,106 @@ class FulltimePayrollQueue:
             finally:
                 self._calc_queue.task_done()
 
+    @staticmethod
+    def _derive_all_city_send_waybills(
+        ref_files: list[Path],
+        city: str,
+        out_csv: Path,
+        extra_dirs: list[Path] | None = None,
+    ) -> int:
+        """从问题单/欺诈单已采集的整月原始 waybills.xlsx 中并行筛选「全城送」运单并导出 CSV，免去重复拉取。"""
+        from concurrent.futures import ThreadPoolExecutor
+        import fastexcel
+        import polars as pl
+
+        candidate_roots: list[Path] = []
+        for p in ref_files:
+            try:
+                candidate_roots.append(Path(p).resolve().parent)
+            except Exception:
+                continue
+        for d in (extra_dirs or ()):
+            try:
+                candidate_roots.append(Path(d).resolve())
+            except Exception:
+                continue
+
+        issue_dir: Path | None = None
+        seen_roots: set[Path] = set()
+        for root_dir in candidate_roots:
+            if root_dir in seen_roots:
+                continue
+            seen_roots.add(root_dir)
+            # 极速通道（~0.02s）：优先直接复用 order_sources 内存聚合时顺手导出的全城送 CSV，避免重读 13 份原始 xlsx
+            pre_csv = root_dir / "原始资料" / city / "order_processed" / f"{city}-全城送运单_auto.csv"
+            if pre_csv.is_file() and pre_csv.stat().st_size > 32:
+                import shutil
+                out_csv.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(pre_csv, out_csv)
+                with open(out_csv, "rb") as fp_cnt:
+                    line_cnt = sum(1 for _ in fp_cnt)
+                if line_cnt > 1:
+                    return line_cnt - 1
+            cand = root_dir / "原始资料" / city / "issue_orders"
+            if cand.is_dir():
+                issue_dir = cand
+                break
+        if issue_dir is None:
+            return 0
+
+        wb_files = sorted(issue_dir.glob("*/waybills.xlsx"))
+        if not wb_files:
+            return 0
+
+        want_cols = ("运单id", "运单号", "配送标品", "标品", "订单距离(km)", "配送距离", "骑手配送距离", "欺诈是否成立")
+
+        def _extract_one(xlsx_path: Path) -> list[pl.DataFrame]:
+            parts: list[pl.DataFrame] = []
+            ex = fastexcel.read_excel(str(xlsx_path))
+            for sn in ex.sheet_names:
+                # 先读取表头（0 行）以仅加载所需列，跳过其余 ~69 列大幅加速
+                hdr_sh = ex.load_sheet(sn, n_rows=0)
+                avail = list(hdr_sh.to_polars().columns)
+                use_cols = [c for c in want_cols if c in avail]
+                prod_col = next((c for c in ("配送标品", "标品") if c in use_cols), None)
+                if not prod_col:
+                    continue
+                sh = ex.load_sheet(sn, use_columns=use_cols, dtypes="string")
+                df = sh.to_polars()
+                sub = df.filter(pl.col(prod_col).fill_null("").str.contains("全城送"))
+                if sub.height > 0:
+                    parts.append(sub)
+            return parts
+
+        all_parts: list[pl.DataFrame] = []
+        workers = min(4, len(wb_files))
+        if workers > 1:
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ft-wb-derive") as pool:
+                for chunk in pool.map(_extract_one, wb_files):
+                    all_parts.extend(chunk)
+        else:
+            for p in wb_files:
+                all_parts.extend(_extract_one(p))
+
+        if not all_parts:
+            return 0
+
+        merged = pl.concat(all_parts, how="diagonal_relaxed")
+        wb_col = next((c for c in ("运单id", "运单号") if c in merged.columns), None)
+        if wb_col:
+            merged = merged.unique(subset=[wb_col], keep="first", maintain_order=True)
+
+        out_csv.parent.mkdir(parents=True, exist_ok=True)
+        tmp_csv = out_csv.with_name(f".{out_csv.name}.{threading.get_ident()}.part")
+        try:
+            with open(tmp_csv, "wb") as fp:
+                fp.write(b"\xef\xbb\xbf")
+                merged.write_csv(fp)
+            tmp_csv.replace(out_csv)
+        finally:
+            tmp_csv.unlink(missing_ok=True)
+        return int(merged.height)
+
     def _acquire_sources(self, task: dict[str, Any]) -> dict[str, list[Path]]:
         """Schedule & wait for required Fengshen + Lanorange downloads via download_jobs."""
         from download_jobs import get_manager
@@ -533,7 +794,7 @@ class FulltimePayrollQueue:
         city = task["city"]
         month = task["month"]
         start, end = task["start"], task["end"]
-        required = list(task.get("required_datasets") or [])
+        required = [ds for ds in (task.get("required_datasets") or []) if ds not in _REMOVED_DOWNLOAD_DATASETS]
         collected: dict[str, list[Path]] = {ds: [] for ds in required}
         collected.setdefault("fraud", [])
 
@@ -548,9 +809,48 @@ class FulltimePayrollQueue:
                 if ds_key not in required:
                     continue
                 existing = self._existing_ready_paths(mat)
-                if existing:
-                    collected.setdefault(ds_key, []).extend(existing)
-                    reused_keys.add(ds_key)
+                if not existing:
+                    continue
+                if ds_key == "problem":
+                    has_detail_xlsx = any(
+                        p.suffix.lower() == ".xlsx" and "汇总" not in p.name
+                        for p in existing
+                    )
+                    if not has_detail_xlsx:
+                        try:
+                            rebuilt = rebuild_problem_deliverables_from_prepared(
+                                existing,
+                                city,
+                                exclude_separation=bool(task.get("exclude_separation", True)),
+                            )
+                        except Exception as exc:
+                            self._append_log(
+                                task,
+                                f"旧缓存离线重建多子表问题单明细失败（将重新拉取问题单）：{exc}",
+                                "WARN",
+                            )
+                            rebuilt = None
+                        if rebuilt and rebuilt.get("detail") and rebuilt["detail"].is_file():
+                            extra_paths = [
+                                p for p in (rebuilt.get("detail"), rebuilt.get("summary"))
+                                if p is not None and p.is_file() and p not in existing
+                            ]
+                            existing = list(existing) + extra_paths
+                            mat["file_paths"] = [str(p) for p in existing]
+                            self._append_log(
+                                task,
+                                "检测到旧缓存缺少多子表问题单明细，已从本地分片缓存离线重建完成",
+                                "INFO",
+                            )
+                        else:
+                            self._append_log(
+                                task,
+                                "旧缓存缺少多子表问题单明细且无本地分片缓存，本次将重新拉取问题单",
+                                "INFO",
+                            )
+                            continue
+                collected.setdefault(ds_key, []).extend(existing)
+                reused_keys.add(ds_key)
         if reused_keys:
             reused_labels = "、".join(DATASET_LABELS_CN.get(k, k) for k in required if k in reused_keys)
             self._append_log(task, f"重试复用已就绪资料（跳过重复下载）：{reused_labels}", "INFO")
@@ -626,7 +926,7 @@ class FulltimePayrollQueue:
                             else:
                                 txt = str(entry).strip()
                                 lvl = "INFO"
-                            if txt:
+                            if txt and _should_forward_sub_log(txt, lvl):
                                 self._append_log(task, f"[{label}] {txt}", lvl)
                         seen_sub_logs = len(sub_logs)
                         changed = True
@@ -676,18 +976,27 @@ class FulltimePayrollQueue:
 
                     if status in ("success", "partial", "completed"):
                         stage_elapsed = round(time.monotonic() - stage_t0, 1)
+                        # 等待 download_jobs._summary_best_effort -> publish_delivery 彻底落定，
+                        # 避免在文件从临时工作区移动至正式发布目录的窗口期内捕获过期路径（如 attendance_detail 竞态丢失）
+                        events_map = getattr(manager, "_events", None)
+                        if isinstance(events_map, dict):
+                            pub_wait_deadline = time.monotonic() + 15.0
+                            while run_id in events_map and time.monotonic() < pub_wait_deadline:
+                                time.sleep(0.1)
                         files_by_ds: dict[str, list[dict[str, str]]] = {}
                         for f in latest.get("files") or []:
                             ds = key_override or str(f.get("dataset") or "")
                             fid = str(f.get("id") or "")
                             fpath: Path | None = None
-                            try:
-                                resolved_p, _ = manager.get_file(owner, run_id, fid, verify_integrity=False)
-                                fpath = Path(resolved_p)
-                            except Exception:
-                                cand = manager.deliveries.location(run_id, fid)
-                                if cand and Path(cand).is_file():
-                                    fpath = Path(cand)
+                            cand = manager.deliveries.location(run_id, fid)
+                            if cand and Path(cand).is_file():
+                                fpath = Path(cand)
+                            if fpath is None:
+                                try:
+                                    resolved_p, _ = manager.get_file(owner, run_id, fid, verify_integrity=False)
+                                    fpath = Path(resolved_p)
+                                except Exception:
+                                    fpath = None
                             if fpath and fpath.is_file():
                                 with collect_lock:
                                     if "欺诈单" in fpath.name or ds == "fraud":
@@ -770,8 +1079,174 @@ class FulltimePayrollQueue:
             lo_thread = threading.Thread(target=_run_lo, name=f"ft-lo-{task['id'][:8]}", daemon=True)
             lo_thread.start()
 
-        # 1. 优先拉取轻快的风神「账单 / 配送费 / 违规扣款 / 当月骑手详情 / 出勤 / 线上拉新」（约 15~30s），
-        #    避免被耗时的全城送运单导出排队阻塞 COLLECTION_LOCK
+        from workspace_context import spawn_in_context
+        bg_threads: list[threading.Thread] = []
+        bg_fatal_errors: list[Exception] = []
+
+        # 通道 C（独立 rider_detail 通道）：风神次月 + 上月骑手详情，与主账单/运单完全并行
+        if need_next_detail or need_prev_detail:
+            def _run_rider_details() -> None:
+                if need_next_detail:
+                    n_start, n_end = _next_month_date_range(month)
+                    next_payload = {
+                        "cities": [city],
+                        "datasets": ["rider_detail"],
+                        "start": n_start,
+                        "end": n_end,
+                        "months": [n_start[:7]],
+                        "exclude_separation": bool(task.get("exclude_separation", True)),
+                        "_payroll_child_internal": True,
+                        "_payroll_shared_collection": True,
+                        "_payroll_bypass_broker_op": True,
+                    }
+                    try:
+                        _submit_and_wait(
+                            "风神次月骑手详情",
+                            next_payload,
+                            ["rider_detail_next"],
+                            key_override="rider_detail_next",
+                        )
+                    except Exception as exc:
+                        self._append_log(task, f"次月骑手详情遇瞬时异常，等待 2s 自动重试：{exc}", "WARN")
+                        time.sleep(2.0)
+                        try:
+                            _submit_and_wait(
+                                "风神次月骑手详情",
+                                next_payload,
+                                ["rider_detail_next"],
+                                key_override="rider_detail_next",
+                            )
+                        except Exception as retry_exc:
+                            bg_fatal_errors.append(retry_exc)
+
+                if need_prev_detail:
+                    p_start, p_end = _prev_month_date_range(month)
+                    prev_payload = {
+                        "cities": [city],
+                        "datasets": ["rider_detail"],
+                        "start": p_start,
+                        "end": p_end,
+                        "months": [p_start[:7]],
+                        "exclude_separation": bool(task.get("exclude_separation", True)),
+                        "_payroll_child_internal": True,
+                        "_payroll_shared_collection": True,
+                        "_payroll_bypass_broker_op": True,
+                    }
+                    try:
+                        _submit_and_wait(
+                            "风神上月骑手详情",
+                            prev_payload,
+                            ["rider_detail_prev"],
+                            key_override="rider_detail_prev",
+                        )
+                    except Exception as exc:
+                        self._append_log(task, f"上月骑手详情遇瞬时异常，等待 2s 自动重试：{exc}", "WARN")
+                        time.sleep(2.0)
+                        try:
+                            _submit_and_wait(
+                                "风神上月骑手详情",
+                                prev_payload,
+                                ["rider_detail_prev"],
+                                key_override="rider_detail_prev",
+                            )
+                        except Exception as retry_exc:
+                            self._append_log(task, f"上月骑手详情拉取跳过（不影响主工资表）：{retry_exc}", "WARN")
+
+            t_det = spawn_in_context(_run_rider_details, name=f"ft-det-{task['id'][:8]}")
+            t_det.start()
+            bg_threads.append(t_det)
+
+        # 通道 D（独立风神运单通道）：问题单/欺诈单 与 全城送运单 互斥串行防串单，同时与账单/蓝橙/详情并行
+        if fs_issue_datasets or fs_waybill_datasets:
+            def _run_waybill_lane() -> None:
+                nonlocal completed_stages
+                if fs_issue_datasets:
+                    issue_payload = {
+                        "cities": [city],
+                        "datasets": fs_issue_datasets,
+                        "start": start,
+                        "end": end,
+                        "months": [month],
+                        "exclude_separation": bool(task.get("exclude_separation", True)),
+                        "refresh_history": True,
+                        "order_export_concurrency": 3,
+                        "_payroll_child_internal": True,
+                        "_payroll_shared_collection": True,
+                        "_payroll_bypass_broker_op": True,
+                        "_payroll_export_all_city_send": bool(task.get("uses_all_city_send", False)),
+                        "_payroll_include_problem_detail": True,
+                    }
+                    try:
+                        _submit_and_wait("风神问题单与欺诈单", issue_payload, fs_issue_datasets)
+                    except Exception as exc:
+                        if is_rate_limit_or_transient(exc):
+                            self._append_log(task, f"风神问题单/欺诈单遇限流或瞬时异常，等待 2s 自动重试：{exc}", "WARN")
+                            time.sleep(2.0)
+                            try:
+                                _submit_and_wait("风神问题单与欺诈单", issue_payload, fs_issue_datasets)
+                                exc = None
+                            except Exception as retry_exc:
+                                exc = retry_exc
+                        if exc is not None:
+                            self._append_log(task, f"风神问题单/欺诈单异常：{exc}", "WARN")
+                            task.setdefault("warnings", []).append(f"问题单/欺诈单拉取异常：{str(exc)[:60]}")
+
+                if fs_waybill_datasets:
+                    # 若本任务已通过问题单/欺诈单采集了整月全量运单，直接本地并行提取全城送子集（免去重复远程拉取）
+                    derived_ok = False
+                    if bool(task.get("uses_all_city_send", False)) and (collected.get("problem") or collected.get("fraud")):
+                        t_drv = time.monotonic()
+                        try:
+                            staging_wb = self.root / "backend/.local_downloads/workspaces/fulltime" / task["wid"] / task["id"]
+                            staging_wb.mkdir(parents=True, exist_ok=True)
+                            derived_csv = staging_wb / f"运单数据_全城送_{city}_{start}至{end}.csv"
+                            ref_files = list(collected.get("fraud") or []) + list(collected.get("problem") or [])
+                            drv_rows = self._derive_all_city_send_waybills(ref_files, city, derived_csv)
+                            if drv_rows > 0 and derived_csv.is_file():
+                                drv_el = round(time.monotonic() - t_drv, 1)
+                                with collect_lock:
+                                    collected.setdefault("delivery_waybill", []).append(derived_csv)
+                                _set_material(
+                                    "delivery_waybill",
+                                    status="ready",
+                                    elapsed_seconds=drv_el,
+                                    filename=derived_csv.name,
+                                    detail=f"复用问题单全量运单提取（{drv_rows} 条，免重复拉取）",
+                                    file_paths=[str(derived_csv)],
+                                )
+                                completed_stages += 1
+                                self._append_log(
+                                    task,
+                                    f"风神全城送运单已直接从问题单全量运单提取完成（{drv_rows} 条，耗时 {drv_el}s，免重复拉取平台）",
+                                )
+                                derived_ok = True
+                        except Exception as drv_exc:
+                            self._append_log(task, f"复用问题单运单提取全城送失败，自动回退平台拉取：{drv_exc}", "WARN")
+
+                    if not derived_ok:
+                        waybill_payload = {
+                            "cities": [city],
+                            "datasets": fs_waybill_datasets,
+                            "start": start,
+                            "end": end,
+                            "months": [month],
+                            "exclude_separation": bool(task.get("exclude_separation", True)),
+                            "waybill_all_city_send": bool(task.get("uses_all_city_send", False)),
+                            "_payroll_child_internal": True,
+                            "_payroll_shared_collection": True,
+                            "_payroll_bypass_broker_op": True,
+                        }
+                        try:
+                            _submit_and_wait("风神全城送运单", waybill_payload, fs_waybill_datasets)
+                        except Exception as exc:
+                            self._append_log(task, f"风神全城送运单异常：{exc}", "WARN")
+                            task.setdefault("warnings", []).append(f"全城送运单拉取异常：{str(exc)[:60]}")
+
+            t_wb = spawn_in_context(_run_waybill_lane, name=f"ft-wb-{task['id'][:8]}")
+            t_wb.start()
+            bg_threads.append(t_wb)
+
+        # 通道 B（主线程）：风神账单与明细资料 -> 骑手支付绑定
         if fs_bill_datasets:
             fs_payload = {
                 "cities": [city],
@@ -781,10 +1256,11 @@ class FulltimePayrollQueue:
                 "months": [month],
                 "exclude_separation": bool(task.get("exclude_separation", True)),
                 "_payroll_child_internal": True,
+                "_payroll_shared_collection": True,
+                "_payroll_bypass_broker_op": True,
             }
             _submit_and_wait("风神账单与明细资料", fs_payload, fs_bill_datasets)
 
-        # 2. 骑手支付绑定（独立生成任务）
         if need_payment_binding:
             try:
                 _submit_and_wait(
@@ -805,92 +1281,12 @@ class FulltimePayrollQueue:
             except Exception as exc:
                 self._append_log(task, f"骑手支付绑定跳过：{exc}", "WARN")
 
-        # 3. 风神次月骑手详情
-        if need_next_detail:
-            n_start, n_end = _next_month_date_range(month)
-            _submit_and_wait(
-                "风神次月骑手详情",
-                {
-                    "cities": [city],
-                    "datasets": ["rider_detail"],
-                    "start": n_start,
-                    "end": n_end,
-                    "months": [n_start[:7]],
-                    "exclude_separation": bool(task.get("exclude_separation", True)),
-                    "_payroll_child_internal": True,
-                },
-                ["rider_detail_next"],
-                key_override="rider_detail_next",
-            )
-
-        # 3.5 风神上月骑手详情（用于 5 表发薪名单判定新/老全职，失败不阻塞主表）
-        if need_prev_detail:
-            try:
-                p_start, p_end = _prev_month_date_range(month)
-                _submit_and_wait(
-                    "风神上月骑手详情",
-                    {
-                        "cities": [city],
-                        "datasets": ["rider_detail"],
-                        "start": p_start,
-                        "end": p_end,
-                        "months": [p_start[:7]],
-                        "exclude_separation": bool(task.get("exclude_separation", True)),
-                        "_payroll_child_internal": True,
-                    },
-                    ["rider_detail_prev"],
-                    key_override="rider_detail_prev",
-                )
-            except Exception as exc:
-                self._append_log(task, f"上月骑手详情拉取跳过（不影响主工资表）：{exc}", "WARN")
-
-        # 4. 风神问题单与欺诈单（独立子任务，始终实时拉取最新数据，不复用历史缓存）
-        if fs_issue_datasets:
-            issue_payload = {
-                "cities": [city],
-                "datasets": fs_issue_datasets,
-                "start": start,
-                "end": end,
-                "months": [month],
-                "exclude_separation": bool(task.get("exclude_separation", True)),
-                "refresh_history": True,
-                "_payroll_child_internal": True,
-            }
-            try:
-                _submit_and_wait("风神问题单与欺诈单", issue_payload, fs_issue_datasets)
-            except Exception as exc:
-                if is_rate_limit_or_transient(exc):
-                    self._append_log(task, f"风神问题单/欺诈单遇限流或瞬时异常，等待 2s 自动重试：{exc}", "WARN")
-                    time.sleep(2.0)
-                    try:
-                        _submit_and_wait("风神问题单与欺诈单", issue_payload, fs_issue_datasets)
-                        exc = None
-                    except Exception as retry_exc:
-                        exc = retry_exc
-                if exc is not None:
-                    self._append_log(task, f"风神问题单/欺诈单异常：{exc}", "WARN")
-                    task.setdefault("warnings", []).append(f"问题单/欺诈单拉取异常：{str(exc)[:60]}")
-
-        # 5. 风神全城送运单（单独放到最后，避免风神导出排队慢阻塞账单与问题单）
-        if fs_waybill_datasets:
-            waybill_payload = {
-                "cities": [city],
-                "datasets": fs_waybill_datasets,
-                "start": start,
-                "end": end,
-                "months": [month],
-                "exclude_separation": bool(task.get("exclude_separation", True)),
-                "waybill_all_city_send": bool(task.get("uses_all_city_send", False)),
-                "_payroll_child_internal": True,
-            }
-            try:
-                _submit_and_wait("风神全城送运单", waybill_payload, fs_waybill_datasets)
-            except Exception as exc:
-                self._append_log(task, f"风神全城送运单异常：{exc}", "WARN")
-                task.setdefault("warnings", []).append(f"全城送运单拉取异常：{str(exc)[:60]}")
-
         if lo_thread is not None:
             lo_thread.join(timeout=600)
+        for t_bg in bg_threads:
+            t_bg.join(timeout=900)
+        if bg_fatal_errors:
+            raise bg_fatal_errors[0]
 
         return collected
 
@@ -953,9 +1349,20 @@ class FulltimePayrollQueue:
             target_dir = fulltime_category_dir(task["city"], task["month"], store=store, project_name=task["project"])
 
             month_short = task["month"].split("-")[-1].lstrip("0") if "-" in task["month"] else task["month"]
-            # 若未显式下载 delivery_waybill（非全城送城市），从问题单流程本地运单缓存导出清洗版整月运单详情，
-            # 同时供韶关等含「订单距离(km)」底表的城市直接回填距离（仅在本次已采集问题单或启用缓存时导出）
-            if not source_files.get("delivery_waybill") and (
+            # 仅当模板需要全城送或「距离」列（如韶关订单距离(km)）时，才在算表前从本地运单缓存导出清洗版运单；
+            # 宁波/北京/上海等无需距离列的城市直接跳过，避免算表前无谓 I/O 开销（查账备份仍在完成后后台异步生成）
+            need_waybill_for_calc = bool(task.get("uses_all_city_send", False))
+            if not need_waybill_for_calc:
+                try:
+                    tpl_spec = inspect_fulltime_template(tpl_path, city=task["city"])
+                    deliv_s = next((s for s in tpl_spec.source_sheets if s.role == "delivery_fee"), None)
+                    need_waybill_for_calc = bool(
+                        tpl_spec.uses_all_city_send
+                        or (deliv_s is not None and any("距离" in str(h) for h in deliv_s.headers))
+                    )
+                except Exception:
+                    need_waybill_for_calc = True
+            if need_waybill_for_calc and not source_files.get("delivery_waybill") and (
                 bool(task.get("use_cache", False)) or bool(source_files.get("problem"))
             ):
                 cached_wb_csv = target_dir / "查账底表" / f"{month_short}月{task['city']}整月运单详情.csv"
@@ -973,6 +1380,49 @@ class FulltimePayrollQueue:
                 except Exception:
                     pass
 
+            # 二次路径自愈校验：若任意已采集文件在算表前被发布/迁移至正式目录，自动通过 DeliveryStore 重定位
+            try:
+                from download_jobs import get_manager as _get_dl_manager
+
+                _dl_mgr = _get_dl_manager()
+                _mat_by_key = {
+                    str(m.get("key") or ""): m
+                    for m in (task.get("materials") or [])
+                    if isinstance(m, dict)
+                }
+                healed_sources: dict[str, list[Path]] = {}
+                for ds_k, ds_paths in source_files.items():
+                    fixed_list: list[Path] = []
+                    mat_meta = _mat_by_key.get(ds_k) or {}
+                    m_rid = str(mat_meta.get("run_id") or "")
+                    m_fid = str(mat_meta.get("file_id") or "")
+                    for orig_p in ds_paths:
+                        p_obj = Path(orig_p)
+                        if p_obj.is_file():
+                            fixed_list.append(p_obj)
+                            continue
+                        relocated = _dl_mgr.deliveries.relocated(p_obj)
+                        if relocated and Path(relocated).is_file():
+                            fixed_list.append(Path(relocated))
+                            continue
+                        if m_rid and m_fid:
+                            pub_p = _dl_mgr.deliveries.location(m_rid, m_fid)
+                            if pub_p and Path(pub_p).is_file():
+                                fixed_list.append(Path(pub_p))
+                                continue
+                            try:
+                                res_p, _ = _dl_mgr.get_file(task["owner"], m_rid, m_fid, verify_integrity=False)
+                                if Path(res_p).is_file():
+                                    fixed_list.append(Path(res_p))
+                                    continue
+                            except Exception:
+                                pass
+                        fixed_list.append(p_obj)
+                    healed_sources[ds_k] = fixed_list
+                source_files = healed_sources
+            except Exception:
+                pass
+
             # 自动加载该城市+月份已持久化的薪资方案与首跑日期（若有则直接写入，无需重复导入）
             saved_plan = load_salary_plan(self.root, wid=task["wid"], city=task["city"], month=task["month"])
             salary_plan_map = saved_plan if isinstance(saved_plan, dict) else None
@@ -983,7 +1433,7 @@ class FulltimePayrollQueue:
                 )
             roster_export_path = target_dir / f"{month_short}月{task['city']}发薪名单与方案判定.xlsx"
 
-            result = run_fulltime_calculation(
+            calc_kwargs = dict(
                 city=task["city"],
                 month=task["month"],
                 template_path=tpl_path,
@@ -995,6 +1445,10 @@ class FulltimePayrollQueue:
                 log_cb=lambda msg, lvl="INFO": self._append_log(task, msg, lvl),
                 progress_cb=lambda pct, msg: self._update_progress(task, 55 + int(pct * 40), msg),
             )
+            if run_fulltime_calculation is _ORIG_RUN_FULLTIME_CALC and process_pool_allowed():
+                result = run_fulltime_calculation_isolated(**calc_kwargs, stop_event=ev)
+            else:
+                result = run_fulltime_calculation(**calc_kwargs)
             task["timing"]["calc_seconds"] = round(time.monotonic() - t_calc, 1)
             task["timing"]["total_seconds"] = round(time.monotonic() - t_all, 1)
 
@@ -1011,13 +1465,37 @@ class FulltimePayrollQueue:
             )
             published_file = store.location(delivery_key, "fulltime_payroll") or (dest_folder / out_file.name)
 
-            # 工资表与 5 表发薪名单均已落盘：立即标记 100% 完成并开放下载，避免后台大备份拖慢进度条
+            # 同步收尾生成 4 项查账底表（独立子进程隔离内存，高速 CSV/XLSX 约 15~25s 落盘完毕后再标记 100% 完成）
+            self._update_progress(task, 96, "正在生成查账底表（配送账单 / 骑手考勤 / 运单详情 / 问题单）...")
+            t_backup = time.monotonic()
+            backups: list[dict[str, Any]] = []
+            try:
+                backup_kwargs = dict(
+                    owner=task["owner"],
+                    city=task["city"],
+                    month=task["month"],
+                    start=task["start"],
+                    end=task["end"],
+                    source_files={k: list(v) for k, v in source_files.items()},
+                    target_dir=Path(dest_folder),
+                    exclude_separation=bool(task.get("exclude_separation", True)),
+                    log_cb=lambda msg, lvl="INFO": self._append_log(task, msg, lvl),
+                )
+                if generate_monthly_audit_backups is _ORIG_AUDIT_BACKUP and process_pool_allowed():
+                    backups = generate_monthly_audit_backups_isolated(**backup_kwargs)
+                else:
+                    backups = generate_monthly_audit_backups(**backup_kwargs)
+            except Exception as _bk_exc:
+                self._append_log(task, f"查账底表生成异常（不影响工资表）：{_bk_exc}", "WARN")
+            task["timing"]["backup_seconds"] = round(time.monotonic() - t_backup, 1)
+            task["timing"]["total_seconds"] = round(time.monotonic() - t_all, 1)
+
             task["status"] = "completed"
             task["progress"] = 100
             task["current_action"] = f"全职核算完成：{published_file.name}"
             task["finished_at"] = _now_iso()
             task["stats"] = result["stats"]
-            task["audit_backups"] = {}
+            task["audit_backups"] = backups
             task["output_dir"] = str(dest_folder)
             task["output_file"] = str(published_file)
             task["output_filename"] = published_file.name
@@ -1034,49 +1512,6 @@ class FulltimePayrollQueue:
                     "total_rows": result["stats"].get("roster_rows", 0),
                 }
             self._save(task)
-
-            # 后台异步生成 3 项整月清洗查账备份（不阻塞任务 100% 完成状态与下载）
-            task_id_snap = task["id"]
-            wid_snap = task["wid"]
-            owner_snap = task["owner"]
-            city_snap = task["city"]
-            month_snap = task["month"]
-            start_snap = task["start"]
-            end_snap = task["end"]
-            excl_sep_snap = bool(task.get("exclude_separation", True))
-            dest_dir_snap = Path(dest_folder)
-            src_files_snap = {k: list(v) for k, v in source_files.items()}
-
-            def _async_audit_backup() -> None:
-                try:
-                    backups = generate_monthly_audit_backups(
-                        owner=owner_snap,
-                        city=city_snap,
-                        month=month_snap,
-                        start=start_snap,
-                        end=end_snap,
-                        source_files=src_files_snap,
-                        target_dir=dest_dir_snap,
-                        exclude_separation=excl_sep_snap,
-                    )
-                    if backups:
-                        with self._db() as conn:
-                            row = conn.execute(
-                                "SELECT body FROM fulltime_tasks WHERE id=? AND wid=?",
-                                (task_id_snap, wid_snap),
-                            ).fetchone()
-                            if row:
-                                latest = json.loads(row[0])
-                                latest["audit_backups"] = backups
-                                self._save(latest)
-                except Exception:
-                    pass
-
-            threading.Thread(
-                target=_async_audit_backup,
-                name=f"ft-backup-{task_id_snap[:8]}",
-                daemon=True,
-            ).start()
         except Exception as exc:
             self._mark_task_failed(task, exc)
 

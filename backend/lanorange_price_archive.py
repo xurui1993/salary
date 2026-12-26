@@ -51,10 +51,9 @@ def _month_to_date_range(month: str) -> tuple[str, str, str]:
         except ValueError:
             pass
     today = dt.date.today()
-    first_of_this = today.replace(day=1)
-    prev_last = first_of_this - dt.timedelta(days=1)
-    norm_month = f'{prev_last.year:04d}-{prev_last.month:02d}'
-    return norm_month, f'{norm_month}-01', prev_last.isoformat()
+    last_day = calendar.monthrange(today.year, today.month)[1]
+    norm_month = f'{today.year:04d}-{today.month:02d}'
+    return norm_month, f'{norm_month}-01', f'{norm_month}-{last_day:02d}'
 
 
 def _build_query_params(

@@ -68,6 +68,11 @@ function mergeSettlementCycles(...groups: Array<readonly string[] | undefined>):
   return result;
 }
 
+function defaultCurrentMonth(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
 function defaultPrevMonth(): string {
   const now = new Date();
   const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
@@ -84,7 +89,7 @@ function formatPrice(val: number | string | null | undefined): string {
 }
 
 export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanelProps) {
-  const [month, setMonth] = useState(defaultPrevMonth);
+  const [month, setMonth] = useState(defaultCurrentMonth);
   const [cityId, setCityId] = useState('');
   const [projectCode, setProjectCode] = useState('');
   const [settlementCycle, setSettlementCycle] = useState('');
@@ -137,6 +142,7 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
         projectCode?: string;
         settlementCycle?: string;
         keyword?: string;
+        fallbackToPrevMonth?: boolean;
       },
     ) => {
       setLoading(true);
@@ -149,29 +155,47 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
         const cycle = overrides?.settlementCycle ?? settlementCycle;
         const kw = overrides?.keyword ?? keyword;
 
-        const qs = new URLSearchParams();
-        if (m) qs.set('month', m);
-        if (cid) qs.set('city_id', cid);
-        if (pcode) qs.set('project_code', pcode);
-        if (cycle) qs.set('settlement_cycle', cycle);
-        if (kw.trim()) qs.set('keyword', kw.trim());
-        qs.set('page', String(targetPage));
-        qs.set('page_size', String(targetSize));
+        const fetchPage = async (targetMonth: string) => {
+          const qs = new URLSearchParams();
+          if (targetMonth) qs.set('month', targetMonth);
+          if (cid) qs.set('city_id', cid);
+          if (pcode) qs.set('project_code', pcode);
+          if (cycle) qs.set('settlement_cycle', cycle);
+          if (kw.trim()) qs.set('keyword', kw.trim());
+          qs.set('page', String(targetPage));
+          qs.set('page_size', String(targetSize));
 
-        const res = await apiFetch(`/api/parttime/price-archive/list?${qs.toString()}`, {
-          cache: 'no-store',
-        });
-        if (res.status === 401) {
-          setNeedsAuth(true);
-          const errData = await res.json().catch(() => ({}));
-          setError(typeof errData.detail === 'string' ? errData.detail : '蓝橙登录已失效，请先完成登录');
-          setItems([]);
-          setTotal(0);
-          return;
-        }
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          throw new Error(typeof data.detail === 'string' ? data.detail : '查询兼职价格档案失败');
+          const res = await apiFetch(`/api/parttime/price-archive/list?${qs.toString()}`, {
+            cache: 'no-store',
+          });
+          if (res.status === 401) {
+            setNeedsAuth(true);
+            const errData = await res.json().catch(() => ({}));
+            setError(typeof errData.detail === 'string' ? errData.detail : '蓝橙登录已失效，请先完成登录');
+            setItems([]);
+            setTotal(0);
+            return null;
+          }
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(typeof data.detail === 'string' ? data.detail : '查询兼职价格档案失败');
+          }
+          return data;
+        };
+
+        let data = await fetchPage(m);
+        if (!data) return;
+
+        if (
+          overrides?.fallbackToPrevMonth &&
+          Number(data.total || 0) === 0 &&
+          m === defaultCurrentMonth()
+        ) {
+          const prevMonth = defaultPrevMonth();
+          const prevData = await fetchPage(prevMonth);
+          if (!prevData) return;
+          setMonth(prevMonth);
+          data = prevData;
         }
         const nextItems: PriceArchiveItem[] = Array.isArray(data.items) ? data.items : [];
         setItems(nextItems);
@@ -200,7 +224,7 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
     if (!active) return;
     void loadOptions();
     if (!loadedOnceRef.current) {
-      void loadList(1, pageSize);
+      void loadList(1, pageSize, { month: defaultCurrentMonth(), fallbackToPrevMonth: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
@@ -212,7 +236,7 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
   };
 
   const handleReset = () => {
-    const defMonth = defaultPrevMonth();
+    const defMonth = defaultCurrentMonth();
     setMonth(defMonth);
     setCityId('');
     setProjectCode('');
@@ -225,6 +249,7 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
       projectCode: '',
       settlementCycle: '',
       keyword: '',
+      fallbackToPrevMonth: true,
     });
   };
 
@@ -565,12 +590,7 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
                             <span className="pa-muted">—</span>
                           )}
                         </td>
-                        <td className="is-num tabular-nums">
-                          <span className="pa-price-pill">
-                            <small>¥</small>
-                            {formatPrice(row.price)}
-                          </span>
-                        </td>
+                        <td className="is-num tabular-nums">{formatPrice(row.price)}</td>
                         <td>
                           <span className="pa-cycle-tag">{row.settlementCycle || '—'}</span>
                         </td>

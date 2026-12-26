@@ -1024,8 +1024,11 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             if error:
                 entry["error"] = error
             if staged is not None:
-                entry["files"] = [info for info in staged
-                                  if not info.get("record_hidden") and _item_key(info) == _item_key(value)]
+                visible_files = [info for info in staged
+                                 if not info.get("record_hidden") and _item_key(info) == _item_key(value)]
+                if not visible_files:
+                    visible_files = [info for info in staged if _item_key(info) == _item_key(value)]
+                entry["files"] = visible_files
             values.append(entry)
         return values
 
@@ -1418,7 +1421,6 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
     if 'xiaoxiang_abnormal_followup' in selected:
         from concurrent.futures import ThreadPoolExecutor, as_completed
         from binding_sources_http import BindingSources
-        from lanorange_mdr_catalog import source_directory as mdr_source_directory
         from lanorange_mdr_download import collect as mdr_collect
         from xiaoxiang_abnormal_followup import generate_xiaoxiang_abnormal_followup
         from xiaoxiang_board import generate_rider_daily, generate_rider_daily_range
@@ -2184,13 +2186,16 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                         for kind in job['order_selected']:
                             if kind == 'problem':
                                 paths = problem_paths(job['generated'], job['city'])
-                                for role, key in (('problem_detail', 'detail'),
-                                                  ('problem_summary', 'summary')):
-                                    staged.append(publish(
-                                        paths[key], job['output'],
-                                        {**item(job['city'], kind), 'artifact_role': role, 'pre_formatted': True,
-                                         **({'skip_excel_format': True} if role == 'problem_detail' else {}),
-                                         'filename': _problem_deliverable_filename(job['city'], job['plan'].start, job['plan'].end, role)}))
+                                is_payroll_internal = bool(config.get('_payroll_child_internal'))
+                                if (not is_payroll_internal) or bool(config.get('_payroll_include_problem_detail')):
+                                    for role, key in (('problem_detail', 'detail'),
+                                                      ('problem_summary', 'summary')):
+                                        staged.append(publish(
+                                            paths[key], job['output'],
+                                            {**item(job['city'], kind), 'artifact_role': role, 'pre_formatted': True,
+                                             **({'record_hidden': True} if is_payroll_internal else {}),
+                                             **({'skip_excel_format': True} if role == 'problem_detail' else {}),
+                                             'filename': _problem_deliverable_filename(job['city'], job['plan'].start, job['plan'].end, role)}))
                                 staged.append(publish(
                                     paths['csv'], job['output'],
                                     {**item(job['city'], kind), 'record_hidden': True, 'pre_formatted': True}))
@@ -2245,7 +2250,8 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                             directory.mkdir(parents=True, exist_ok=True)
                             context.update(raw=directory, kind='payment_binding')
                             binding_plan = SimpleNamespace(city=city, agency_id=plan.agency_id,
-                                                           start=first, end=last, month=month)
+                                                           start=first, end=last, month=month,
+                                                           allow_rider_detail_cache=True)
                             # Authenticate external dependencies before submitting Fengshen exports.
                             materials = config.get('resume_binding_materials', {}).get(city + '|' + month)
                             if materials:
@@ -2542,9 +2548,14 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                             generated.mkdir(exist_ok=True)
                             separation_include = separation_filter.filter_direction(config)
                             selected_kinds = {DATASETS[k] for k in order_selected}
+                            payroll_internal = bool(config.get('_payroll_child_internal'))
+                            include_problem_detail = bool(config.get('_payroll_include_problem_detail'))
+                            export_all_city_send = bool(config.get('_payroll_export_all_city_send'))
                             fut = order_pool.submit(
                                 pipeline.finish_and_generate,
                                 generated, selected_kinds, separation_include, issue_rules_for_city,
+                                problem_csv_only=payroll_internal and not include_problem_detail,
+                                export_all_city_send=export_all_city_send,
                             )
                             order_jobs.append({
                                 "city": city, "raw": raw, "output": output, "generated": generated,
@@ -2598,7 +2609,8 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                     selected_kinds={DATASETS[k] for k in order_selected},
                                     separation_include=separation_include,
                                     issue_rules=issue_rules_for_city,
-                                    problem_csv_only=bool(config.get('_payroll_child_internal')),
+                                    problem_csv_only=bool(config.get('_payroll_child_internal')) and not bool(config.get('_payroll_include_problem_detail')),
+                                    export_all_city_send=bool(config.get('_payroll_export_all_city_send')),
                                     **({"prepared_slices": prepared} if prepared is not None else {}))
                             if pipeline is not None:
                                 pipeline.complete()
@@ -2613,12 +2625,14 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                             for kind in order_selected:
                                 if kind == "problem":
                                     paths = problem_paths(generated, city)
-                                    if not config.get('_payroll_child_internal'):
+                                    is_payroll_internal = bool(config.get('_payroll_child_internal'))
+                                    if (not is_payroll_internal) or bool(config.get('_payroll_include_problem_detail')):
                                         for role, key in (("problem_detail", "detail"),
                                                           ("problem_summary", "summary")):
                                             staged.append(publish(
                                                 paths[key], output,
                                                 {**item(city, kind), "artifact_role": role, "pre_formatted": True,
+                                                 **({"record_hidden": True} if is_payroll_internal else {}),
                                                  **({"skip_excel_format": True} if role == "problem_detail" else {}),
                                                  "filename": _problem_deliverable_filename(city, plan.start, plan.end, role)}))
                                     # Payroll reads the original eight-column CSV; it is not a user deliverable.

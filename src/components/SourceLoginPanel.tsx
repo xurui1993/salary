@@ -316,8 +316,8 @@ export function SourceLoginPanel({
         }
       } catch {
         if (disposed) return;
-        if (attempt < 3) {
-          retryTimer = setTimeout(() => void loadQr(attempt + 1), 550);
+        if (attempt < 5) {
+          retryTimer = setTimeout(() => void loadQr(attempt + 1), 250);
           return;
         }
         setQr({

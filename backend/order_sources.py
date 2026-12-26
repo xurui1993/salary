@@ -355,7 +355,7 @@ def prepare_order_slice(download, raw, plan, start, end, include_violations, *, 
 @measured("finalize_seconds")
 def prepare_order_files(downloads, raw, inputs, plan, batches, selected_kinds=None, *,
                         prepared_slices=None, separation_include=None, issue_rules=None,
-                        problem_csv_only=False):
+                        problem_csv_only=False, export_all_city_send=False):
     from fengshen_orders import OrderRequest
     from order_dates import natural_dates
     if isinstance(selected_kinds, str):
@@ -406,6 +406,12 @@ def prepare_order_files(downloads, raw, inputs, plan, batches, selected_kinds=No
     kinds = cleaner.run(issue_types(plan.city) if include_violations else ["欺诈单"])
     service_excluded_rows = len(penalties) - len(cleaner.bad_unit_data)
     service_rows = len(penalties)
+    if export_all_city_send and "配送标品" in orders.columns:
+        keep_cols = [c for c in ("运单id", "配送标品", "订单距离(km)", "欺诈是否成立") if c in orders.columns]
+        ac_mask = orders["配送标品"].astype(str).str.contains("全城送", na=False)
+        ac_frame = orders.loc[ac_mask, keep_cols]
+        if not ac_frame.empty:
+            write_order_csv(ac_frame, Path(inputs) / (plan.city + "-全城送运单_auto.csv"))
     del orders, penalties
     cleaner.waybill_data = None
     cleaner.bad_unit_data = None

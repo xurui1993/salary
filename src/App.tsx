@@ -219,6 +219,10 @@ export default function App() {
           }
         }
         onAuthenticated={next => {
+          try {
+            sessionStorage.removeItem('wb_platform_auth_cache_v1');
+            sessionStorage.removeItem('payroll_queue_focus_id');
+          } catch {}
           if (next?.global_config) {
             setGlobalWorkbenchConfig(next.global_config);
           }
@@ -790,7 +794,7 @@ function AuthenticatedWorkbench({
   const [lastRiderSourcesOutput, setLastRiderSourcesOutput] = useState<string | null>(null);
   const [lastShangyiOutput, setLastShangyiOutput] = useState<string | null>(null);
   const [lastOutputFolder, setLastOutputFolder] = useState<string | null>(() => {
-    try { return localStorage.getItem("lastOutputFolder") || null; } catch { return null; }
+    try { return localStorage.getItem(`lastOutputFolder_${workspaceId}`) || null; } catch { return null; }
   });
   const [lastRunResult, setLastRunResult] = useState<RunResult | null>(null);
   useEffect(() => {
@@ -804,7 +808,7 @@ function AuthenticatedWorkbench({
         if (response.ok && !stopped) {
           const value = await response.json();
           setPayrollPreparation(value);
-          if (value.result?.output) { setLastOutputFolder(value.result.output); try { localStorage.setItem('lastOutputFolder', value.result.output); } catch {} }
+          if (value.result?.output) { setLastOutputFolder(value.result.output); try { localStorage.setItem(`lastOutputFolder_${workspaceId}`, value.result.output); } catch {} }
           if (!['preparing', 'calculating', 'stopping'].includes(value.status)) return;
         }
       } catch { /* Preserve the last known state while the network reconnects. */ }
@@ -2088,7 +2092,7 @@ function AuthenticatedWorkbench({
                   if (data.out_file) {
                     if (targetAction === "core") {
                       setLastOutputFolder(data.out_file);
-                      try { localStorage.setItem("lastOutputFolder", data.out_file); } catch {}
+                      try { localStorage.setItem(`lastOutputFolder_${workspaceId}`, data.out_file); } catch {}
                     } else if (riderDownload) {
                       setLastRiderSourcesOutput(data.out_file);
                     } else if (shangyiDownload) {
@@ -2251,6 +2255,10 @@ function AuthenticatedWorkbench({
                     onSwitchWorkspace={async targetWid => {
                       try {
                         const updated = await switchInspectWorkspace(targetWid);
+                        try {
+                          sessionStorage.removeItem('wb_platform_auth_cache_v1');
+                          sessionStorage.removeItem('payroll_queue_focus_id');
+                        } catch {}
                         onSessionUpdate(updated);
                         showToast(
                           targetWid
@@ -2264,6 +2272,10 @@ function AuthenticatedWorkbench({
                     }}
                     onSwitchAccount={async payload => {
                       const updated = await loginWorkspaceAccount(payload);
+                      try {
+                        sessionStorage.removeItem('wb_platform_auth_cache_v1');
+                        sessionStorage.removeItem('payroll_queue_focus_id');
+                      } catch {}
                       onSessionUpdate(updated);
                       showToast(
                         `已切换至账号：${updated.user?.display_name || payload.username}`,
@@ -2272,10 +2284,18 @@ function AuthenticatedWorkbench({
                     }}
                     onSwitchToHost={async () => {
                       const updated = await switchToHostAdmin();
+                      try {
+                        sessionStorage.removeItem('wb_platform_auth_cache_v1');
+                        sessionStorage.removeItem('payroll_queue_focus_id');
+                      } catch {}
                       onSessionUpdate(updated);
                       showToast('已一键切回主机管理员身份', 'success');
                     }}
                     onLogout={async () => {
+                      try {
+                        sessionStorage.removeItem('wb_platform_auth_cache_v1');
+                        sessionStorage.removeItem('payroll_queue_focus_id');
+                      } catch {}
                       await logoutWorkspaceAccount();
                       await onRefreshSession();
                     }}
@@ -2293,6 +2313,10 @@ function AuthenticatedWorkbench({
               onSwitchWorkspace={targetWid => {
                 void switchInspectWorkspace(targetWid)
                   .then(updated => {
+                    try {
+                      sessionStorage.removeItem('wb_platform_auth_cache_v1');
+                      sessionStorage.removeItem('payroll_queue_focus_id');
+                    } catch {}
                     onSessionUpdate(updated);
                     showToast(
                       targetWid
@@ -2307,6 +2331,10 @@ function AuthenticatedWorkbench({
               }}
               onExitInspect={() => {
                 void switchInspectWorkspace('').then(updated => {
+                  try {
+                    sessionStorage.removeItem('wb_platform_auth_cache_v1');
+                    sessionStorage.removeItem('payroll_queue_focus_id');
+                  } catch {}
                   onSessionUpdate(updated);
                   showToast('已退出巡检，返回管理员主空间', 'info');
                 });

@@ -7316,29 +7316,61 @@
 .ra-table td.ra-sticky-col-1 {
   position: sticky;
   left: 0;
-  min-width: 96px;
-  width: 96px;
+  min-width: 92px;
+  width: 92px;
+  max-width: 92px;
 }
 
 .ra-table th.ra-sticky-col-2,
 .ra-table td.ra-sticky-col-2 {
   position: sticky;
-  left: 96px;
-  min-width: 82px;
-  width: 82px;
+  left: 92px;
+  min-width: 76px;
+  width: 76px;
+  max-width: 76px;
+}
+
+.ra-table th.ra-sticky-col-3,
+.ra-table td.ra-sticky-col-3 {
+  position: sticky;
+  left: 168px;
+  min-width: 164px;
+  width: 164px;
+  max-width: 164px;
+}
+
+.ra-table th.ra-sticky-col-4,
+.ra-table td.ra-sticky-col-4 {
+  position: sticky;
+  left: 332px;
+  min-width: 88px;
+  width: 88px;
+  max-width: 88px;
   border-right: 1px solid var(--wbx-border);
   box-shadow: 5px 0 12px -7px rgba(15, 23, 42, 0.14);
 }
 
 .ra-table thead th.ra-sticky-col-1,
-.ra-table thead th.ra-sticky-col-2 {
+.ra-table thead th.ra-sticky-col-2,
+.ra-table thead th.ra-sticky-col-3,
+.ra-table thead th.ra-sticky-col-4 {
   z-index: 4;
   background: var(--wbx-surface-subtle);
 }
 
 .ra-table tbody td.ra-sticky-col-1,
-.ra-table tbody td.ra-sticky-col-2 {
+.ra-table tbody td.ra-sticky-col-2,
+.ra-table tbody td.ra-sticky-col-3,
+.ra-table tbody td.ra-sticky-col-4 {
   z-index: 1;
+  background: var(--wbx-surface);
+}
+
+.ra-table tbody tr:hover td.ra-sticky-col-1,
+.ra-table tbody tr:hover td.ra-sticky-col-2,
+.ra-table tbody tr:hover td.ra-sticky-col-3,
+.ra-table tbody tr:hover td.ra-sticky-col-4 {
+  background: var(--wbx-surface-hover);
 }
 
 .ra-cell-nowrap {

@@ -92,11 +92,13 @@ def _read_frame(stream, checkpoint=None):
 
 class PreparedSlices:
     """Keep receipts, not decoded frames, until one source kind is needed."""
-    def __init__(self, references, include_violations, checkpoint=lambda: None, timings=None):
+    def __init__(self, references, include_violations, checkpoint=lambda: None, timings=None,
+                 *, verify_hashes=True):
         self.references = references
         self.include_violations = include_violations
         self.checkpoint = checkpoint
         self.timings = timings if timings is not None else {}
+        self.verify_hashes = bool(verify_hashes)
 
     def __len__(self):
         return len(self.references)
@@ -108,7 +110,7 @@ class PreparedSlices:
         self.checkpoint()
         started = time.perf_counter()
         path = ref["files"][kind]
-        if file_hash(path) != ref["hashes"][kind]:
+        if self.verify_hashes and file_hash(path) != ref["hashes"][kind]:
             raise BillCollectionError("本地预处理文件完整性校验失败")
         try:
             return load_frame(path, checkpoint=self.checkpoint)
@@ -154,7 +156,8 @@ def dump_frame(frame, path):
     if path.suffix.lower() == ".parquet":
         try:
             import polars as pl
-            _pandas_to_polars(frame).write_parquet(path, compression="zstd")
+            # 临时预处理分片在任务结束后即清理，使用 lz4 压缩兼顾极速读写与低内存占用（完整保留全部 73 列）
+            _pandas_to_polars(frame).write_parquet(path, compression="lz4")
             return
         except Exception:
             # Keep the old transport when arbitrary Python objects cannot be
@@ -429,14 +432,17 @@ def _cached_prepare(cache_path, today, plan_data, include_violations, spool):
 @worker_measurements
 def _worker_generate_deliverables(references, downloads, raw, generated, plan_data, batches,
                                   selected_kinds, separation_include, issue_rules,
-                                  include_violations, cancel_path):
+                                  include_violations, cancel_path,
+                                  problem_csv_only=False, export_all_city_send=False):
     from order_sources import prepare_order_files
     def checkpoint():
         if Path(cancel_path).exists():
             raise BillCollectionError("任务已取消")
     checkpoint()
     worker_timings = {}
-    prepared = PreparedSlices(references, include_violations, checkpoint, {"timings": worker_timings})
+    # finish_and_generate 在派发前已通过 load_prepared() 完成全部分片 SHA-256 校验，此处免重复全盘哈希
+    prepared = PreparedSlices(references, include_violations, checkpoint, {"timings": worker_timings},
+                              verify_hashes=False)
     plan = SimpleNamespace(**plan_data)
     result = prepare_order_files(
         downloads, Path(raw), Path(generated), plan, batches,
@@ -444,6 +450,8 @@ def _worker_generate_deliverables(references, downloads, raw, generated, plan_da
         separation_include=separation_include,
         issue_rules=issue_rules,
         prepared_slices=prepared,
+        problem_csv_only=problem_csv_only,
+        export_all_city_send=export_all_city_send,
     )
     return {"result": result, "load_seconds": prepared.timings.get("load_seconds", 0.0)}
 
@@ -567,7 +575,12 @@ class OrderPipeline:
         total_days = len(_days(self.plan.start, self.plan.end))
         desired_workers = max(len(segments), 3 if total_days >= 4 else 1)
         workers = max(1, min(6, desired_workers, max(2, ((os.cpu_count() or 4) * 3) // 4)))
-        executor = ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"))
+        from payroll_fast_sheets import boost_worker_process_performance
+        executor = ProcessPoolExecutor(
+            max_workers=workers,
+            mp_context=multiprocessing.get_context("spawn"),
+            initializer=boost_worker_process_performance,
+        )
         self._executor = executor
         platform = []
         cached_batches = 0
@@ -679,7 +692,8 @@ class OrderPipeline:
         self.finalize_started = time.perf_counter()
         return self.downloads, prepared, [(value["start"], value["end"]) for value in self.downloads]
 
-    def finish_and_generate(self, generated, selected_kinds, separation_include, issue_rules):
+    def finish_and_generate(self, generated, selected_kinds, separation_include, issue_rules,
+                            *, problem_csv_only=False, export_all_city_send=False):
         self.progress = lambda _: None
         executor = self._executor
         try:
@@ -694,6 +708,7 @@ class OrderPipeline:
                 self.references, self.downloads, str(self.raw), str(generated),
                 vars(self.plan), batches, selected_kinds, separation_include,
                 issue_rules, self.include_violations, str(self.cancel_path),
+                problem_csv_only, export_all_city_send,
             )
             outcome = self._wait(gen_future)
             self.metrics["load_seconds"] = outcome.get("load_seconds", 0.0)

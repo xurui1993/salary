@@ -9,6 +9,8 @@ import zipfile
 
 NS='http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 REL='http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+ET.register_namespace('',NS)
+ET.register_namespace('r',REL)
 TEMPLATE=Path(__file__).with_name('assets')/'daily_prices_template.xlsx'
 HEADERS=['结算模式','日期','城市名称','片区名称','站点名称','骑手姓名','身份证号','价格']
 

@@ -76,8 +76,8 @@ class TestLanorangeRiderArchive(unittest.TestCase):
 
     def test_build_batch_export_workbook_has_exact_16_columns(self):
         expected_headers = [
-            "项目", "城市", "站点", "骑手ID", "姓名", "身份证号", "手机号",
-            "入职日期", "招聘来源", "在职状态", "骑手类型", "是否寒暑假工",
+            "项目", "城市", "站点", "姓名", "骑手ID", "身份证号", "手机号",
+            "在职状态", "入职日期", "招聘来源", "骑手类型", "是否寒暑假工",
             "推荐人身份证号", "推荐人/招聘人", "离职日期", "解除合作类别",
         ]
         self.assertEqual([h for h, _, _ in EXPORT_COLUMNS], expected_headers)
@@ -109,7 +109,8 @@ class TestLanorangeRiderArchive(unittest.TestCase):
         ws = wb["骑手档案查询结果"]
         actual_headers = [ws.cell(row=1, column=i).value for i in range(1, 17)]
         self.assertEqual(actual_headers, expected_headers)
-        self.assertEqual(ws.cell(row=2, column=4).value, "10086")
+        self.assertEqual(ws.cell(row=2, column=4).value, "张三")
+        self.assertEqual(ws.cell(row=2, column=5).value, "10086")
         self.assertEqual(ws.cell(row=2, column=12).value, "否")
         self.assertEqual(wb["未命中名单"].cell(row=2, column=1).value, "查无此人")
 

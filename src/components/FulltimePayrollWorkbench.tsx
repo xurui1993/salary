@@ -184,7 +184,43 @@ export interface FulltimeMaterialItem {
   file_id?: string;
 }
 
-export interface FulltimeTaskItem {
+export interface FulltimeLiveRefreshRun {
+  id: string;
+  status: 'running' | 'completed' | 'error';
+  progress: number;
+  stage?: string;
+  targets?: string[];
+  created_at?: string;
+  started_ts?: number;
+  finished_at?: string;
+  elapsed_seconds?: number;
+  message?: string;
+  logs?: Array<{ time?: string; level?: string; text?: string }>;
+  result?: {
+    date_suffix?: string;
+    summary?: string;
+    refreshed_sheets?: Record<string, number>;
+    renamed_sheets?: Record<string, string>;
+    abnormal_summary?: {
+      latest_date_n?: string | null;
+      updated_rows?: number;
+      exit_refreshed?: boolean;
+      counts?: {
+        abnormal_no_exit?: number;
+        abnormal_with_exit?: number;
+        normal?: number;
+      };
+    } | null;
+    timing?: {
+      fetch_seconds?: number;
+      write_seconds?: number;
+      total_seconds?: number;
+      per_target_seconds?: Record<string, number>;
+    };
+  } | null;
+}
+
+interface FulltimeTaskItem {
   id: string;
   project: string;
   city: string;
@@ -215,6 +251,7 @@ export interface FulltimeTaskItem {
     targets?: string[];
     summary: string;
   }>;
+  live_refresh_runs?: FulltimeLiveRefreshRun[];
   salary_plan_info?: {
     time?: string;
     filename?: string;
@@ -235,13 +272,32 @@ export interface FulltimeTaskItem {
     roster_rows?: number;
     bill_total_orders?: number;
     delivery_valid_orders?: number;
+    delivery_late_orders?: number;
     excluded_zero_bill_riders?: number;
     cross_riders?: number;
     merged_cross_days?: number;
     orders?: number;
     distance_matched?: number;
+    walmart_subsidy_rows?: number;
+    walmart_subsidy_fraud_excluded?: number;
+    walmart_subsidy_stores?: number;
+    walmart_subsidy_riders?: number;
+    abnormal_latest_date_n?: string;
+    abnormal_counts?: {
+      normal?: number;
+      abnormal_with_exit?: number;
+      abnormal_no_exit?: number;
+      with_remark?: number;
+    };
     written_sheets?: Record<string, number>;
   } | null;
+  audit_backups?: Array<{
+    key?: string;
+    filename?: string;
+    path?: string;
+    total_rows?: number;
+    files?: string[];
+  }> | Record<string, unknown>;
   output_dir?: string;
   output_file?: string;
   output_filename?: string;
@@ -381,7 +437,7 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
   const [toast, setToast] = useState<{ text: string; tone: 'success' | 'error' | 'info' } | null>(null);
 
   const [detailTask, setDetailTask] = useState<FulltimeTaskItem | null>(null);
-  const [detailTab, setDetailTab] = useState<'activity' | 'review' | 'exclude'>('activity');
+  const [detailTab, setDetailTab] = useState<'activity' | 'review' | 'live-refresh' | 'exclude'>('activity');
   const [copiedId, setCopiedId] = useState(false);
   const [copiedLogs, setCopiedLogs] = useState(false);
   const [excluding, setExcluding] = useState(false);
@@ -403,9 +459,9 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
   const [importingPlan, setImportingPlan] = useState(false);
   const planFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [liveRefreshTask, setLiveRefreshTask] = useState<FulltimeTaskItem | null>(null);
   const [liveRefreshTargets, setLiveRefreshTargets] = useState<string[]>(() => LIVE_REFRESH_OPTIONS.map(o => o.key));
   const [refreshingLive, setRefreshingLive] = useState(false);
+  const [liveClockNow, setLiveClockNow] = useState(() => Date.now());
 
   const [uploadRefreshOpen, setUploadRefreshOpen] = useState(false);
   const [uploadRefreshCity, setUploadRefreshCity] = useState('');
@@ -498,12 +554,28 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
     void loadTasks(false, showTrash);
   }, [active, showTrash, loadTemplates, loadTasks]);
 
-  const hasRunning = useMemo(() => tasks.some(isTaskRunning), [tasks]);
+  const hasRunningLiveRefresh = useMemo(
+    () => tasks.some(t => (t.live_refresh_runs || []).some(r => r.status === 'running')),
+    [tasks],
+  );
+  const hasRunning = useMemo(
+    () => tasks.some(isTaskRunning) || hasRunningLiveRefresh,
+    [tasks, hasRunningLiveRefresh],
+  );
   useEffect(() => {
     if (!active || !hasRunning || showTrash) return;
     const timer = setInterval(() => void loadTasks(true, false), 1000);
     return () => clearInterval(timer);
   }, [active, hasRunning, showTrash, loadTasks]);
+
+  useEffect(() => {
+    if (!detailTask || detailTab !== 'live-refresh') return;
+    const running = (detailTask.live_refresh_runs || []).some(r => r.status === 'running');
+    if (!running) return;
+    setLiveClockNow(Date.now());
+    const t = setInterval(() => setLiveClockNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [detailTask, detailTab]);
 
   const templateMap = useMemo(() => {
     const map = new Map<string, FulltimeTemplateItem>();
@@ -715,27 +787,27 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
     }
   };
 
-  const handleConfirmLiveRefresh = async () => {
-    if (!liveRefreshTask) return;
+  const handleStartLiveRefresh = async (targetTask: FulltimeTaskItem) => {
     if (!liveRefreshTargets.length) {
       showToast('请至少勾选 1 项需要刷新的实时数据', 'error');
       return;
     }
     setRefreshingLive(true);
     try {
-      const res = await apiRef.current(`/api/fulltime/queue/${encodeURIComponent(liveRefreshTask.id)}/refresh-live`, {
+      const res = await apiRef.current(`/api/fulltime/queue/${encodeURIComponent(targetTask.id)}/refresh-live`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ targets: liveRefreshTargets }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.detail || '实时数据刷新失败');
-      showToast(data.message || '实时数据刷新完成', 'success');
-      if (data.task && detailTask?.id === liveRefreshTask.id) setDetailTask(data.task);
-      setLiveRefreshTask(null);
+      if (!res.ok) throw new Error(data.detail || '启动实时数据刷新失败');
+      showToast(data.message || '已启动后台实时数据刷新', 'info');
+      if (data.task && detailTask?.id === targetTask.id) {
+        setDetailTask(data.task);
+      }
       await loadTasks(true);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '实时数据刷新失败', 'error');
+      showToast(err instanceof Error ? err.message : '启动实时数据刷新失败', 'error');
     } finally {
       setRefreshingLive(false);
     }
@@ -1026,21 +1098,67 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
         document.body,
       )}
 
-      {/* 顶部发起全职核算卡片 */}
+      {/* 顶部发起全职核算卡片（紧凑两行工具条布局） */}
       <section className="wbx-card overflow-hidden">
-        {/* 头部：标题左对齐 + 主操作右对齐 */}
-        <div className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--wbx-border)]/80">
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] border border-[var(--wbx-primary-border)]/50">
-              <Users size={16} />
-            </span>
-            <div className="min-w-0">
-              <h2 className="text-[15px] font-semibold text-[var(--wbx-text)] leading-tight">
+        {/* 第 1 行：标题 + 结算月份（近 3 月）+ 选项开关 + 右侧操作按钮 */}
+        <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--wbx-border)]/75">
+          <div className="flex flex-wrap items-center gap-3 min-w-0">
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] border border-[var(--wbx-primary-border)]/50">
+                <Users size={14.5} />
+              </span>
+              <h2 className="text-[14px] font-semibold text-[var(--wbx-text)] leading-none">
                 全职薪资自动核算
               </h2>
-              <p className="text-[12px] text-[var(--wbx-text-muted)] mt-0.5 truncate">
-                淘宝闪购全员账单自动齐套，保留模板内置公式，自动排除 0 单骑手
-              </p>
+            </div>
+
+            <span className="hidden sm:inline-block h-4 w-px bg-[var(--wbx-border)]" aria-hidden="true" />
+
+            {/* 结算月份：仅显示近 2 个月分段按钮 */}
+            <div className="inline-flex items-center gap-1.5">
+              <span className="text-[12px] text-[var(--wbx-text-muted)] shrink-0">结算月份</span>
+              <div className="inline-flex items-center p-0.5 rounded-lg bg-[var(--wbx-surface-subtle)] border border-[var(--wbx-border)]/80">
+                {recentMonths.slice(0, 2).map(m => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setSelectedMonth(m)}
+                    className={`h-6.5 px-2.5 rounded-md text-[12px] tabular-nums transition ${
+                      selectedMonth === m
+                        ? 'bg-[var(--wbx-surface)] text-[var(--wbx-primary)] font-semibold shadow-2xs ring-1 ring-[var(--wbx-primary-border)]/60'
+                        : 'text-[var(--wbx-text-secondary)] hover:text-[var(--wbx-text)]'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <span className="hidden md:inline-block h-4 w-px bg-[var(--wbx-border)]" aria-hidden="true" />
+
+            <div className="flex items-center gap-3">
+              <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--wbx-text-secondary)] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={excludeSeparation}
+                  onChange={e => setExcludeSeparation(e.target.checked)}
+                  className="accent-[var(--wbx-primary)] h-3.5 w-3.5"
+                />
+                <span>排除取分离</span>
+              </label>
+              <label
+                className="inline-flex items-center gap-1.5 text-[12px] text-[var(--wbx-text-secondary)] cursor-pointer select-none"
+                title="勾选后跳过骑手支付绑定（无需商翼认证）"
+              >
+                <input
+                  type="checkbox"
+                  checked={skipPaymentBinding}
+                  onChange={e => setSkipPaymentBinding(e.target.checked)}
+                  className="accent-[var(--wbx-primary)] h-3.5 w-3.5"
+                />
+                <span>跳过支付绑定</span>
+              </label>
             </div>
           </div>
 
@@ -1054,20 +1172,20 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                 setUploadRefreshTargets(LIVE_REFRESH_OPTIONS.map(o => o.key));
                 setUploadRefreshOpen(true);
               }}
-              className="h-8 px-3 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-subtle)] text-[12.5px] font-medium text-[var(--wbx-text-secondary)] inline-flex items-center gap-1.5 transition"
+              className="h-7.5 px-2.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-subtle)] text-[12px] font-medium text-[var(--wbx-text-secondary)] inline-flex items-center gap-1.5 transition"
               title="上传本地已手工编辑的全职工资表，仅刷新实时底表与蓝橙离职备注"
             >
-              <RefreshCw size={13} />
+              <RefreshCw size={12.5} />
               <span>上传表刷新</span>
             </button>
             <button
               type="button"
               onClick={() => setTemplateModalOpen(true)}
-              className="h-8 px-3 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-subtle)] text-[12.5px] font-medium text-[var(--wbx-text-secondary)] inline-flex items-center gap-1.5 transition"
+              className="h-7.5 px-2.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] hover:bg-[var(--wbx-surface-subtle)] text-[12px] font-medium text-[var(--wbx-text-secondary)] inline-flex items-center gap-1.5 transition"
             >
-              <FileSpreadsheet size={13.5} />
+              <FileSpreadsheet size={13} />
               <span>全职模板</span>
-              <span className="px-1.5 py-0.2 rounded-full text-[11px] bg-[var(--wbx-surface-subtle)] text-[var(--wbx-text-muted)] tabular-nums">
+              <span className="px-1.5 rounded-full text-[11px] bg-[var(--wbx-surface-subtle)] text-[var(--wbx-text-muted)] tabular-nums">
                 {readyCities.length}
               </span>
             </button>
@@ -1075,123 +1193,66 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
               type="button"
               disabled={submitting || !selectedCities.length}
               onClick={handleSubmit}
-              className="h-8 px-4 rounded-lg bg-[var(--wbx-primary)] hover:opacity-95 disabled:opacity-45 text-white text-[12.5px] font-medium inline-flex items-center gap-1.5 shadow-xs transition"
+              className="h-7.5 px-3.5 rounded-lg bg-[var(--wbx-primary)] hover:opacity-95 disabled:opacity-45 text-white text-[12px] font-medium inline-flex items-center gap-1.5 shadow-xs transition"
             >
-              {submitting ? <Loader2 size={13.5} className="animate-spin" /> : <Play size={13.5} />}
+              {submitting ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />}
               <span>开始全职核算{selectedCities.length ? `（${selectedCities.length}城）` : ''}</span>
             </button>
           </div>
         </div>
 
-        {/* 中部：结算月份 + 核算城市双栏平衡排布 */}
-        <div className="px-5 py-3.5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          <div className="lg:col-span-4 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-[12px] font-medium text-[var(--wbx-text-muted)]">结算月份</span>
-              <span className="text-[11.5px] text-[var(--wbx-text-subtle)] tabular-nums">已选 {selectedMonth}</span>
-            </div>
-            <div className="grid grid-cols-4 gap-1.5">
-              {recentMonths.slice(0, 8).map(m => (
+        {/* 第 2 行：核算城市横向胶囊单行排布 + 右侧全选 */}
+        <div className="px-4 py-2 bg-[var(--wbx-surface-subtle)]/35 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            <span className="text-[12px] text-[var(--wbx-text-muted)] mr-1 shrink-0">
+              核算城市
+            </span>
+            {cityList.map(city => {
+              const tpl = templateMap.get(city);
+              const selected = selectedCities.includes(city);
+              return (
                 <button
-                  key={m}
+                  key={city}
                   type="button"
-                  onClick={() => setSelectedMonth(m)}
-                  className={`h-8 rounded-lg border text-[12.5px] tabular-nums transition ${
-                    selectedMonth === m
-                      ? 'border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] font-semibold shadow-2xs'
-                      : 'border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface-subtle)]'
+                  disabled={!tpl}
+                  onClick={() => toggleCity(city)}
+                  title={
+                    tpl
+                      ? `模板：${tpl.filename}`
+                      : '该城市尚未配置全职模板，请点击右上角「全职模板」上传'
+                  }
+                  className={`h-7 px-2.5 rounded-md border text-[12px] inline-flex items-center gap-1 transition ${
+                    !tpl
+                      ? 'border-dashed border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/60 text-[var(--wbx-text-subtle)] opacity-55 cursor-not-allowed'
+                      : selected
+                        ? 'border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] font-semibold shadow-2xs'
+                        : 'border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text)] hover:border-[var(--wbx-border-strong)] hover:bg-[var(--wbx-surface-subtle)]/60'
                   }`}
                 >
-                  {m}
+                  <span>{city}</span>
+                  {!tpl && <span className="text-[10px]">未配</span>}
                 </button>
-              ))}
-            </div>
+              );
+            })}
           </div>
 
-          <div className="lg:col-span-8 space-y-2 lg:border-l lg:border-[var(--wbx-border)]/70 lg:pl-5">
-            <div className="flex items-center justify-between">
-              <span className="text-[12px] font-medium text-[var(--wbx-text-muted)]">
-                核算城市
-                <span className="ml-1.5 text-[11.5px] text-[var(--wbx-text-subtle)] font-normal">
-                  （已配模板 {readyCities.length} 城{selectedCities.length ? ` · 已选 ${selectedCities.length} 城` : ''}）
-                </span>
+          <div className="flex items-center gap-2.5 shrink-0">
+            {selectedCities.length > 0 && (
+              <span className="text-[11.5px] text-[var(--wbx-text-subtle)] tabular-nums">
+                已选 {selectedCities.length}/{readyCities.length} 城
               </span>
-              <button
-                type="button"
-                disabled={!readyCities.length}
-                onClick={() =>
-                  setSelectedCities(selectedCities.length === readyCities.length ? [] : [...readyCities])
-                }
-                className="text-[12px] font-medium text-[var(--wbx-primary)] hover:underline disabled:opacity-40"
-              >
-                {selectedCities.length === readyCities.length && readyCities.length > 0 ? '清空选择' : '全选已配模板城市'}
-              </button>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {cityList.map(city => {
-                const tpl = templateMap.get(city);
-                const selected = selectedCities.includes(city);
-                return (
-                  <button
-                    key={city}
-                    type="button"
-                    disabled={!tpl}
-                    onClick={() => toggleCity(city)}
-                    title={
-                      tpl
-                        ? `模板：${tpl.filename}${tpl.uses_all_city_send ? '（含全城送订单优化）' : ''}`
-                        : '该城市尚未配置全职模板，请点击右上角「全职模板」上传'
-                    }
-                    className={`h-8 px-3 rounded-lg border text-[12.5px] inline-flex items-center gap-1.5 transition ${
-                      !tpl
-                        ? 'border-dashed border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/60 text-[var(--wbx-text-subtle)] opacity-55 cursor-not-allowed'
-                        : selected
-                          ? 'border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] font-semibold shadow-2xs'
-                          : 'border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-[var(--wbx-text)] hover:border-[var(--wbx-border-strong)] hover:bg-[var(--wbx-surface-subtle)]/50'
-                    }`}
-                  >
-                    <span>{city}</span>
-                    {tpl?.uses_all_city_send && (
-                      <span className="text-[10px] px-1.5 py-0.2 rounded bg-sky-100/90 text-sky-700 font-normal">全城送</span>
-                    )}
-                    {!tpl && <span className="text-[10px]">未配</span>}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-
-        {/* 底部选项栏：与兼职核算一致的轻量开关条 */}
-        <div className="px-5 py-2.5 bg-[var(--wbx-surface-subtle)]/55 border-t border-[var(--wbx-border)]/70 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-4 flex-wrap">
-            <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--wbx-text-secondary)] cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={excludeSeparation}
-                onChange={e => setExcludeSeparation(e.target.checked)}
-                className="accent-[var(--wbx-primary)] h-3.5 w-3.5"
-              />
-              <span>排除取分离</span>
-            </label>
-            <label
-              className="inline-flex items-center gap-1.5 text-[12px] text-[var(--wbx-text-secondary)] cursor-pointer select-none"
-              title="勾选后跳过骑手支付绑定（无需商翼认证）"
+            )}
+            <button
+              type="button"
+              disabled={!readyCities.length}
+              onClick={() =>
+                setSelectedCities(selectedCities.length === readyCities.length ? [] : [...readyCities])
+              }
+              className="text-[12px] font-medium text-[var(--wbx-primary)] hover:underline disabled:opacity-40"
             >
-              <input
-                type="checkbox"
-                checked={skipPaymentBinding}
-                onChange={e => setSkipPaymentBinding(e.target.checked)}
-                className="accent-[var(--wbx-primary)] h-3.5 w-3.5"
-              />
-              <span>跳过支付绑定</span>
-            </label>
+              {selectedCities.length === readyCities.length && readyCities.length > 0 ? '清空选择' : '全选已配模板城市'}
+            </button>
           </div>
-          <span className="text-[11.5px] text-[var(--wbx-text-muted)]">
-            {selectedCities.length
-              ? `即将核算：${selectedMonth} · ${selectedCities.slice(0, 5).join('、')}${selectedCities.length > 5 ? ` 等 ${selectedCities.length} 城` : ''}`
-              : '请选择至少 1 个已配模板的城市'}
-          </span>
         </div>
       </section>
 
@@ -1405,7 +1466,6 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                     </td>
                     <td className="pq-col-type">
                       <span className="pq-type-text is-fengshen">全职月结</span>
-                      {task.uses_all_city_send && <small className="pq-type-legacy">全城送</small>}
                     </td>
                     <td
                       className="pq-col-applicants tabular-nums"
@@ -1472,19 +1532,22 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                             <span>暂停</span>
                           </button>
                         )}
-                        {task.status === 'completed' && !showTrash && (
+                        {task.status === 'completed' && !showTrash && (() => {
+                          const isLiveRefreshingRow = (task.live_refresh_runs || []).some(r => r.status === 'running');
+                          return (
                           <>
                             <button
                               type="button"
                               onClick={() => {
                                 setLiveRefreshTargets(LIVE_REFRESH_OPTIONS.map(o => o.key));
-                                setLiveRefreshTask(task);
+                                setDetailTask(task);
+                                setDetailTab('live-refresh');
                               }}
-                              className="pq-op-mini-btn"
-                              title="一键刷新实时底表与蓝橙离职流程"
+                              className={`pq-op-mini-btn${isLiveRefreshingRow ? ' is-refreshing' : ''}`}
+                              title="打开详情「实时刷新」子页，勾选数据源并实时查看进度与日志"
                             >
-                              <RefreshCw size={11.5} aria-hidden="true" />
-                              <span>实时刷新</span>
+                              <RefreshCw size={11.5} className={isLiveRefreshingRow ? 'animate-spin' : ''} aria-hidden="true" />
+                              <span>{isLiveRefreshingRow ? '刷新中' : '实时刷新'}</span>
                             </button>
                             <button
                               type="button"
@@ -1534,7 +1597,8 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                               <span>下载</span>
                             </button>
                           </>
-                        )}
+                          );
+                        })()}
                         {(task.status === 'error' || task.status === 'interrupted') && !showTrash && (
                           <button
                             type="button"
@@ -1844,12 +1908,12 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                 </div>
               </dl>
 
-              {/* 三标签页：执行动态 / 复核摘要 / 问题单剔除 */}
+              {/* 四标签页：执行动态 / 复核摘要 / 实时刷新 / 问题单剔除 */}
               <div className="flex items-center gap-5 border-b border-[var(--wbx-border)] px-1">
                 <button
                   type="button"
                   onClick={() => setDetailTab('activity')}
-                  className={`pb-2.5 text-xs font-medium inline-flex items-center gap-1.5 border-b-2 transition ${
+                  className={`pb-2.5 text-xs font-medium inline-flex items-center gap-1.5 border-b-2 transition cursor-pointer ${
                     detailTab === 'activity'
                       ? 'border-[var(--wbx-primary)] text-[var(--wbx-primary)] font-semibold'
                       : 'border-transparent text-[var(--wbx-text-muted)] hover:text-[var(--wbx-text)]'
@@ -1864,7 +1928,7 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                 <button
                   type="button"
                   onClick={() => setDetailTab('review')}
-                  className={`pb-2.5 text-xs font-medium inline-flex items-center gap-1.5 border-b-2 transition ${
+                  className={`pb-2.5 text-xs font-medium inline-flex items-center gap-1.5 border-b-2 transition cursor-pointer ${
                     detailTab === 'review'
                       ? 'border-[var(--wbx-primary)] text-[var(--wbx-primary)] font-semibold'
                       : 'border-transparent text-[var(--wbx-text-muted)] hover:text-[var(--wbx-text)]'
@@ -1875,8 +1939,28 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                 </button>
                 <button
                   type="button"
+                  onClick={() => setDetailTab('live-refresh')}
+                  className={`pb-2.5 text-xs font-medium inline-flex items-center gap-1.5 border-b-2 transition cursor-pointer ${
+                    detailTab === 'live-refresh'
+                      ? 'border-[var(--wbx-primary)] text-[var(--wbx-primary)] font-semibold'
+                      : 'border-transparent text-[var(--wbx-text-muted)] hover:text-[var(--wbx-text)]'
+                  }`}
+                >
+                  <RefreshCw
+                    size={13}
+                    className={(detailTask.live_refresh_runs || []).some(r => r.status === 'running') ? 'animate-spin' : ''}
+                  />
+                  <span>实时刷新</span>
+                  {(detailTask.live_refresh_runs || []).length > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full text-[10.5px] bg-[var(--wbx-primary-soft)] text-[var(--wbx-primary)] tabular-nums">
+                      {(detailTask.live_refresh_runs || []).length}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
                   onClick={() => setDetailTab('exclude')}
-                  className={`pb-2.5 text-xs font-medium inline-flex items-center gap-1.5 border-b-2 transition ${
+                  className={`pb-2.5 text-xs font-medium inline-flex items-center gap-1.5 border-b-2 transition cursor-pointer ${
                     detailTab === 'exclude'
                       ? 'border-[var(--wbx-primary)] text-[var(--wbx-primary)] font-semibold'
                       : 'border-transparent text-[var(--wbx-text-muted)] hover:text-[var(--wbx-text)]'
@@ -2068,10 +2152,28 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                 </div>
               )}
 
-              {detailTab === 'review' && (
-                <div className="space-y-4">
+              {detailTab === 'review' && (() => {
+                const st = detailTask.stats;
+                const isSanyaAllCity = detailTask.city === '三亚';
+                const isShenzhenWalmart = detailTask.city === '深圳';
+                const summarySheetSet = new Set([
+                  '骑手账单调整明细',
+                  '配送所得表',
+                  '基本提成',
+                  '所有补贴',
+                  '所有扣款',
+                  '安全基金',
+                ]);
+                const allSheets = Object.entries(st?.written_sheets || {});
+                const summarySheets = allSheets.filter(([name]) => summarySheetSet.has(name));
+                const sourceSheets = allSheets.filter(([name]) => !summarySheetSet.has(name));
+                const auditList = Array.isArray(detailTask.audit_backups) ? detailTask.audit_backups : [];
+                const abn = st?.abnormal_counts;
+
+                return (
+                <div className="space-y-3.5">
                   {(detailTask.warnings || []).length > 0 && (
-                    <div className="p-3.5 rounded-xl border border-amber-200 bg-amber-50/80 space-y-1">
+                    <div className="p-3 rounded-xl border border-amber-200 bg-amber-50/80 space-y-1">
                       <div className="text-xs font-semibold text-amber-800 flex items-center gap-1.5">
                         <AlertTriangle size={13.5} />
                         <span>非核心资料缺失提醒（已继续生成工资表）</span>
@@ -2084,45 +2186,196 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                     </div>
                   )}
 
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                    <div className="p-3 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/60">
-                      <div className="text-[11px] text-[var(--wbx-text-muted)]">全员去重人数</div>
-                      <div className="text-base font-semibold text-[var(--wbx-text)] tabular-nums mt-0.5">
-                        {detailTask.stats?.riders ?? '—'} {detailTask.stats?.riders != null ? '人' : ''}
+                  {/* 顶部 4 格核心 KPI */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div className="p-3 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface)] shadow-2xs relative overflow-hidden">
+                      <div className="absolute inset-x-0 top-0 h-0.5 bg-[var(--wbx-primary)]/75" />
+                      <div className="text-[11px] font-medium text-[var(--wbx-text-muted)]">全员去重人数</div>
+                      <div className="text-[17px] font-bold text-[var(--wbx-text)] tabular-nums mt-1 leading-tight">
+                        {st?.riders != null ? st.riders.toLocaleString('zh-CN') : '—'}
+                        {st?.riders != null && <span className="text-[11.5px] font-normal text-[var(--wbx-text-muted)] ml-1">人</span>}
+                      </div>
+                      <div className="text-[11px] text-[var(--wbx-text-subtle)] tabular-nums mt-1">
+                        发薪名单 {st?.roster_rows != null ? `${st.roster_rows.toLocaleString('zh-CN')} 行` : '—'}
                       </div>
                     </div>
-                    <div className="p-3 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/60">
-                      <div className="text-[11px] text-[var(--wbx-text-muted)]">排除0单骑手</div>
-                      <div className="text-base font-semibold text-[var(--wbx-text)] tabular-nums mt-0.5">
-                        {detailTask.stats?.excluded_zero_bill_riders ?? '—'} {detailTask.stats?.excluded_zero_bill_riders != null ? '人' : ''}
+
+                    <div className="p-3 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface)] shadow-2xs relative overflow-hidden">
+                      <div className="absolute inset-x-0 top-0 h-0.5 bg-emerald-500/75" />
+                      <div className="text-[11px] font-medium text-[var(--wbx-text-muted)]">有效完成单</div>
+                      <div className="text-[17px] font-bold text-[var(--wbx-text)] tabular-nums mt-1 leading-tight">
+                        {st?.delivery_valid_orders != null ? st.delivery_valid_orders.toLocaleString('zh-CN') : '—'}
+                        {st?.delivery_valid_orders != null && <span className="text-[11.5px] font-normal text-[var(--wbx-text-muted)] ml-1">单</span>}
+                      </div>
+                      <div className="text-[11px] text-[var(--wbx-text-subtle)] tabular-nums mt-1">
+                        不准时 {st?.delivery_late_orders != null ? `${st.delivery_late_orders.toLocaleString('zh-CN')} 单` : '—'}
                       </div>
                     </div>
-                    <div className="p-3 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/60">
-                      <div className="text-[11px] text-[var(--wbx-text-muted)]">跨站出勤合并</div>
-                      <div className="text-base font-semibold text-[var(--wbx-text)] tabular-nums mt-0.5">
-                        {detailTask.stats?.merged_cross_days ?? '—'} {detailTask.stats?.merged_cross_days != null ? '条' : ''}
+
+                    <div className="p-3 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface)] shadow-2xs relative overflow-hidden">
+                      <div className="absolute inset-x-0 top-0 h-0.5 bg-slate-400/75" />
+                      <div className="text-[11px] font-medium text-[var(--wbx-text-muted)]">排除 0 单骑手</div>
+                      <div className="text-[17px] font-bold text-[var(--wbx-text)] tabular-nums mt-1 leading-tight">
+                        {st?.excluded_zero_bill_riders != null ? st.excluded_zero_bill_riders.toLocaleString('zh-CN') : '—'}
+                        {st?.excluded_zero_bill_riders != null && <span className="text-[11.5px] font-normal text-[var(--wbx-text-muted)] ml-1">人</span>}
+                      </div>
+                      <div className="text-[11px] text-[var(--wbx-text-subtle)] tabular-nums mt-1">
+                        跨站合并 {st?.cross_riders ?? 0} 人 / {st?.merged_cross_days ?? 0} 条
+                      </div>
+                    </div>
+
+                    <div className="p-3 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface)] shadow-2xs relative overflow-hidden">
+                      <div className="absolute inset-x-0 top-0 h-0.5 bg-amber-500/80" />
+                      <div className="text-[11px] font-medium text-[var(--wbx-text-muted)]">活跃异常预警</div>
+                      <div className="text-[17px] font-bold text-[var(--wbx-text)] tabular-nums mt-1 leading-tight">
+                        {abn?.abnormal_no_exit != null ? abn.abnormal_no_exit.toLocaleString('zh-CN') : '—'}
+                        {abn?.abnormal_no_exit != null && <span className="text-[11.5px] font-normal text-amber-700 ml-1">人无离职</span>}
+                      </div>
+                      <div className="text-[11px] text-[var(--wbx-text-subtle)] tabular-nums mt-1 truncate" title={st?.abnormal_latest_date_n ? `最新有单日 N=${st.abnormal_latest_date_n}` : ''}>
+                        有离职 {abn?.abnormal_with_exit ?? '—'} · 正常 {abn?.normal ?? '—'}
                       </div>
                     </div>
                   </div>
 
-                  {detailTask.stats?.written_sheets && (
-                    <div className="rounded-xl border border-[var(--wbx-border)] overflow-hidden">
-                      <div className="px-4 py-2.5 bg-[var(--wbx-surface-subtle)]/60 border-b border-[var(--wbx-border)] text-xs font-semibold text-[var(--wbx-text)]">
-                        各工作表写入行数核对（内置公式完整保留）
+                  {/* 仅三亚城市显示：全城送专属核算口径 */}
+                  {isSanyaAllCity && (
+                    <div className="px-4 py-2.5 rounded-xl border border-sky-200/90 bg-sky-50/70 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-sky-600 text-white text-[11px] font-semibold tracking-wide">
+                          全城送
+                        </span>
+                        <span className="text-xs font-medium text-sky-900">
+                          三亚全城送专属核算口径已生效（配送单筛选 + 运单距离回填）
+                        </span>
                       </div>
-                      <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 p-4 text-xs">
-                        {Object.entries(detailTask.stats.written_sheets).map(([sname, cnt]) => (
-                          <div key={sname} className="flex items-center justify-between py-1 border-b border-dashed border-[var(--wbx-border)]">
-                            <span className="text-[var(--wbx-text-secondary)]">{sname}</span>
-                            <span className="tabular-nums font-medium text-[var(--wbx-text)]">{cnt} 行</span>
-                          </div>
+                      <div className="flex items-center gap-3 text-xs text-sky-800 tabular-nums">
+                        {st?.orders != null && (
+                          <span>全城送单量 <strong className="font-semibold">{st.orders.toLocaleString('zh-CN')}</strong> 单</span>
+                        )}
+                        {st?.distance_matched != null && (
+                          <span>距离匹配 <strong className="font-semibold">{st.distance_matched.toLocaleString('zh-CN')}</strong> 条</span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 仅深圳城市显示：沃尔玛补贴专属核算口径 */}
+                  {isShenzhenWalmart && (
+                    <div className="px-4 py-2.5 rounded-xl border border-emerald-200/90 bg-emerald-50/70 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[11px] font-semibold tracking-wide">
+                          沃尔玛补贴
+                        </span>
+                        <span className="text-xs font-medium text-emerald-900">
+                          深圳沃尔玛补贴专属核算口径已生效（配送单已完成单筛选，门店名称以「沃尔玛」开头，已去重剔除欺诈单）
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-emerald-800 tabular-nums">
+                        <span>
+                          沃尔玛单量{' '}
+                          <strong className="font-semibold">
+                            {(st?.walmart_subsidy_rows ?? st?.written_sheets?.['沃尔玛补贴'] ?? 0).toLocaleString('zh-CN')}
+                          </strong>{' '}
+                          单
+                        </span>
+                        {st?.walmart_subsidy_stores != null && (
+                          <span>
+                            覆盖门店 <strong className="font-semibold">{st.walmart_subsidy_stores.toLocaleString('zh-CN')}</strong> 家
+                          </span>
+                        )}
+                        {st?.walmart_subsidy_riders != null && (
+                          <span>
+                            涉及骑手 <strong className="font-semibold">{st.walmart_subsidy_riders.toLocaleString('zh-CN')}</strong> 人
+                          </span>
+                        )}
+                        {(st?.walmart_subsidy_fraud_excluded ?? 0) > 0 && (
+                          <span>
+                            剔除欺诈单 <strong className="font-semibold">{st!.walmart_subsidy_fraud_excluded!.toLocaleString('zh-CN')}</strong> 单
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 各工作表写入行数核对：核算汇总表 vs 业务底表双栏分组 */}
+                  {allSheets.length > 0 && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div className="rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface)] overflow-hidden">
+                        <div className="px-3.5 py-2 bg-[var(--wbx-surface-subtle)]/70 border-b border-[var(--wbx-border)] flex items-center justify-between">
+                          <span className="text-xs font-semibold text-[var(--wbx-text)]">核算汇总表</span>
+                          <span className="text-[11px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200/80">
+                            内置公式完整保留
+                          </span>
+                        </div>
+                        <div className="divide-y divide-dashed divide-[var(--wbx-border)]/70 px-3.5 py-1">
+                          {summarySheets.map(([sname, cnt]) => (
+                            <div key={sname} className="flex items-center justify-between py-1.5 text-xs">
+                              <span className="text-[var(--wbx-text-secondary)]">{sname}</span>
+                              <span className="tabular-nums font-semibold text-[var(--wbx-text)]">
+                                {cnt.toLocaleString('zh-CN')} <span className="font-normal text-[var(--wbx-text-muted)]">行</span>
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface)] overflow-hidden">
+                        <div className="px-3.5 py-2 bg-[var(--wbx-surface-subtle)]/70 border-b border-[var(--wbx-border)] flex items-center justify-between">
+                          <span className="text-xs font-semibold text-[var(--wbx-text)]">业务底表</span>
+                          <span className="text-[11px] text-[var(--wbx-text-muted)] tabular-nums">
+                            {sourceSheets.filter(([, c]) => c > 0).length}/{sourceSheets.length} 张有数据
+                          </span>
+                        </div>
+                        <div className="divide-y divide-dashed divide-[var(--wbx-border)]/70 px-3.5 py-1">
+                          {sourceSheets.map(([sname, cnt]) => (
+                            <div key={sname} className="flex items-center justify-between py-1.5 text-xs">
+                              <span className={cnt > 0 ? 'text-[var(--wbx-text-secondary)]' : 'text-[var(--wbx-text-subtle)]'}>
+                                {sname}
+                              </span>
+                              {cnt > 0 ? (
+                                <span className="tabular-nums font-semibold text-[var(--wbx-text)]">
+                                  {cnt.toLocaleString('zh-CN')} <span className="font-normal text-[var(--wbx-text-muted)]">行</span>
+                                </span>
+                              ) : (
+                                <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--wbx-surface-subtle)] text-[var(--wbx-text-subtle)]">
+                                  无数据 / 未启用
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 查账底表已落盘清单 */}
+                  {auditList.length > 0 && (
+                    <div className="px-3.5 py-2.5 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/40 space-y-1.5">
+                      <div className="text-[11.5px] font-semibold text-[var(--wbx-text-secondary)] flex items-center justify-between">
+                        <span>查账底表已落盘（{auditList.length} 项）</span>
+                        <span className="text-[11px] font-normal text-[var(--wbx-text-subtle)]">存放于归类目录/查账底表</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {auditList.map((bk, idx) => (
+                          <span
+                            key={bk.key || idx}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--wbx-surface)] border border-[var(--wbx-border)] text-[11.5px] text-[var(--wbx-text-secondary)]"
+                          >
+                            <CheckCircle2 size={12} className="text-emerald-600 shrink-0" />
+                            <span className="font-medium text-[var(--wbx-text)]">{bk.filename || bk.key}</span>
+                            {bk.total_rows != null && (
+                              <span className="text-[var(--wbx-text-subtle)] tabular-nums">
+                                {bk.total_rows.toLocaleString('zh-CN')} 条
+                              </span>
+                            )}
+                          </span>
                         ))}
                       </div>
                     </div>
                   )}
 
-                  <div className="p-3.5 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/50 flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-xs text-[var(--wbx-text-muted)] truncate max-w-[340px]" title={detailTask.output_dir || ''}>
+                  <div className="p-3 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/50 flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs text-[var(--wbx-text-muted)] truncate max-w-[360px]" title={detailTask.output_dir || ''}>
                       归类目录：{detailTask.output_dir || `全职核算/淘宝闪购/${detailTask.city}/${detailTask.month}`}
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
@@ -2149,7 +2402,8 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                     </div>
                   </div>
                 </div>
-              )}
+                );
+              })()}
 
               {detailTab === 'exclude' && (
                 <div className="space-y-4">
@@ -2196,6 +2450,254 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                   )}
                 </div>
               )}
+
+              {detailTab === 'live-refresh' && (() => {
+                const liveRuns = detailTask.live_refresh_runs || [];
+                const activeLiveRun = liveRuns.find(r => r.status === 'running') || null;
+                const isLiveBusy = Boolean(activeLiveRun) || refreshingLive;
+                const liveElapsedSec = activeLiveRun
+                  ? activeLiveRun.started_ts
+                    ? Math.max(activeLiveRun.elapsed_seconds || 0, (liveClockNow / 1000) - activeLiveRun.started_ts)
+                    : (activeLiveRun.elapsed_seconds || 0)
+                  : 0;
+                const targetLabelMap = new Map(LIVE_REFRESH_OPTIONS.map(o => [o.key, o.label]));
+
+                return (
+                  <div className="space-y-4">
+                    {/* 顶部数据源勾选与触发控制区 */}
+                    <div className="p-4 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/55 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-xs font-semibold text-[var(--wbx-text)]">
+                            一键刷新实时数据（4 路并行拉取）
+                          </div>
+                          <p className="text-[11px] text-[var(--wbx-text-muted)] mt-0.5">
+                            仅原位替换勾选的实时底表并更新当日 MMDD 后缀与公式引用；手工列与已导入薪资方案 100% 保留，刷新前自动备份。
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isLiveBusy || detailTask.status !== 'completed' || !liveRefreshTargets.length}
+                          onClick={() => void handleStartLiveRefresh(detailTask)}
+                          className="h-8 px-3.5 rounded-lg bg-[var(--wbx-primary-solid)] hover:bg-[var(--wbx-primary-solid-hover)] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                        >
+                          {isLiveBusy ? (
+                            <Loader2 size={13} className="animate-spin" />
+                          ) : (
+                            <RefreshCw size={13} />
+                          )}
+                          <span>
+                            {detailTask.status !== 'completed'
+                              ? '需核算完成后刷新'
+                              : isLiveBusy
+                                ? '后台刷新执行中…'
+                                : '开始刷新'}
+                          </span>
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {LIVE_REFRESH_OPTIONS.map(opt => {
+                          const checked = liveRefreshTargets.includes(opt.key);
+                          return (
+                            <label
+                              key={opt.key}
+                              className={`flex items-start gap-2.5 p-2.5 rounded-xl border transition ${
+                                isLiveBusy ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer'
+                              } ${
+                                checked
+                                  ? 'border-[var(--wbx-primary-border)] bg-[var(--wbx-surface)] shadow-[0_1px_2px_rgba(15,23,42,0.03)]'
+                                  : 'border-[var(--wbx-border)] bg-[var(--wbx-surface)]/50 hover:bg-[var(--wbx-surface)]'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={isLiveBusy}
+                                onChange={() =>
+                                  setLiveRefreshTargets(prev =>
+                                    checked ? prev.filter(k => k !== opt.key) : [...prev, opt.key],
+                                  )
+                                }
+                                className="mt-0.5 accent-[var(--wbx-primary)] h-3.5 w-3.5"
+                              />
+                              <div className="min-w-0">
+                                <div className="text-xs font-medium text-[var(--wbx-text)]">{opt.label}</div>
+                                <div className="text-[11px] text-[var(--wbx-text-muted)] mt-0.5">{opt.desc}</div>
+                              </div>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* 实时进度条（执行中置顶展示） */}
+                    {activeLiveRun && (
+                      <div className="p-3.5 rounded-xl border border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)]/60 space-y-2" role="status" aria-live="polite">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="inline-flex items-center gap-2 font-semibold text-[var(--wbx-primary)] min-w-0">
+                            <Loader2 size={14} className="animate-spin shrink-0" />
+                            <span className="truncate">{activeLiveRun.stage || '正在并行拉取实时数据…'}</span>
+                          </span>
+                          <span className="tabular-nums text-[11.5px] font-medium text-[var(--wbx-text-secondary)] shrink-0">
+                            {Math.round(activeLiveRun.progress || 0)}% · 已用时 {formatDuration(liveElapsedSec)}
+                          </span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-[var(--wbx-surface)] overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-[var(--wbx-primary-solid)] transition-all duration-300"
+                            style={{ width: `${Math.max(4, Math.min(100, activeLiveRun.progress || 0))}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 刷新执行记录列表（含阶段耗时与实时日志流） */}
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-[var(--wbx-text)]">
+                          实时刷新执行记录（共 {liveRuns.length} 次）
+                        </span>
+                      </div>
+
+                      {liveRuns.length > 0 ? (
+                        <div className="space-y-3">
+                          {liveRuns.map((run, idx) => {
+                            const runNo = liveRuns.length - idx;
+                            const isRunActive = run.status === 'running';
+                            const runElapsed = isRunActive
+                              ? liveElapsedSec
+                              : (run.result?.timing?.total_seconds ?? run.elapsed_seconds ?? 0);
+                            const timing = run.result?.timing;
+                            const abn = run.result?.abnormal_summary;
+                            const sheetEntries = Object.entries(run.result?.refreshed_sheets || {});
+                            const logs = run.logs || [];
+
+                            return (
+                              <section
+                                key={run.id || idx}
+                                className="rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface)] overflow-hidden"
+                              >
+                                <header className="px-3.5 py-2.5 border-b border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/55 flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span
+                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                                        run.status === 'completed'
+                                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                          : run.status === 'error'
+                                            ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                            : 'bg-sky-50 text-sky-700 border border-sky-200'
+                                      }`}
+                                    >
+                                      {isRunActive && <Loader2 size={11} className="animate-spin" />}
+                                      <span>
+                                        {run.status === 'completed'
+                                          ? '已完成'
+                                          : run.status === 'error'
+                                            ? '失败'
+                                            : `执行中 ${Math.round(run.progress || 0)}%`}
+                                      </span>
+                                    </span>
+                                    <strong className="text-xs text-[var(--wbx-text)]">第 {runNo} 次实时刷新</strong>
+                                    <div className="flex flex-wrap gap-1">
+                                      {(run.targets || []).map(t => (
+                                        <span
+                                          key={t}
+                                          className="px-1.5 py-0.5 rounded text-[10.5px] bg-[var(--wbx-surface)] border border-[var(--wbx-border)] text-[var(--wbx-text-secondary)]"
+                                        >
+                                          {targetLabelMap.get(t) || t}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-3 text-[11px] text-[var(--wbx-text-muted)] tabular-nums">
+                                    {run.created_at && <span>开始 {formatDateTime(run.created_at)}</span>}
+                                    <span className="font-medium text-[var(--wbx-text-secondary)]">
+                                      耗时 {formatDuration(runElapsed)}
+                                    </span>
+                                  </div>
+                                </header>
+
+                                <div className="p-3.5 space-y-3">
+                                  {run.status === 'error' && run.message && (
+                                    <div
+                                      role="alert"
+                                      className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-start gap-2"
+                                    >
+                                      <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+                                      <span className="break-all">{run.message}</span>
+                                    </div>
+                                  )}
+
+                                  {run.status === 'completed' && run.result && (
+                                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                      <div className="p-2.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/50">
+                                        <div className="text-[10.5px] text-[var(--wbx-text-muted)]">日期后缀 / 底表</div>
+                                        <div className="text-xs font-semibold text-[var(--wbx-text)] tabular-nums mt-0.5">
+                                          {run.result.date_suffix || '—'} · {sheetEntries.length} 张
+                                        </div>
+                                      </div>
+                                      <div className="p-2.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/50">
+                                        <div className="text-[10.5px] text-[var(--wbx-text-muted)]">并行拉取耗时</div>
+                                        <div className="text-xs font-semibold text-[var(--wbx-text)] tabular-nums mt-0.5">
+                                          {formatDuration(timing?.fetch_seconds)}
+                                        </div>
+                                      </div>
+                                      <div className="p-2.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/50">
+                                        <div className="text-[10.5px] text-[var(--wbx-text-muted)]">回写 / 总耗时</div>
+                                        <div className="text-xs font-semibold text-[var(--wbx-text)] tabular-nums mt-0.5">
+                                          {formatDuration(timing?.write_seconds)} / {formatDuration(timing?.total_seconds)}
+                                        </div>
+                                      </div>
+                                      <div className="p-2.5 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/50">
+                                        <div className="text-[10.5px] text-[var(--wbx-text-muted)]">异常/离职更新</div>
+                                        <div className="text-xs font-semibold text-[var(--wbx-text)] tabular-nums mt-0.5">
+                                          {abn ? `${abn.updated_rows ?? 0} 行 (预警 ${abn.counts?.abnormal_no_exit ?? 0})` : '未涉及'}
+                                        </div>
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  {/* 实时日志打印区 */}
+                                  <div className="rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/70 p-2.5 max-h-56 overflow-y-auto font-mono text-[11px] space-y-1">
+                                    {logs.length > 0 ? (
+                                      logs.map((entry, lIdx) => {
+                                        const lvl = String(entry.level || 'INFO').toUpperCase();
+                                        const lvlClass =
+                                          lvl === 'ERROR'
+                                            ? 'text-rose-600 font-semibold'
+                                            : lvl === 'WARN'
+                                              ? 'text-amber-600 font-medium'
+                                              : lvl === 'SUCCESS'
+                                                ? 'text-emerald-700 font-medium'
+                                                : 'text-[var(--wbx-text-secondary)]';
+                                        return (
+                                          <div key={lIdx} className="flex items-start gap-2 leading-relaxed">
+                                            <span className="text-[var(--wbx-text-subtle)] shrink-0 tabular-nums">
+                                              {entry.time || '--:--:--'}
+                                            </span>
+                                            <span className={`${lvlClass} break-all`}>{entry.text || ''}</span>
+                                          </div>
+                                        );
+                                      })
+                                    ) : (
+                                      <div className="text-[var(--wbx-text-muted)]">等待日志输出…</div>
+                                    )}
+                                  </div>
+                                </div>
+                              </section>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="p-6 rounded-xl border border-dashed border-[var(--wbx-border)] text-center text-xs text-[var(--wbx-text-muted)]">
+                          暂无实时刷新记录，请在上方勾选数据源并点击「开始刷新」。
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </WorkbenchDrawer>
         );
@@ -2390,92 +2892,6 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
           if (f && planImportTask) void handleImportSalaryPlan(planImportTask, f);
         }}
       />
-
-      {/* 队列任务一键实时刷新弹窗 */}
-      {liveRefreshTask && createPortal(
-        <div
-          className="fixed inset-0 z-[1000] bg-black/35 flex items-center justify-center p-4"
-          onClick={() => !refreshingLive && setLiveRefreshTask(null)}
-        >
-          <div
-            className="w-full max-w-md rounded-2xl bg-[var(--wbx-surface)] border border-[var(--wbx-border)] shadow-xl overflow-hidden"
-            onClick={e => e.stopPropagation()}
-          >
-            <div className="px-5 py-3.5 border-b border-[var(--wbx-border)] flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <RefreshCw size={15} className="text-[var(--wbx-primary)]" />
-                <h3 className="text-sm font-semibold text-[var(--wbx-text)]">
-                  一键刷新实时数据 · {liveRefreshTask.city}（{liveRefreshTask.month}）
-                </h3>
-              </div>
-              <button
-                type="button"
-                disabled={refreshingLive}
-                onClick={() => setLiveRefreshTask(null)}
-                className="h-7 w-7 rounded-lg hover:bg-[var(--wbx-surface-subtle)] inline-flex items-center justify-center text-[var(--wbx-text-muted)]"
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <div className="p-5 space-y-3">
-              <p className="text-xs text-[var(--wbx-text-muted)] leading-relaxed">
-                仅原位替换勾选的实时底表并自动更新当日 MMDD 后缀与公式引用；所有手工列与已导入薪资方案均 100% 保留，刷新前自动留存备份。
-              </p>
-              <div className="space-y-2">
-                {LIVE_REFRESH_OPTIONS.map(opt => {
-                  const checked = liveRefreshTargets.includes(opt.key);
-                  return (
-                    <label
-                      key={opt.key}
-                      className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition ${
-                        checked
-                          ? 'border-[var(--wbx-primary-border)] bg-[var(--wbx-primary-soft)]/50'
-                          : 'border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/40'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        disabled={refreshingLive}
-                        onChange={() =>
-                          setLiveRefreshTargets(prev =>
-                            checked ? prev.filter(k => k !== opt.key) : [...prev, opt.key],
-                          )
-                        }
-                        className="mt-0.5 accent-[var(--wbx-primary)] h-3.5 w-3.5"
-                      />
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-[var(--wbx-text)]">{opt.label}</div>
-                        <div className="text-[11px] text-[var(--wbx-text-muted)] mt-0.5">{opt.desc}</div>
-                      </div>
-                    </label>
-                  );
-                })}
-              </div>
-            </div>
-            <div className="px-5 py-3 border-t border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/50 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                disabled={refreshingLive}
-                onClick={() => setLiveRefreshTask(null)}
-                className="h-8 px-3 rounded-lg border border-[var(--wbx-border)] bg-[var(--wbx-surface)] text-xs text-[var(--wbx-text-secondary)]"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={refreshingLive || !liveRefreshTargets.length}
-                onClick={() => void handleConfirmLiveRefresh()}
-                className="h-8 px-3.5 rounded-lg bg-[var(--wbx-primary)] text-white text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
-              >
-                {refreshingLive ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
-                <span>{refreshingLive ? '正在拉取并刷新...' : '开始刷新'}</span>
-              </button>
-            </div>
-          </div>
-        </div>,
-        document.body,
-      )}
 
       {/* 上传本地已编辑工资表刷新实时数据弹窗 */}
       {uploadRefreshOpen && createPortal(

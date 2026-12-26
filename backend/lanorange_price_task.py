@@ -29,7 +29,7 @@ from starlette.background import BackgroundTask
 
 from binding_source_auth import SourceAuthenticationRequired
 from binding_sources_http import authenticated
-from download_accounts import require_account
+from download_accounts import require_permission
 from fengshen_bill import BillCollectionError
 import lanorange_mdr_directory as mdr_dir
 from lanorange_mdr_download import TIMEOUT, _base as mdr_base, _json as mdr_json
@@ -316,7 +316,7 @@ class BatchCreateRequest(BaseModel):
 
 @router.get('/options')
 def get_price_task_options(request: Request):
-    require_account(request)
+    require_permission(request, 'reports', 'payroll', any_of=True)
     try:
         projects, cities, _ = _fetch_directory_catalog()
     except Exception as exc:
@@ -340,7 +340,7 @@ def list_price_tasks(
     page_num: int = 1,
     page_size: int = 20,
 ):
-    require_account(request)
+    require_permission(request, 'reports', 'payroll', any_of=True)
     params: list[tuple[str, str]] = [
         ('pageNum', str(max(1, page_num))),
         ('pageSize', str(min(100, max(1, page_size)))),
@@ -377,7 +377,7 @@ def get_price_task_details(
     project_code: str,
     city_id: str,
 ):
-    require_account(request)
+    require_permission(request, 'reports', 'payroll', any_of=True)
     try:
         with authenticated('lanorange_mdr', _noop_log, threading.Event()) as session:
             data = mdr_json(
@@ -395,7 +395,7 @@ def get_price_task_details(
 @router.post('/template')
 def download_price_task_template(body: TemplateRequest, request: Request):
     """按新蓝橙系统真实项目/城市/站点动态生成 Excel 导入模板。"""
-    require_account(request)
+    require_permission(request, 'reports', 'payroll', any_of=True)
     if body.default_cycle and body.default_cycle not in VALID_CYCLE_SET:
         raise HTTPException(status_code=400, detail=f'不支持的默认结算周期：{body.default_cycle}')
     try:
@@ -528,7 +528,7 @@ async def preview_price_task_import(
     week_segments: str = Form(''),
 ):
     """解析上传的 Excel，严格匹配新蓝橙系统项目/城市/站点并检查当月防重。"""
-    require_account(request)
+    require_permission(request, 'reports', 'payroll', any_of=True)
     month = month.strip()
     _month_days(month)
 
@@ -796,7 +796,7 @@ async def preview_price_task_import(
 @router.post('/batch-create')
 def batch_create_price_tasks(body: BatchCreateRequest, request: Request):
     """将预览确认后的项目+城市分组逐一提交到新蓝橙创建价格任务。"""
-    require_account(request)
+    require_permission(request, 'reports', 'payroll', any_of=True)
     month = body.month.strip()
     validated_segments = validate_week_segments(month, body.week_segments)
     if not body.groups:

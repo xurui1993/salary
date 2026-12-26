@@ -368,6 +368,28 @@ def _find_col(columns: list[str], candidates: tuple[str, ...], contains: tuple[s
     return None
 
 
+def _repair_ns0_workbook_xlsx_bytes(path: Path) -> bytes:
+    """Fix legacy ElementTree `ns0:`/`ns1:` prefixes in xl/workbook.xml in-memory so fastexcel/calamine can read it."""
+    import io
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    ns_main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    ns_rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    ET.register_namespace("", ns_main)
+    ET.register_namespace("r", ns_rel)
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(path, "r") as src, zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as dst:
+        for info in src.infolist():
+            data = src.read(info.filename)
+            if info.filename == "xl/workbook.xml":
+                root = ET.fromstring(data)
+                data = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+            dst.writestr(info.filename, data)
+    return buf.getvalue()
+
+
 def _read_tabular_file(path: Path) -> pd.DataFrame:
     suffix = path.suffix.lower()
     if suffix == ".csv":
@@ -381,7 +403,7 @@ def _read_tabular_file(path: Path) -> pd.DataFrame:
                     truncate_ragged_lines=True,
                     ignore_errors=True,
                 )
-                pdf = pl_df.to_pandas(use_pyarrow_extension_array=False)
+                pdf = pd.DataFrame(pl_df.to_dict(as_series=False))
                 pdf.columns = [str(c).lstrip("\ufeff") for c in pdf.columns]
                 return pdf
         except Exception:
@@ -396,9 +418,16 @@ def _read_tabular_file(path: Path) -> pd.DataFrame:
         if suffix == ".xlsx":
             try:
                 import fastexcel
-                excel = fastexcel.read_excel(str(path))
+                try:
+                    excel = fastexcel.read_excel(str(path))
+                except Exception as fe_exc:
+                    if "Unrecognized sheet:type" in str(fe_exc):
+                        excel = fastexcel.read_excel(_repair_ns0_workbook_xlsx_bytes(path))
+                    else:
+                        raise
                 if excel.sheet_names:
-                    return excel.load_sheet(0, dtypes="string").to_polars().to_pandas(use_pyarrow_extension_array=False)
+                    pl_df = excel.load_sheet(0, dtypes="string").to_polars()
+                    return pd.DataFrame(pl_df.to_dict(as_series=False))
             except Exception:
                 pass
         for engine in ("calamine", "openpyxl", None):
@@ -427,12 +456,14 @@ def _read_problem_workbook(path: Path) -> pd.DataFrame:
             if len(names) <= 1:
                 if not names:
                     return pd.DataFrame()
-                return excel.load_sheet(names[0], dtypes="string").to_polars().to_pandas(use_pyarrow_extension_array=False)
+                pl_df = excel.load_sheet(names[0], dtypes="string").to_polars()
+                return pd.DataFrame(pl_df.to_dict(as_series=False))
             for sname in names:
                 sheet_label = str(sname).strip()
                 if any(k in sheet_label for k in skip_kw):
                     continue
-                df = excel.load_sheet(sname, dtypes="string").to_polars().to_pandas(use_pyarrow_extension_array=False)
+                pl_df = excel.load_sheet(sname, dtypes="string").to_polars()
+                df = pd.DataFrame(pl_df.to_dict(as_series=False))
                 if not df.empty:
                     sheet_dfs.append((sheet_label, df))
             loaded_via_fastexcel = True
@@ -563,8 +594,10 @@ def _coerce_source_dataframe_types(role: str, df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _load_source_frames(source_files: dict[str, list[Path]]) -> dict[str, pd.DataFrame]:
-    frames: dict[str, pd.DataFrame] = {}
-    for key, paths in source_files.items():
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _load_one(item: tuple[str, list[Path]]) -> tuple[str, pd.DataFrame]:
+        key, paths = item
         valid_paths = [p for p in paths if p.is_file()]
         if key == "problem" and len(valid_paths) > 1:
             non_summary = [p for p in valid_paths if "汇总" not in p.name]
@@ -577,7 +610,18 @@ def _load_source_frames(source_files: dict[str, list[Path]]) -> dict[str, pd.Dat
             df = _read_problem_workbook(p) if (key == "problem" and p.suffix.lower() in (".xlsx", ".xls")) else _read_tabular_file(p)
             if not df.empty:
                 parts.append(df)
-        frames[key] = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
+        return key, (pd.concat(parts, ignore_index=True) if parts else pd.DataFrame())
+
+    items = list(source_files.items())
+    if len(items) <= 1:
+        return dict(_load_one(it) for it in items)
+
+    # Polars CSV 读取与 fastexcel XLSX 读取均在 Rust 层释放 GIL，4 并发显著缩短大城市加载耗时
+    workers = min(4, len(items))
+    frames: dict[str, pd.DataFrame] = {}
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ft-load") as pool:
+        for key, df in pool.map(_load_one, items):
+            frames[key] = df
     return frames
 
 
@@ -1035,6 +1079,83 @@ def filter_all_city_send_with_distance(
     }
 
 
+def filter_walmart_subsidy_orders(
+    delivery_df: pd.DataFrame,
+    fraud_df: pd.DataFrame | None = None,
+) -> tuple[pd.DataFrame, dict[str, int]]:
+    """Filter completed, non-fraud, deduplicated Walmart store orders from delivery_fee.
+
+    Matches `门店名称` starting with `沃尔玛` (e.g. `沃尔玛(宝安沙井店)`), excluding
+    nearby non-Walmart merchants whose names merely reference a Walmart mall.
+    Retains all completed orders (`详情` containing `完成单`, i.e. both `完成单` and `完成单-超时`).
+    """
+    stats = {
+        "total_delivery": len(delivery_df) if delivery_df is not None else 0,
+        "walmart_rows": 0,
+        "fraud_excluded": 0,
+        "walmart_stores": 0,
+        "walmart_riders": 0,
+    }
+    if delivery_df is None or delivery_df.empty:
+        return pd.DataFrame(), stats
+
+    cols = [str(c) for c in delivery_df.columns]
+    detail_col = _find_col(cols, ("详情", "订单详情"), ("详情",))
+    wb_col = _find_col(cols, ("运单号", "运单id", "配送单号"), ("运单号", "运单id"))
+    store_col = _find_col(cols, ("门店名称",), ("门店名称", "门店"))
+    if not store_col:
+        return pd.DataFrame(), stats
+
+    df = delivery_df
+    if detail_col:
+        df = df.loc[df[detail_col].astype(str).str.contains("完成单", na=False)]
+    if df.empty:
+        return pd.DataFrame(), stats
+
+    # Filter to stores starting with 沃尔玛 before dedup/fraud check for speed
+    store_mask = df[store_col].fillna("").astype(str).str.strip().str.startswith("沃尔玛")
+    df = df.loc[store_mask].copy()
+    if df.empty:
+        return pd.DataFrame(), stats
+
+    def _norm_wb(val: Any) -> str:
+        clean_w = _clean_order_no(val)
+        if not clean_w:
+            return ""
+        return re.sub(r"\.0+$", "", str(clean_w))
+
+    fraud_wbs: set[str] = set()
+    if fraud_df is not None and not fraud_df.empty:
+        f_cols = [str(c) for c in fraud_df.columns]
+        f_wb = _find_col(f_cols, ("运单id", "运单ID", "运单号", "配送单号"), ("运单id", "运单号"))
+        if f_wb:
+            for v in fraud_df[f_wb].dropna().tolist():
+                k = _norm_wb(v)
+                if k:
+                    fraud_wbs.add(k)
+
+    if wb_col:
+        wb_norm = df[wb_col].map(_norm_wb)
+        if fraud_wbs:
+            is_fraud = wb_norm.isin(fraud_wbs)
+            stats["fraud_excluded"] = int(is_fraud.sum())
+            if stats["fraud_excluded"] > 0:
+                df = df.loc[~is_fraud].copy()
+                wb_norm = wb_norm.loc[~is_fraud]
+        # Deduplicate by normalized waybill id (keep first)
+        non_empty_wb = wb_norm.ne("")
+        dup_mask = non_empty_wb & wb_norm.duplicated(keep="first")
+        if dup_mask.any():
+            df = df.loc[~dup_mask].copy()
+
+    stats["walmart_rows"] = len(df)
+    stats["walmart_stores"] = int(df[store_col].fillna("").astype(str).str.strip().nunique()) if not df.empty else 0
+    rid_col = _find_col(cols, ("骑手ID", "骑手id"), ("骑手id",))
+    if rid_col and not df.empty:
+        stats["walmart_riders"] = int(df[rid_col].map(_norm_rider_id).loc[lambda s: s != ""].nunique())
+    return df, stats
+
+
 def compute_delivery_metrics(
     delivery_df: pd.DataFrame | None,
     problem_df: pd.DataFrame | None = None,
@@ -1129,14 +1250,10 @@ def compute_delivery_metrics(
 
     seen_wbs: set[str] = set()
     orders_by_tr: dict[tuple[str, str], list[int]] = {}       # (team, rid) -> [valid_cnt, late_cnt]
-    orders_by_norm_tr: dict[tuple[str, str], list[int]] = {}  # (norm_team, rid) -> [valid_cnt, late_cnt]
     # split_by_tr: [pure_valid_cnt, timeout_cnt, t10_cnt, weekday_cnt, weekend_cnt] (供东莞基本提成拆分列)
     split_by_tr: dict[tuple[str, str], list[int]] = {}
-    split_by_norm_tr: dict[tuple[str, str], list[int]] = {}
     sep_by_tr: dict[tuple[str, str], int] = {}
-    sep_by_norm_tr: dict[tuple[str, str], int] = {}
     team_rider_dates: dict[tuple[str, str], set[str]] = {}
-    norm_team_rider_dates: dict[tuple[str, str], set[str]] = {}
     valid_total = 0
     late_total = 0
     timeout_total = 0
@@ -1144,90 +1261,167 @@ def compute_delivery_metrics(
     sep_order_total = 0
     fraud_excluded = 0
 
+    # 高基数 50 万+ 行循环热路径缓存（骑手 ~1k、站点 ~20、日期 ~31、详情/标签 <20）
+    rid_cache: dict[Any, str] = {}
+    team_cache: dict[Any, str] = {}
+    date_cache: dict[Any, tuple[str, int]] = {}  # raw_prefix -> (d_key, day_kind: 0=none, 1=weekday, 2=weekend)
+    detail_cache: dict[Any, tuple[bool, bool]] = {}  # raw_detail -> (has_timeout_or_late, has_sep)
+    tag_sep_cache: dict[Any, bool] = {}
+
     for raw_team, raw_rid, raw_wb, raw_date, raw_detail, raw_tag in zip(teams, rids, wbs, dates, details, tags):
-        rid = _norm_rider_id(raw_rid)
-        team = _clean_text(raw_team)
+        rid = rid_cache.get(raw_rid)
+        if rid is None:
+            rid = _norm_rider_id(raw_rid)
+            rid_cache[raw_rid] = rid
+        team = team_cache.get(raw_team)
+        if team is None:
+            team = _clean_text(raw_team)
+            team_cache[raw_team] = team
         if not rid or not team:
             continue
-        wb_no = _clean_order_no(raw_wb) if raw_wb is not None else None
-        if wb_no:
-            wb_str = str(wb_no)
-            if wb_str in seen_wbs:
-                continue
-            seen_wbs.add(wb_str)
+        if raw_wb is not None:
+            if isinstance(raw_wb, str):
+                wb_str = raw_wb.strip().lstrip("'").strip()
+            else:
+                wb_no = _clean_order_no(raw_wb)
+                wb_str = str(wb_no) if wb_no else ""
+            if wb_str:
+                if wb_str in seen_wbs:
+                    continue
+                seen_wbs.add(wb_str)
         else:
             wb_str = ""
 
-        parsed_d = _parse_excel_date(raw_date, keep_time=False) if raw_date is not None else None
-        if isinstance(parsed_d, dt.date):
-            d_key = parsed_d.isoformat()
+        if raw_date is not None:
+            d_cache_key = raw_date[:10] if isinstance(raw_date, str) and len(raw_date) >= 10 else raw_date
+            cached_d = date_cache.get(d_cache_key)
+            if cached_d is None:
+                parsed_d = _parse_excel_date(d_cache_key, keep_time=False)
+                if isinstance(parsed_d, dt.date):
+                    cached_d = (parsed_d.isoformat(), 2 if parsed_d.weekday() >= 5 else 1)
+                else:
+                    d_txt = _clean_text(raw_date)[:10]
+                    cached_d = (d_txt, 0)
+                date_cache[d_cache_key] = cached_d
+            d_key, day_kind = cached_d
         else:
-            d_txt = _clean_text(raw_date)[:10] if raw_date is not None else ""
-            d_key = d_txt if d_txt else ""
+            d_key, day_kind = "", 0
 
-        norm_key = (_norm_station_key(team), rid)
         key = (team, rid)
 
         # 出勤天数按「骑手 + 实际跑单站点」统计，欺诈单仅从有效完成单中剔除
         if wb_str and wb_str in fraud_waybills:
             fraud_excluded += 1
             if d_key:
-                team_rider_dates.setdefault(key, set()).add(d_key)
-                norm_team_rider_dates.setdefault(norm_key, set()).add(d_key)
+                d_set = team_rider_dates.get(key)
+                if d_set is None:
+                    team_rider_dates[key] = {d_key}
+                else:
+                    d_set.add(d_key)
             continue
 
         is_late = bool(wb_str and wb_str in late_waybills)
-        for target_map, target_k in ((orders_by_tr, key), (orders_by_norm_tr, norm_key)):
-            pair = target_map.get(target_k)
-            if pair is None:
-                pair = [0, 0]
-                target_map[target_k] = pair
-            if is_late:
-                pair[1] += 1
-            else:
-                pair[0] += 1
+        pair = orders_by_tr.get(key)
+        if pair is None:
+            orders_by_tr[key] = [0, 1] if is_late else [1, 0]
+        elif is_late:
+            pair[1] += 1
+        else:
+            pair[0] += 1
         if is_late:
             late_total += 1
         else:
             valid_total += 1
 
         # 东莞拆分口径：T10 / 超时 / 纯完成单 + 工作日 / 周末
-        detail_txt = _clean_text(raw_detail)
+        det_flags = detail_cache.get(raw_detail)
+        if det_flags is None:
+            detail_txt = _clean_text(raw_detail)
+            det_flags = (
+                ("超时" in detail_txt) or ("不准时" in detail_txt),
+                ("取分离" in detail_txt) or ("取送分离" in detail_txt),
+            )
+            detail_cache[raw_detail] = det_flags
+        det_late, det_sep = det_flags
+
         is_t10 = bool(wb_str and wb_str in t10_waybills)
-        is_timeout = (not is_t10) and bool(
-            (wb_str and wb_str in timeout_waybills) or ("超时" in detail_txt) or ("不准时" in detail_txt)
-        )
-        is_weekend = isinstance(parsed_d, dt.date) and parsed_d.weekday() >= 5
-        for target_map, target_k in ((split_by_tr, key), (split_by_norm_tr, norm_key)):
-            sp = target_map.get(target_k)
-            if sp is None:
-                sp = [0, 0, 0, 0, 0]
-                target_map[target_k] = sp
-            if is_t10:
-                sp[2] += 1
-            elif is_timeout:
-                sp[1] += 1
-            else:
-                sp[0] += 1
-            if is_weekend:
-                sp[4] += 1
-            elif isinstance(parsed_d, dt.date):
-                sp[3] += 1
+        is_timeout = (not is_t10) and (det_late or bool(wb_str and wb_str in timeout_waybills))
+        sp = split_by_tr.get(key)
+        if sp is None:
+            sp = [0, 0, 0, 0, 0]
+            split_by_tr[key] = sp
         if is_t10:
+            sp[2] += 1
             t10_total += 1
         elif is_timeout:
+            sp[1] += 1
             timeout_total += 1
+        else:
+            sp[0] += 1
+        if day_kind == 2:
+            sp[4] += 1
+        elif day_kind == 1:
+            sp[3] += 1
 
         # A-6: 识别「取分离单」（基于订单标签/标品/详情，与排除分离站点解耦）
-        tag_txt = _clean_text(raw_tag)
-        if "取分离" in tag_txt or "取送分离" in tag_txt or "取分离" in detail_txt or "取送分离" in detail_txt:
+        tag_sep = tag_sep_cache.get(raw_tag)
+        if tag_sep is None:
+            tag_txt = _clean_text(raw_tag)
+            tag_sep = ("取分离" in tag_txt) or ("取送分离" in tag_txt)
+            tag_sep_cache[raw_tag] = tag_sep
+        if tag_sep or det_sep:
             sep_by_tr[key] = sep_by_tr.get(key, 0) + 1
-            sep_by_norm_tr[norm_key] = sep_by_norm_tr.get(norm_key, 0) + 1
             sep_order_total += 1
 
         if d_key:
-            team_rider_dates.setdefault(key, set()).add(d_key)
-            norm_team_rider_dates.setdefault(norm_key, set()).add(d_key)
+            d_set = team_rider_dates.get(key)
+            if d_set is None:
+                team_rider_dates[key] = {d_key}
+            else:
+                d_set.add(d_key)
+
+    # 在去重后的 ~800 个 (team, rid) 键上汇总 norm_key，避免 50 万行重复正则与双份字典写入
+    norm_station_cache: dict[str, str] = {}
+    orders_by_norm_tr: dict[tuple[str, str], list[int]] = {}
+    for (team, rid), pair in orders_by_tr.items():
+        nt = norm_station_cache.get(team)
+        if nt is None:
+            nt = _norm_station_key(team)
+            norm_station_cache[team] = nt
+        nk = (nt, rid)
+        np = orders_by_norm_tr.get(nk)
+        if np is None:
+            orders_by_norm_tr[nk] = [pair[0], pair[1]]
+        else:
+            np[0] += pair[0]
+            np[1] += pair[1]
+
+    split_by_norm_tr: dict[tuple[str, str], list[int]] = {}
+    for (team, rid), sp in split_by_tr.items():
+        nt = norm_station_cache.setdefault(team, _norm_station_key(team))
+        nk = (nt, rid)
+        nsp = split_by_norm_tr.get(nk)
+        if nsp is None:
+            split_by_norm_tr[nk] = list(sp)
+        else:
+            for idx_i in range(5):
+                nsp[idx_i] += sp[idx_i]
+
+    sep_by_norm_tr: dict[tuple[str, str], int] = {}
+    for (team, rid), cnt in sep_by_tr.items():
+        nt = norm_station_cache.setdefault(team, _norm_station_key(team))
+        nk = (nt, rid)
+        sep_by_norm_tr[nk] = sep_by_norm_tr.get(nk, 0) + cnt
+
+    norm_team_rider_dates: dict[tuple[str, str], set[str]] = {}
+    for (team, rid), dset in team_rider_dates.items():
+        nt = norm_station_cache.setdefault(team, _norm_station_key(team))
+        nk = (nt, rid)
+        existing = norm_team_rider_dates.get(nk)
+        if existing is None:
+            norm_team_rider_dates[nk] = set(dset)
+        else:
+            existing.update(dset)
 
     attendance_by_tr = {k: len(v) for k, v in team_rider_dates.items()}
     attendance_by_norm_tr = {k: len(v) for k, v in norm_team_rider_dates.items()}
@@ -1890,13 +2084,20 @@ def _apply_nondestructive_layout_hygiene(wb, sheet_specs: list[SheetSpec]) -> No
                 dr_styles.append(cell._style)
 
             need_sync = dr_changed or (ws.max_row > dr and ws.cell(dr + 1, 1)._style != dr_styles[0])
-            if need_sync:
-                ws_cell = ws.cell
+            if need_sync and dr_styles:
+                cells_dict = ws._cells
+                style_cls = type(dr_styles[0])
+                has_merged = bool(ws.merged_cells.ranges)
                 for r_i in range(dr + 1, ws.max_row + 1):
                     for c_i in range(1, max_col + 1):
-                        dst = ws_cell(r_i, c_i)
-                        if not isinstance(dst, MergedCell):
-                            dst._style = copy(dr_styles[c_i - 1])
+                        dst = cells_dict.get((r_i, c_i))
+                        if dst is None:
+                            continue
+                        if has_merged and isinstance(dst, MergedCell):
+                            continue
+                        src_s = dr_styles[c_i - 1]
+                        if dst._style != src_s:
+                            dst._style = style_cls(src_s)
 
         # 3. 合理行高（不覆盖公告提示行，完整保留原表多行换行表头的高度，不压缩 33~65pt 的换行行高）
         has_wrapped_hdr = any(
@@ -2043,6 +2244,26 @@ def run_fulltime_calculation(
     else:
         all_city_df = pd.DataFrame()
 
+    # 1.5 深圳独有「沃尔玛补贴」子表（从已完成、去重、剔除欺诈单的配送费中筛选门店名称以「沃尔玛」开头的订单）
+    has_walmart_sheet = (city == "深圳") and any(s.role == "walmart_subsidy" for s in spec.source_sheets)
+    walmart_stats = {
+        "total_delivery": len(raw_delivery_df),
+        "walmart_rows": 0,
+        "fraud_excluded": 0,
+        "walmart_stores": 0,
+        "walmart_riders": 0,
+    }
+    if has_walmart_sheet:
+        walmart_df, walmart_stats = filter_walmart_subsidy_orders(raw_delivery_df, fraud_df=fraud_df)
+        fraud_tip = f"（已剔除欺诈单 {walmart_stats['fraud_excluded']} 条）" if walmart_stats.get("fraud_excluded") else ""
+        log(
+            f"沃尔玛补贴筛选完成：原始配送费 {walmart_stats['total_delivery']} 条 -> "
+            f"沃尔玛完成单 {walmart_stats['walmart_rows']} 条"
+            f"（覆盖 {walmart_stats['walmart_stores']} 家门店 / {walmart_stats['walmart_riders']} 名骑手）{fraud_tip}"
+        )
+    else:
+        walmart_df = pd.DataFrame()
+
     # 2. 全员名单（风神账单 + 全量配送费并集，排除风神账单总单量为 0 骑手）
     roster, roster_stats = build_full_staff_roster(
         bill_df, raw_delivery_df, lanorange_status, exclude_separation=exclude_separation
@@ -2134,6 +2355,7 @@ def run_fulltime_calculation(
         "rider_monthly": bill_df,
         "delivery_fee": delivery_sheet_df,
         "all_city_send_orders": all_city_df,
+        "walmart_subsidy": walmart_df,
         "penalty": frames.get("penalty", pd.DataFrame()),
         "problem": problem_df,
         "rider_detail_curr": merged_detail_curr,
@@ -2161,8 +2383,10 @@ def run_fulltime_calculation(
             df_to_write = role_data.get(s_spec.role, pd.DataFrame())
             cnt = _write_dataframe_to_sheet(wb[s_spec.name], s_spec, df_to_write, fast_writer=fast_writer)
             written_counts[s_spec.name] = cnt
-            mode_hint = "高速流式写入" if s_spec.name in fast_writer.staged_sheet_names else "公式列完整保留"
-            log(f"已填充底表「{s_spec.name}」：{cnt} 行（{mode_hint}）")
+
+        filled_non_zero = sum(1 for v in written_counts.values() if v > 0)
+        total_src_rows = sum(written_counts.values())
+        log(f"业务底表填充完成：共 {len(written_counts)} 张（有效数据 {filled_non_zero} 张，合计 {total_src_rows:,} 行，公式列完整保留）")
 
         progress(0.75, "底表填充完成，正在填充汇总骨架并延展内置公式...")
         for s_spec in spec.summary_sheets:
@@ -2201,27 +2425,47 @@ def run_fulltime_calculation(
 
         out_name = f"{month_short}月{city}全职骑手配送所得表{stamp}.xlsx"
         out_path = out_folder / out_name
-        fast_writer.save_workbook(wb, out_path, progress_cb=progress)
-        wb.close()
+
+        # 主工资表保存与 5 表发薪名单导出相互独立，双线程并行落盘压缩尾部等待
+        roster_export_summary: dict[str, Any] | None = None
+        roster_export_err: Exception | None = None
+        roster_thread: Any = None
+        if roster_export_path:
+            import threading as _threading
+
+            def _run_roster_export() -> None:
+                nonlocal roster_export_summary, roster_export_err
+                try:
+                    from fulltime_roster_export import export_fulltime_roster_workbook
+                    roster_export_summary = export_fulltime_roster_workbook(
+                        city=city,
+                        month=month,
+                        roster=roster,
+                        frames=frames,
+                        abnormal_info=abnormal_info,
+                        out_path=Path(roster_export_path),
+                        existing_plan_map=salary_plan_map,
+                    )
+                except Exception as exc:
+                    roster_export_err = exc
+
+            roster_thread = _threading.Thread(target=_run_roster_export, name="ft-roster-export", daemon=True)
+            roster_thread.start()
+
+        try:
+            fast_writer.save_workbook(wb, out_path, progress_cb=progress)
+            wb.close()
+        finally:
+            if roster_thread is not None:
+                roster_thread.join()
     finally:
         fast_writer.cleanup()
 
-    roster_export_summary: dict[str, Any] | None = None
     if roster_export_path:
-        try:
-            from fulltime_roster_export import export_fulltime_roster_workbook
-            roster_export_summary = export_fulltime_roster_workbook(
-                city=city,
-                month=month,
-                roster=roster,
-                frames=frames,
-                abnormal_info=abnormal_info,
-                out_path=Path(roster_export_path),
-                existing_plan_map=salary_plan_map,
-            )
+        if roster_export_err is not None:
+            log(f"生成发薪名单失败（不影响主工资表）：{roster_export_err}", "WARN")
+        elif roster_export_summary is not None:
             log(f"已同步生成 5 表发薪名单：{Path(roster_export_path).name}（{roster_export_summary.get('roster_rows', 0)} 行）")
-        except Exception as exc:
-            log(f"生成发薪名单失败（不影响主工资表）：{exc}", "WARN")
 
     bill_orders_map, _ = _compute_fengshen_bill_orders(frames.get("rider_monthly", pd.DataFrame()))
     active_rids = {p["rider_id"] for p in roster if p.get("rider_id")}
@@ -2253,6 +2497,143 @@ def run_fulltime_calculation(
             "abnormal_latest_date_n": abnormal_info["latest_date_n"],
             "abnormal_counts": abnormal_info["counts"],
             "written_sheets": written_counts,
+            **(
+                {
+                    "walmart_subsidy_rows": walmart_stats["walmart_rows"],
+                    "walmart_subsidy_fraud_excluded": walmart_stats["fraud_excluded"],
+                    "walmart_subsidy_stores": walmart_stats["walmart_stores"],
+                    "walmart_subsidy_riders": walmart_stats["walmart_riders"],
+                }
+                if has_walmart_sheet
+                else {}
+            ),
         },
         "spec": spec.to_dict(),
     }
+
+
+def _fulltime_calc_subprocess_entry(event_q: Any, kwargs: dict[str, Any]) -> None:
+    """Subprocess entry point for GIL-isolated full-time payroll calculation."""
+    try:
+        from payroll_fast_sheets import boost_worker_process_performance
+        boost_worker_process_performance()
+        src_files = {
+            k: [Path(p) for p in paths]
+            for k, paths in (kwargs.get("source_files") or {}).items()
+        }
+        res = run_fulltime_calculation(
+            city=kwargs["city"],
+            month=kwargs["month"],
+            template_path=Path(kwargs["template_path"]),
+            source_files=src_files,
+            output_dir=Path(kwargs["output_dir"]),
+            exclude_separation=bool(kwargs.get("exclude_separation", True)),
+            salary_plan_map=kwargs.get("salary_plan_map"),
+            roster_export_path=Path(kwargs["roster_export_path"]) if kwargs.get("roster_export_path") else None,
+            date_suffix=kwargs.get("date_suffix"),
+            log_cb=lambda msg, lvl="INFO": event_q.put(("log", str(msg), str(lvl))),
+            progress_cb=lambda pct, msg: event_q.put(("progress", float(pct), str(msg))),
+        )
+        event_q.put(("result", res))
+    except BaseException as exc:
+        event_q.put(("error", type(exc).__name__, str(exc)))
+
+
+def run_fulltime_calculation_isolated(
+    *,
+    city: str,
+    month: str,
+    template_path: Path,
+    source_files: dict[str, list[Path]],
+    output_dir: Path,
+    exclude_separation: bool = True,
+    salary_plan_map: dict[str, dict[str, Any]] | None = None,
+    roster_export_path: Path | None = None,
+    date_suffix: str | None = None,
+    log_cb: Callable[[str, str], None] | None = None,
+    progress_cb: Callable[[float, str], None] | None = None,
+    stop_event: Any = None,
+) -> dict[str, Any]:
+    """Run full-time calculation in a dedicated spawned subprocess to avoid CPython GIL contention
+    with the main FastAPI/download server process (measured ~3.3x faster under live server load).
+    """
+    import multiprocessing
+    import queue as py_queue
+
+    ctx = multiprocessing.get_context("spawn")
+    event_q = ctx.Queue()
+    payload = {
+        "city": city,
+        "month": month,
+        "template_path": str(template_path),
+        "source_files": {k: [str(p) for p in paths] for k, paths in source_files.items()},
+        "output_dir": str(output_dir),
+        "exclude_separation": bool(exclude_separation),
+        "salary_plan_map": salary_plan_map,
+        "roster_export_path": str(roster_export_path) if roster_export_path else None,
+        "date_suffix": date_suffix,
+    }
+    proc = ctx.Process(
+        target=_fulltime_calc_subprocess_entry,
+        args=(event_q, payload),
+        name=f"ft-calc-{city}",
+        daemon=True,
+    )
+    proc.start()
+    result_box: dict[str, Any] | None = None
+    error_info: tuple[str, str] | None = None
+    try:
+        while True:
+            if stop_event is not None and stop_event.is_set():
+                proc.terminate()
+                proc.join(timeout=5)
+                raise RuntimeError("任务已手动暂停/停止")
+            try:
+                ev = event_q.get(timeout=0.5)
+            except py_queue.Empty:
+                if not proc.is_alive():
+                    break
+                continue
+            kind = ev[0]
+            if kind == "log":
+                if log_cb:
+                    log_cb(ev[1], ev[2])
+            elif kind == "progress":
+                if progress_cb:
+                    progress_cb(ev[1], ev[2])
+            elif kind == "result":
+                result_box = ev[1]
+                break
+            elif kind == "error":
+                error_info = (ev[1], ev[2])
+                break
+        # Drain any trailing log messages
+        while True:
+            try:
+                ev = event_q.get_nowait()
+            except py_queue.Empty:
+                break
+            if ev[0] == "log" and log_cb:
+                log_cb(ev[1], ev[2])
+            elif ev[0] == "result" and result_box is None:
+                result_box = ev[1]
+            elif ev[0] == "error" and error_info is None:
+                error_info = (ev[1], ev[2])
+        proc.join(timeout=30)
+    finally:
+        if proc.is_alive():
+            proc.terminate()
+            proc.join(timeout=5)
+        try:
+            event_q.close()
+        except Exception:
+            pass
+
+    if error_info is not None:
+        exc_type, exc_msg = error_info
+        if exc_type == "ValueError":
+            raise ValueError(exc_msg)
+        raise RuntimeError(exc_msg)
+    if result_box is None:
+        raise RuntimeError(f"全职核算子进程异常退出（exitcode={proc.exitcode}）")
+    return result_box

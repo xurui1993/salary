@@ -143,6 +143,7 @@ def export_fulltime_roster_workbook(
                 "strings_to_numbers": False,
                 "strings_to_urls": False,
                 "strings_to_formulas": False,
+                "nan_inf_to_errors": True,
             },
         )
         try:

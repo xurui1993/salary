@@ -39,6 +39,39 @@ def process_pool_allowed() -> bool:
         return False
 
 
+def boost_worker_process_performance() -> None:
+    """在 Windows 下关闭后台计算/解析子进程的 EcoQoS 效率核降频并设为 ABOVE_NORMAL 优先级。"""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.SetProcessInformation.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+        ]
+        kernel32.SetProcessInformation.restype = wintypes.BOOL
+        kernel32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.SetPriorityClass.restype = wintypes.BOOL
+
+        handle = kernel32.GetCurrentProcess()
+
+        class _ProcessPowerThrottlingState(ctypes.Structure):
+            _fields_ = [
+                ("Version", ctypes.c_uint32),
+                ("ControlMask", ctypes.c_uint32),
+                ("StateMask", ctypes.c_uint32),
+            ]
+
+        state = _ProcessPowerThrottlingState(Version=1, ControlMask=0x1, StateMask=0)
+        kernel32.SetProcessInformation(handle, 4, ctypes.byref(state), ctypes.sizeof(state))
+        kernel32.SetPriorityClass(handle, 0x00008000)  # ABOVE_NORMAL_PRIORITY_CLASS
+    except Exception:
+        pass
+
+
 class FastSheetFallback(Exception):
     """Raised when a workbook contains cells requiring the openpyxl reader."""
 

@@ -653,12 +653,7 @@ export function OverdueReviewPanel({ apiFetch, active = true }: OverdueReviewPan
                         <td className="tabular-nums whitespace-nowrap text-[var(--wbx-text-secondary)]">
                           {item.segmentLabel || `${item.segmentStart || ''} ~ ${item.segmentEnd || ''}`}
                         </td>
-                        <td className="is-num tabular-nums">
-                          <span className="pa-price-pill">
-                            {item.riderCount ?? 0}
-                            <small>人</small>
-                          </span>
-                        </td>
+                        <td className="is-num tabular-nums">{item.riderCount ?? 0}</td>
                         <td className="whitespace-nowrap">
                           <span className={statusPillClass(item.flowStatus, item.flowStatusName)}>
                             {item.flowStatusName || '处理中'}

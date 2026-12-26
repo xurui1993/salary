@@ -279,8 +279,11 @@ def order_recovery_manifests(plan, source, selected):
     return result
 
 
-STALLED_EXPORT_RESUBMIT_SECONDS = 120
+# 风神晚高峰单批导出偶发需 2~4 分钟；过短(如 120s)会误杀正常排队任务并雪崩式重复提交。
+# 调整为 300s (5 分钟) 且整次任务最多全局重提 2 次，防止拥堵放大风暴。
+STALLED_EXPORT_RESUBMIT_SECONDS = 300
 STALLED_EXPORT_MAX_RESUBMITS = 1
+STALLED_EXPORT_MAX_RUN_RESUBMITS = 2
 
 
 class ReportHttpCollector:
@@ -293,6 +296,10 @@ class ReportHttpCollector:
         self.scope_recheck_delay = 3.0
         self.export_interval = ORDER_EXPORT_MIN_INTERVAL if poll_interval >= 1.0 else 0.0
         self._last_export_at = None
+        # 服务奖惩导出接口独立节流，不与运单导出共用 5s 冷却槽，避免并发运单退化为串行
+        self.violation_export_interval = 1.5 if poll_interval >= 1.0 else 0.0
+        self._last_violation_export_at = None
+        self._run_resubmit_count = 0
 
     @staticmethod
     def _archive_stalled_receipts(directory: Path, attempt: int) -> None:
@@ -312,6 +319,8 @@ class ReportHttpCollector:
             return False
         if resubmit_count >= STALLED_EXPORT_MAX_RESUBMITS:
             return False
+        if self._run_resubmit_count >= STALLED_EXPORT_MAX_RUN_RESUBMITS:
+            return False
         return (time.monotonic() - submitted_at) >= limit
 
     @measured("platform_poll_wait_seconds")
@@ -329,9 +338,17 @@ class ReportHttpCollector:
         self.client.checkpoint()
 
     def _wait_export_slot(self):
-        """所有导出提交共用同一节奏，避免连续提交触发平台频率限制。"""
+        """运单导出提交节流，避免连续提交触发平台频率限制。"""
         if self._last_export_at is not None and self.export_interval > 0:
             remaining = self.export_interval - (time.monotonic() - self._last_export_at)
+            if remaining > 0:
+                self.client.cancelled.wait(remaining)
+                self.client.checkpoint()
+
+    def _wait_violation_slot(self):
+        """服务奖惩导出独立节流，避免阻塞或重置运单导出的冷却计时。"""
+        if self._last_violation_export_at is not None and self.violation_export_interval > 0:
+            remaining = self.violation_export_interval - (time.monotonic() - self._last_violation_export_at)
             if remaining > 0:
                 self.client.cancelled.wait(remaining)
                 self.client.checkpoint()
@@ -664,7 +681,7 @@ class ReportHttpCollector:
         first, last = request.timestamps
         body = {"params": {"request": {"violationStartTime": first,
                                       "violationEndTime": last, "appealStatus": []}}}
-        self._wait_export_slot()
+        self._wait_violation_slot()
         self.client.assert_city(request.agency_id)
         state.update(failure_phase="submitting", submission_state="unknown")
         try:
@@ -672,7 +689,7 @@ class ReportHttpCollector:
                                                 {"agency_id": request.agency_id, "start": request.start,
                                                  "end": request.end, "dataset": "violations"})
         finally:
-            self._last_export_at = time.monotonic()
+            self._last_violation_export_at = time.monotonic()
         state["submission_state"] = "submitted"
         url = nested_value(payload, ["result", "data", "fileUrl"])
         if url == "":
@@ -873,11 +890,15 @@ class ReportHttpCollector:
     def _resubmit_stalled_order_batch(self, item):
         request, directory, state = item["request"], item["directory"], item["state"]
         old_task_id = state.get("task_id", "")
+        old_matched = item.get("matched")
+        if old_task_id and isinstance(old_matched, dict):
+            item.setdefault("fallback_tasks", {})[str(old_task_id)] = dict(old_matched)
         attempt = int(item.get("resubmit_count", 0)) + 1
+        self._run_resubmit_count += 1
         mins = max(1, int(round(self.stall_resubmit_seconds / 60)))
         self.log(
             f"[重试] 本批运单导出（{request.start} 至 {request.end}，旧任务 {old_task_id or '未知'}）"
-            f"超过 {mins} 分钟未生成，自动放弃旧导出并重新提交（第 {attempt}/{STALLED_EXPORT_MAX_RESUBMITS} 次）"
+            f"超过 {mins} 分钟未生成，重新提交加速（第 {attempt}/{STALLED_EXPORT_MAX_RESUBMITS} 次，保留旧任务竞速监听）"
         )
         self._archive_stalled_receipts(directory, attempt)
         baseline = self._tasks()
@@ -922,9 +943,26 @@ class ReportHttpCollector:
                                          for key in ("exportTime", "fileName")):
                     raise BillCollectionError("本批运单任务身份发生变化，未下载其他记录")
                 matched = item["matched"] = rows[0]
-                if matched.get("statusDesc") in ("导出失败", "失败"):
+                # 若旧任务在重提后率先导出成功，直接采纳旧任务结果，避免重复等待
+                adopted_fallback = None
+                for fb_id, fb_prev in (item.get("fallback_tasks") or {}).items():
+                    fb_rows = [row for row in current if str(row["id"]) == fb_id]
+                    if (
+                        len(fb_rows) == 1
+                        and all(fb_rows[0].get(key) == fb_prev.get(key) for key in ("exportTime", "fileName"))
+                        and fb_rows[0].get("statusDesc") == "导出成功"
+                        and type(fb_rows[0].get("status")) is int
+                        and fb_rows[0]["status"] == 1
+                    ):
+                        adopted_fallback = fb_rows[0]
+                        break
+                if adopted_fallback is not None:
+                    item["matched"] = adopted_fallback
+                    item["state"]["task_id"] = str(adopted_fallback["id"])
+                    finished.append(index)
+                elif matched.get("statusDesc") in ("导出失败", "失败"):
                     raise BillCollectionError("本批运单导出失败，已保留原任务")
-                if matched.get("statusDesc") == "导出成功":
+                elif matched.get("statusDesc") == "导出成功":
                     if type(matched.get("status")) is not int or matched["status"] != 1:
                         raise BillCollectionError("运单导出成功状态与已核实协议不符")
                     finished.append(index)
@@ -950,7 +988,7 @@ class ReportHttpCollector:
             first, last = request.timestamps
             body = {"params": {"request": {"violationStartTime": first,
                                           "violationEndTime": last, "appealStatus": []}}}
-            self._wait_export_slot()
+            self._wait_violation_slot()
             self.client.assert_city(request.agency_id)
             v_state.update(failure_phase="submitting", submission_state="unknown")
             try:
@@ -958,7 +996,7 @@ class ReportHttpCollector:
                                                     {"agency_id": request.agency_id, "start": request.start,
                                                      "end": request.end, "dataset": "violations"})
             finally:
-                self._last_export_at = time.monotonic()
+                self._last_violation_export_at = time.monotonic()
             v_state["submission_state"] = "submitted"
             url = nested_value(payload, ["result", "data", "fileUrl"])
             self._mark(item, "violations", time.perf_counter() - started)
@@ -1505,6 +1543,7 @@ class ReportHttpCollector:
                                 continue
                             if self._should_resubmit_stalled(item["started"], int(item.get("resubmit_count", 0))):
                                 attempt = int(item.get("resubmit_count", 0)) + 1
+                                self._run_resubmit_count += 1
                                 old_tid = state.get("task_id", "")
                                 mins = max(1, int(round(self.stall_resubmit_seconds / 60)))
                                 self.log(

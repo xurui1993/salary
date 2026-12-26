@@ -121,15 +121,25 @@ def task_rows(payload):
 
 
 def new_task(baseline, current, started, finished):
-    candidates = []
+    strict_candidates = []
+    relaxed_candidates = []
     for row in current:
+        if str(row["id"]) in baseline:
+            continue
         timestamp = row.get("exportTime")
-        if (str(row["id"]) not in baseline and isinstance(timestamp, int) and not isinstance(timestamp, bool)
-                and started - 3000 <= timestamp <= finished + 3000):
-            candidates.append(row)
-    if len(candidates) > 1:
+        if not isinstance(timestamp, int) or isinstance(timestamp, bool):
+            continue
+        if started - 10_000 <= timestamp <= finished + 10_000:
+            strict_candidates.append(row)
+        if started - 120_000 <= timestamp <= finished + 120_000:
+            relaxed_candidates.append(row)
+    if len(strict_candidates) > 1:
         raise BillCollectionError("同一时间出现多个新运单导出任务，不能唯一关联本批")
-    return candidates[0] if candidates else None
+    if len(strict_candidates) == 1:
+        return strict_candidates[0]
+    if len(relaxed_candidates) > 1:
+        raise BillCollectionError("同一时间出现多个新运单导出任务，不能唯一关联本批")
+    return relaxed_candidates[0] if relaxed_candidates else None
 
 
 def query_count(payload, agency_id):

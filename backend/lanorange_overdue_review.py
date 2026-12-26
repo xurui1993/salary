@@ -17,7 +17,7 @@ from starlette.background import BackgroundTask
 
 from binding_source_auth import SourceAuthenticationRequired
 from binding_sources_http import authenticated
-from download_accounts import require_account
+from download_accounts import require_permission
 from fengshen_bill import BillCollectionError
 from lanorange_mdr_download import _json as mdr_json
 from lanorange_price_archive import (
@@ -372,7 +372,7 @@ def _fetch_overdue_detail(overdue_id: int) -> dict:
 
 @router.get('/options')
 def get_overdue_review_options(request: Request):
-    require_account(request)
+    require_permission(request, 'reports', 'payroll', any_of=True)
     try:
         return _fetch_overdue_options()
     except SourceAuthenticationRequired as exc:
@@ -392,7 +392,7 @@ def list_overdue_reviews(
     status: str = '',
     keyword: str = '',
 ):
-    require_account(request)
+    require_permission(request, 'reports', 'payroll', any_of=True)
     page = max(1, page)
     page_size = max(1, min(page_size, 100))
     try:
@@ -413,7 +413,7 @@ def list_overdue_reviews(
 
 @router.get('/{overdue_id}')
 def get_overdue_review_detail(overdue_id: int, request: Request):
-    require_account(request)
+    require_permission(request, 'reports', 'payroll', any_of=True)
     if overdue_id <= 0:
         raise HTTPException(400, '超期提审单号无效')
     try:
@@ -426,7 +426,7 @@ def get_overdue_review_detail(overdue_id: int, request: Request):
 
 @router.post('/export')
 async def export_overdue_reviews(request: Request):
-    require_account(request)
+    require_permission(request, 'reports', 'payroll', any_of=True)
     body = await request.json()
     if not isinstance(body, dict):
         body = {}

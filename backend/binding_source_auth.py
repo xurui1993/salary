@@ -249,21 +249,49 @@ def _scoped_state(source, state):
 def _token_from_state(source, state):
     config = SOURCES[source]
     if config.get('cookie_auth'):
-        # 浏览器会话本身就是凭据：用当前域下的 cookie/localStorage 名称生成
-        # 稳定的会话标记，登录成功后新增的认证项会改变标记，错误状态不会被复用。
-        names = set()
+        # 优先提取真实的登录令牌（如 hr_admin_token），避免仅靠键名哈希导致值变化后被 rejected_token 误吞。
+        token_name = str(config.get('token') or '')
+        if token_name:
+            for cookie in state.get('cookies', []):
+                if (isinstance(cookie, dict) and cookie.get('name') == token_name
+                        and isinstance(cookie.get('value'), str)
+                        and _host_matches(cookie.get('domain'), config['host'])):
+                    candidate = unquote(cookie['value']).strip()
+                    if 8 < len(candidate) < 16384:
+                        return candidate
+            for origin in state.get('origins', []):
+                if not isinstance(origin, dict) or not str(origin.get('origin', '')).startswith('https://' + config['host']):
+                    continue
+                for item in origin.get('localStorage', []):
+                    if not isinstance(item, dict):
+                        continue
+                    key_name = str(item.get('name') or '')
+                    if key_name == token_name or 'token' in key_name.lower() or 'authorization' in key_name.lower():
+                        candidate = item.get('value')
+                        try:
+                            candidate = json.loads(candidate)
+                        except (TypeError, ValueError):
+                            pass
+                        if isinstance(candidate, str):
+                            candidate = candidate.strip()
+                            if 8 < len(candidate) < 16384:
+                                return candidate
+        # 回退到会话指纹：同时哈希键名与键值摘要，确保登录后令牌值更新能立即被感知。
+        entries = set()
         for cookie in state.get('cookies', []):
             if isinstance(cookie, dict) and cookie.get('name') and _host_matches(cookie.get('domain'), config['host']):
-                names.add(('cookie', str(cookie['name'])))
+                val_hash = hashlib.sha256(str(cookie.get('value') or '').encode('utf-8', 'ignore')).hexdigest()[:16]
+                entries.add(('cookie', str(cookie['name']), val_hash))
         for origin in state.get('origins', []):
             if not isinstance(origin, dict) or not str(origin.get('origin', '')).startswith('https://' + config['host']):
                 continue
             for item in origin.get('localStorage', []):
                 if isinstance(item, dict) and item.get('name'):
-                    names.add(('storage', str(item['name'])))
-        if not names:
+                    val_hash = hashlib.sha256(str(item.get('value') or '').encode('utf-8', 'ignore')).hexdigest()[:16]
+                    entries.add(('storage', str(item['name']), val_hash))
+        if not entries:
             return None
-        return 'cookie-' + hashlib.sha256(repr(sorted(names)).encode()).hexdigest()[:40]
+        return 'cookie-' + hashlib.sha256(repr(sorted(entries)).encode()).hexdigest()[:40]
     token = next((unquote(cookie['value']) for cookie in state.get('cookies', [])
                   if isinstance(cookie, dict) and cookie.get('name') == config['token']
                   and isinstance(cookie.get('value'), str) and _host_matches(cookie.get('domain'), config['host'])), None)
@@ -427,7 +455,7 @@ def client(source, token=None, state=None):
                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36',
                 'Accept-Language': 'zh-CN,zh;q=0.9',
             })
-            if isinstance(token, str) and token and token not in ('cookie-marker', 'browser-session'):
+            if isinstance(token, str) and token and not token.startswith('cookie-') and token not in ('cookie-marker', 'browser-session'):
                 session.headers['Authorization'] = token if token.lower().startswith('bearer ') else 'Bearer ' + token
                 session.cookies.set(config['token'], token, domain=config['host'], path='/', secure=True)
         if state is None:
@@ -1052,18 +1080,22 @@ class SourceAuth:
                 preferred=self.login_mode(source)
                 need_mode=desktop.get('qr_state') not in ('visible','expired')
                 if need_mode:
-                    modes=[c for c in desktop.get('controls',[]) if c.get('kind')=='mode' and c.get('enabled',True)]
-                    attempted=self.mode_attempts.setdefault(source,set())
-                    # 每轮登录最多自动切换 4 次：官方页面在扫码/账号视图间跳转时，
-                    # 无上限的切换会变成窗口反复刷新，用户无法手动操作。
-                    labels=() if len(attempted)>=4 else ('钉钉登录','钉钉扫码登录','钉钉扫码','扫码登录','二维码登录','Scan QR code','QR Code')
-                    choice=next((c for label in labels for c in modes if c['label']==label and (page.url,c['label']) not in attempted),None)
-                    key=(page.url,choice['label']) if choice else None
-                    if choice:
-                        attempted.add(key);bindings[choice['id']].click(timeout=2500)
-                        desktop,bindings=inspect_login_page(source,page,desktop)
-                        challenge=desktop.pop('_challenge',None)
-                        qr_element=desktop.pop('_qr_element',None)
+                    current_host = (urlparse(page.url).hostname or '').lower()
+                    on_dingtalk = current_host == 'dingtalk.com' or current_host.endswith('.dingtalk.com')
+                    # 钉钉授权页默认即扫码视图，除非识别到账号密码表单，否则不重复点击「扫码登录」以免拖慢首码渲染。
+                    if not on_dingtalk or bool(desktop.get('fields')):
+                        modes=[c for c in desktop.get('controls',[]) if c.get('kind')=='mode' and c.get('enabled',True)]
+                        attempted=self.mode_attempts.setdefault(source,set())
+                        # 每轮登录最多自动切换 4 次：官方页面在扫码/账号视图间跳转时，
+                        # 无上限的切换会变成窗口反复刷新，用户无法手动操作。
+                        labels=() if len(attempted)>=4 else ('钉钉登录','钉钉扫码登录','钉钉扫码','扫码登录','二维码登录','Scan QR code','QR Code')
+                        choice=next((c for label in labels for c in modes if c['label']==label and (page.url,c['label']) not in attempted),None)
+                        key=(page.url,choice['label']) if choice else None
+                        if choice:
+                            attempted.add(key);bindings[choice['id']].click(timeout=2000)
+                            desktop,bindings=inspect_login_page(source,page,desktop)
+                            challenge=desktop.pop('_challenge',None)
+                            qr_element=desktop.pop('_qr_element',None)
             if source == 'baize' and not desktop.get('fields') and desktop.get('form_detection') == 'not_detected':
                 started_at = getattr(self, 'login_started_at', {}).get(source, 0)
                 if started_at and time.monotonic() - started_at < 12.0:
@@ -1079,15 +1111,17 @@ class SourceAuth:
                 if (preferred=='qr' or SOURCES.get(source, {}).get('dingtalk_qr')) and region and trusted(source,page.url):
                     if not old_image or time.monotonic()-self.qr_captured_at.get(source,0)>=1:
                         candidate=None
-                        try:
-                            candidate=page.screenshot(type='png',clip=region,timeout=1500)
-                        except Exception:
-                            candidate=None
-                        if (not (isinstance(candidate,bytes) and candidate.startswith(b'\x89PNG\r\n\x1a\n') and len(candidate)<=512*1024)) and qr_element is not None:
+                        # Canvas 二维码优先直接导出 DataURL（约 5ms），避免整页截图等待字体/动画导致卡顿。
+                        if qr_element is not None:
                             try:
-                                data_url = qr_element.evaluate("e=>e.tagName==='CANVAS'?e.toDataURL('image/png'):''")
+                                data_url = qr_element.evaluate("e=>e.tagName==='CANVAS'&&e.width>0&&e.height>0?e.toDataURL('image/png'):''")
                                 if isinstance(data_url, str) and data_url.startswith('data:image/png;base64,'):
                                     candidate = base64.b64decode(data_url.split(',', 1)[1])
+                            except Exception:
+                                candidate=None
+                        if not (isinstance(candidate,bytes) and candidate.startswith(b'\x89PNG\r\n\x1a\n') and len(candidate)<=512*1024):
+                            try:
+                                candidate=page.screenshot(type='png',clip=region,timeout=1500)
                             except Exception:
                                 candidate=None
                         if (not (isinstance(candidate,bytes) and candidate.startswith(b'\x89PNG\r\n\x1a\n') and len(candidate)<=512*1024)) and qr_element is not None:
@@ -1825,10 +1859,14 @@ class SourceAuth:
                     try:
                         if source == 'lanorange_mdr' and callable(getattr(page, 'locator', None)):
                             page.locator(
-                                'button[title*="钉钉"], [aria-label*="钉钉"], button:has-text("钉钉"), a:has-text("钉钉"), [role="button"]:has-text("钉钉"), [role="tab"]:has-text("钉钉")'
-                            ).first.click(timeout=4500)
+                                'button.dingtalk-btn, button[title*="钉钉"], [aria-label*="钉钉"], button:has-text("钉钉"), a:has-text("钉钉"), [role="button"]:has-text("钉钉"), [role="tab"]:has-text("钉钉")'
+                            ).first.click(timeout=2500)
+                            try:
+                                page.wait_for_url(lambda u: 'dingtalk.com' in u, timeout=2500)
+                            except Exception:
+                                pass
                         else:
-                            page.get_by_role('button', name='钉钉登录', exact=True).click(timeout=5000)
+                            page.get_by_role('button', name='钉钉登录', exact=True).click(timeout=3500)
                     except Exception:
                         if self._reuse_context(source, context, cancelled):
                             authenticated = True
@@ -1840,8 +1878,12 @@ class SourceAuth:
                             try:
                                 if callable(getattr(page, 'locator', None)):
                                     page.locator(
-                                        'button[title*="钉钉"], [aria-label*="钉钉"], button:has-text("钉钉"), a:has-text("钉钉"), [role="button"]:has-text("钉钉"), [role="tab"]:has-text("钉钉")'
-                                    ).first.click(timeout=3000)
+                                        'button.dingtalk-btn, button[title*="钉钉"], [aria-label*="钉钉"], button:has-text("钉钉"), a:has-text("钉钉"), [role="button"]:has-text("钉钉"), [role="tab"]:has-text("钉钉")'
+                                    ).first.click(timeout=2000)
+                                    try:
+                                        page.wait_for_url(lambda u: 'dingtalk.com' in u, timeout=2000)
+                                    except Exception:
+                                        pass
                             except Exception:
                                 pass
                 elif stored is not None:
@@ -1874,10 +1916,11 @@ class SourceAuth:
                     state = context.storage_state()
                     token = _token_from_state(source, state)
                     if token and token==rejected_token:token=None
+                    user_info = None
                     if token:
                         try:
                             with client(source, token, state) as session:
-                                identity(source, session, timeout=(5, 20))
+                                user_info = identity(source, session, timeout=(5, 20))
                         except SourceAuthenticationRequired:
                             rejected_token = token
                             token = None
@@ -1904,8 +1947,17 @@ class SourceAuth:
                             pass
                         authenticated = True
                         self._offer_credentials(source)
+                        now_iso = datetime.now(timezone.utc).isoformat()
+                        from platform_auth_control import display_identity
+                        identity_fields = display_identity(user_info) if isinstance(user_info, dict) else {}
                         with self.lock:
-                            self.states[source] = {'state': 'ready', 'message': '认证成功，下载使用 HTTP 接口'}
+                            self.states[source] = {
+                                'state': 'ready',
+                                'message': '认证成功，下载使用 HTTP 接口',
+                                'checked_at': now_iso,
+                                'verified_at': now_iso,
+                                **identity_fields,
+                            }
                         break
                     if source == 'baize':
                         # Confirm a newly issued token before scanning the old

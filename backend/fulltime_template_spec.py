@@ -30,6 +30,7 @@ ROLE_TO_DATASETS: dict[str, list[str]] = {
     "rider_monthly": ["rider_monthly"],
     "delivery_fee": ["delivery_fee", "fraud"],
     "all_city_send_orders": ["delivery_fee", "fraud", "delivery_waybill"],
+    "walmart_subsidy": ["delivery_fee", "fraud"],
     "penalty": ["penalty"],
     "problem": ["problem"],
     "rider_detail_curr": ["rider_detail"],
@@ -37,13 +38,14 @@ ROLE_TO_DATASETS: dict[str, list[str]] = {
     "attendance_detail": ["attendance_detail"],
     "payment_binding": ["payment_binding"],
     "invitation_records": ["invitation_records"],
-    "material_rental": ["material_rental"],
+    "material_rental": [],
 }
 
 ROLE_LABELS: dict[str, str] = {
     "rider_monthly": "风神账单（月度UB）",
     "delivery_fee": "配送费 + 欺诈单",
     "all_city_send_orders": "全城送订单（配送费筛选 + 运单距离）",
+    "walmart_subsidy": "沃尔玛补贴（配送单筛选）",
     "penalty": "违规扣款",
     "problem": "问题单",
     "rider_detail_curr": "当月骑手详情 / 有效出勤天",
@@ -130,6 +132,8 @@ def _classify_source_role(sheet_name: str, all_names: list[str]) -> str:
         return "all_city_send_orders"
     if clean in ("配送单", "考核配送明细"):
         return "delivery_fee"
+    if clean == "沃尔玛补贴":
+        return "walmart_subsidy"
     if clean.startswith("违规索赔"):
         return "penalty"
     if clean == "问题单":
@@ -212,7 +216,7 @@ def _spec_from_dict(data: dict[str, Any]) -> FulltimeTemplateSpec:
         source_sheets=[_to_sheet(s) for s in data.get("source_sheets") or []],
         summary_sheets=[_to_sheet(s) for s in data.get("summary_sheets") or []],
         manual_sheets=list(data.get("manual_sheets") or []),
-        required_datasets=list(data.get("required_datasets") or []),
+        required_datasets=[d for d in (data.get("required_datasets") or []) if d != "material_rental"],
         uses_all_city_send=bool(data.get("uses_all_city_send")),
     )
 
@@ -246,7 +250,7 @@ def inspect_fulltime_template(path: str | Path, city: str = "") -> FulltimeTempl
         city = p.name.replace("-全职template.xlsx", "").replace("-template.xlsx", "").replace(".xlsx", "").strip()
     stat = p.stat()
     cache_key = (str(p), stat.st_size, stat.st_mtime_ns)
-    disk_key = f"{p}|{stat.st_size}|{stat.st_mtime_ns}|v10"
+    disk_key = f"{p}|{stat.st_size}|{stat.st_mtime_ns}|v11"
 
     with _SPEC_CACHE_LOCK:
         cached = _SPEC_MEM_CACHE.get(cache_key)

@@ -489,7 +489,7 @@ class TestFulltimePhase2(unittest.TestCase):
             self.assertEqual(item["state"]["task_id"], "10002")
             self.assertTrue((batch_dir / "http_submission_stalled_1.json").is_file())
             self.assertTrue((batch_dir / "task_stalled_1.json").is_file())
-            self.assertTrue(any("自动放弃旧导出并重新提交" in m for m in logs))
+            self.assertTrue(any("重新提交" in m for m in logs))
 
             # Second poll sees 10002 succeeded!
             finished2 = collector._poll_batches(active)

@@ -433,6 +433,10 @@ class DownloadManager:
         xiaoxiang_all_dates = config.get('xiaoxiang_all_dates') is True
         waybill_all_city_send = config.get('waybill_all_city_send') is True
         merchant_by_city = config.get('merchant_by_city') is True
+        payroll_child_internal = config.get('_payroll_child_internal') is True
+        payroll_shared_collection = config.get('_payroll_shared_collection') is True
+        payroll_bypass_broker_op = config.get('_payroll_bypass_broker_op') is True
+        payroll_export_all_city_send = config.get('_payroll_export_all_city_send') is True
         business_intent = {key: config[key] for key in ('task_kind', 'generation_target', 'parent_batch_id', 'parent_workspace') if key in config}
         if config.get('include_separation') is True: business_intent['include_separation'] = True
         if 'exclude_separation' in config: business_intent['exclude_separation'] = config['exclude_separation']
@@ -449,6 +453,10 @@ class DownloadManager:
         if xiaoxiang_all_dates: config['xiaoxiang_all_dates'] = True
         if waybill_all_city_send: config['waybill_all_city_send'] = True
         if merchant_by_city: config['merchant_by_city'] = True
+        if payroll_child_internal: config['_payroll_child_internal'] = True
+        if payroll_shared_collection: config['_payroll_shared_collection'] = True
+        if payroll_bypass_broker_op: config['_payroll_bypass_broker_op'] = True
+        if payroll_export_all_city_send: config['_payroll_export_all_city_send'] = True
         if recovery_of is not None:
             config["resume_detail_from"] = recovery_of
             if resume_detail_source_dir is not None:
@@ -2151,9 +2159,15 @@ class DownloadManager:
                 lanes.add('baize')
             elif ds in ('problem', 'fraud', 'delivery_waybill'):
                 lanes.add('fengshen_orders')
+            elif ds == 'rider_detail':
+                lanes.add('fengshen_rider_detail')
             else:
                 lanes.add('fengshen_bills')
-        return next(iter(lanes)) if len(lanes) == 1 else 'fengshen'
+        if len(lanes) == 1:
+            return next(iter(lanes))
+        if all(ds.startswith('lcmdr_') for ds in datasets):
+            return 'lanorange_mdr'
+        return 'fengshen'
 
     def _lane_lock(self, lane: str) -> threading.Lock:
         with self._lock:

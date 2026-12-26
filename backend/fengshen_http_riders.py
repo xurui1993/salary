@@ -511,7 +511,9 @@ class RiderHttpCollector:
         import sys as _sys
         from binding_sources_http import load_rider_detail_cache, save_rider_detail_cache
         use_cache = "unittest" not in _sys.modules
-        cached = load_rider_detail_cache(plan.agency_id, plan.start, plan.end) if use_cache else None
+        # 骑手详情本地当日缓存仅在生成「骑手支付绑定」时复用；其他场景均直拉最新数据（拉完仍顺手刷新缓存供支付绑定复用）
+        allow_read_cache = use_cache and bool(getattr(plan, "allow_rider_detail_cache", False))
+        cached = load_rider_detail_cache(plan.agency_id, plan.start, plan.end) if allow_read_cache else None
         if cached is not None:
             cached_path, cached_meta = cached
             target_name = str(cached_meta.get("original_name") or f"骑手数据明细_{plan.start}_{plan.end}.csv")
