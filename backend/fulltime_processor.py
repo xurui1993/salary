@@ -31,6 +31,7 @@ from openpyxl.worksheet.formula import ArrayFormula
 import pandas as pd
 
 from fulltime_abnormal_exit import compute_abnormal_and_exit_remarks
+from fulltime_analysis import build_or_sync_analysis_sheet, unify_fulltime_workbook_styles
 from fulltime_fast_writer import FAST_SHEET_MIN_ROWS, FulltimeFastSheetWriter
 from fulltime_template_spec import FulltimeTemplateSpec, SheetSpec, inspect_fulltime_template
 
@@ -198,10 +199,15 @@ def _backfill_delivery_distance_if_needed(
     """
     if delivery_df is None or delivery_df.empty or waybill_df is None or waybill_df.empty:
         return delivery_df, 0
-    deliv_sheet = next((s for s in spec.source_sheets if s.role == "delivery_fee"), None)
-    if deliv_sheet is None:
-        return delivery_df, 0
-    target_dist_hdr = next((h for h in deliv_sheet.headers if "距离" in str(h)), None)
+    dist_candidate_roles = ("delivery_fee", "dongguan_rtmart_reward", "tianjin_distance_subsidy")
+    target_dist_hdr = None
+    for role_c in dist_candidate_roles:
+        s_match = next((s for s in spec.source_sheets if s.role == role_c), None)
+        if s_match is not None:
+            hdr = next((h for h in s_match.headers if "距离" in str(h) and "补贴" not in str(h) and "奖励" not in str(h)), None)
+            if hdr:
+                target_dist_hdr = hdr
+                break
     if not target_dist_hdr:
         return delivery_df, 0
     d_cols = [str(c) for c in delivery_df.columns]
@@ -682,8 +688,11 @@ def _build_lanorange_status_map(
         return status_map.setdefault(rid, {
             "employment_type": "",
             "work_status": "",
+            "recruit_source": "",
+            "vacation_worker": "",
             "leave_info": "",
             "change_info": "",
+            "change_date": "",
         })
 
     # 1. 蓝橙骑手档案（新键 lcmdr_archive，兼容旧键 lcmdr_rider_archive）
@@ -693,8 +702,10 @@ def _build_lanorange_status_map(
     if arc is not None and not arc.empty:
         cols = [str(c) for c in arc.columns]
         rid_col = _find_col(cols, ("骑手ID", "骑手id", "人员ID", "配送员ID"), ("骑手id",))
-        type_col = _find_col(cols, ("用工类型", "工作性质", "骑手类型", "兼全职"), ("用工", "性质", "兼全职"))
+        type_col = _find_col(cols, ("骑手类型", "用工类型", "工作性质", "兼全职"), ("骑手类型", "用工", "性质", "兼全职"))
         stat_col = _find_col(cols, ("在职状态", "人员状态", "状态"), ("在职", "状态"))
+        recruit_col = _find_col(cols, ("招聘来源",), ("招聘来源", "来源"))
+        vac_col = _find_col(cols, ("是否寒暑假工", "寒暑假工"), ("寒暑假",))
         if rid_col:
             for _, row in arc.iterrows():
                 rid = _norm_rider_id(row.get(rid_col))
@@ -705,6 +716,10 @@ def _build_lanorange_status_map(
                     item["employment_type"] = _clean_text(row.get(type_col))
                 if stat_col and _clean_text(row.get(stat_col)):
                     item["work_status"] = _clean_text(row.get(stat_col))
+                if recruit_col and _clean_text(row.get(recruit_col)):
+                    item["recruit_source"] = _clean_text(row.get(recruit_col))
+                if vac_col and _clean_text(row.get(vac_col)):
+                    item["vacation_worker"] = _clean_text(row.get(vac_col))
 
     # 2. 蓝橙骑手离职 / 骑手请假（新键 lcmdr_exit + lcmdr_leave，兼容旧键 lcmdr_resign_leave）
     for rl_key, default_tag in (("lcmdr_exit", "离职"), ("lcmdr_leave", "请假"), ("lcmdr_resign_leave", "离职/请假")):
@@ -743,9 +758,9 @@ def _build_lanorange_status_map(
                 rid = _norm_rider_id(row.get(rid_col))
                 if not rid:
                     continue
+                raw_dt = row.get(date_col) if date_col else None
+                parsed_d = _parse_excel_date(raw_dt, keep_time=False) if raw_dt is not None else None
                 if target_ym and date_col:
-                    raw_dt = row.get(date_col)
-                    parsed_d = _parse_excel_date(raw_dt, keep_time=False)
                     if isinstance(parsed_d, dt.date):
                         row_ym = parsed_d.strftime("%Y-%m")
                     else:
@@ -758,6 +773,10 @@ def _build_lanorange_status_map(
                 chg = _clean_text(row.get(chg_col)) if chg_col else "兼全职变更"
                 if chg:
                     item["change_info"] = chg
+                if date_col and raw_dt is not None:
+                    d_str = parsed_d.isoformat() if isinstance(parsed_d, dt.date) else _clean_text(raw_dt)
+                    if d_str and (not item["change_date"] or "全职" in chg or "兼转全" in chg):
+                        item["change_date"] = d_str
     return status_map
 
 
@@ -830,8 +849,11 @@ def build_full_staff_roster(
                     "rider_name": name,
                     "employment_type": lo.get("employment_type", ""),
                     "work_status": lo.get("work_status", ""),
+                    "recruit_source": lo.get("recruit_source", ""),
+                    "vacation_worker": lo.get("vacation_worker", ""),
                     "leave_info": lo.get("leave_info", ""),
                     "change_info": lo.get("change_info", ""),
+                    "change_date": lo.get("change_date", ""),
                 }
             elif name and not roster_map[key]["rider_name"]:
                 roster_map[key]["rider_name"] = name
@@ -1156,6 +1178,635 @@ def filter_walmart_subsidy_orders(
     return df, stats
 
 
+def filter_rtmart_attendance_rows(raw_detail_df: pd.DataFrame) -> pd.DataFrame:
+    """Filter current-month rider_detail rows for 天津「大润发有效出勤」.
+
+    Preserves the raw duration string in `有效在线时长` so the template's
+    Col Q `=ROUND(IFERROR(SUBSTITUTE(...)*24,0),3)` formula evaluates cleanly in Excel.
+    """
+    if raw_detail_df is None or raw_detail_df.empty:
+        return pd.DataFrame()
+    cols = [str(c) for c in raw_detail_df.columns]
+    team_col = _find_col(cols, ("团队名称", "站点名称", "所属站点"), ("团队名称", "站点"))
+    if not team_col:
+        return pd.DataFrame()
+    mask = raw_detail_df[team_col].fillna("").astype(str).str.contains("大润发", na=False)
+    return raw_detail_df.loc[mask].copy()
+
+
+def build_separation_price_diff_table(delivery_df: pd.DataFrame) -> pd.DataFrame:
+    """Build `(团队名称, 订单标签, 基础配送费)` reference table for 上海/广州「取送分离差价」.
+
+    Aggregates completed orders in `delivery_fee` by `(团队名称, 订单标签)` and selects the
+    modal (most frequent) positive `基础配送费` per pair so XLOOKUP formulas in `基本提成`
+    compute exact 取分离差价 and 送分离差价.
+    """
+    out_cols = ["团队名称", "订单标签", "基础配送费"]
+    if delivery_df is None or delivery_df.empty:
+        return pd.DataFrame(columns=out_cols)
+    cols = [str(c) for c in delivery_df.columns]
+    team_col = _find_col(cols, ("团队名称", "所属站点", "站点名称"), ("团队名称", "站点"))
+    tag_col = _find_col(cols, ("订单标签",), ("订单标签",))
+    fee_col = _find_col(cols, ("基础配送费",), ("基础配送费",))
+    detail_col = _find_col(cols, ("详情", "订单详情"), ("详情",))
+    if not (team_col and tag_col and fee_col):
+        return pd.DataFrame(columns=out_cols)
+
+    df = delivery_df
+    if detail_col:
+        df = df.loc[df[detail_col].astype(str).str.contains("完成单", na=False)]
+    if df.empty:
+        return pd.DataFrame(columns=out_cols)
+
+    work = pd.DataFrame({
+        "团队名称": df[team_col].fillna("").astype(str).str.strip(),
+        "订单标签": df[tag_col].fillna("").astype(str).str.strip(),
+        "基础配送费": pd.to_numeric(df[fee_col], errors="coerce"),
+    })
+    work = work.loc[
+        work["团队名称"].ne("")
+        & work["订单标签"].ne("")
+        & work["基础配送费"].notna()
+    ]
+    if work.empty:
+        return pd.DataFrame(columns=out_cols)
+
+    work["基础配送费"] = work["基础配送费"].round(4)
+    # Count frequency of each (团队名称, 订单标签, 基础配送费) and pick the most frequent fee
+    counts = (
+        work.groupby(["团队名称", "订单标签", "基础配送费"], as_index=False)
+        .size()
+        .sort_values(["团队名称", "订单标签", "size", "基础配送费"], ascending=[True, True, False, True])
+        .drop_duplicates(subset=["团队名称", "订单标签"], keep="first")
+    )
+    return counts[out_cols].reset_index(drop=True)
+
+
+def _prepare_cleaned_completed_delivery(
+    delivery_df: pd.DataFrame,
+    fraud_df: pd.DataFrame | None = None,
+) -> tuple[pd.DataFrame, int]:
+    """Filter delivery_df to completed, fraud-excluded, waybill-deduplicated rows."""
+    if delivery_df is None or delivery_df.empty:
+        return pd.DataFrame(), 0
+    cols = [str(c) for c in delivery_df.columns]
+    detail_col = _find_col(cols, ("详情", "订单详情"), ("详情",))
+    wb_col = _find_col(cols, ("运单号", "运单id", "配送单号"), ("运单号", "运单id"))
+
+    df = delivery_df
+    if detail_col:
+        df = df.loc[df[detail_col].astype(str).str.contains("完成单", na=False)]
+    if df.empty:
+        return pd.DataFrame(), 0
+
+    def _norm_wb(val: Any) -> str:
+        clean_w = _clean_order_no(val)
+        if not clean_w:
+            return ""
+        return re.sub(r"\.0+$", "", str(clean_w))
+
+    fraud_wbs: set[str] = set()
+    if fraud_df is not None and not fraud_df.empty:
+        f_cols = [str(c) for c in fraud_df.columns]
+        f_wb = _find_col(f_cols, ("运单id", "运单ID", "运单号", "配送单号"), ("运单id", "运单号"))
+        if f_wb:
+            for v in fraud_df[f_wb].dropna().tolist():
+                k = _norm_wb(v)
+                if k:
+                    fraud_wbs.add(k)
+
+    fraud_excluded = 0
+    if wb_col:
+        wb_norm = df[wb_col].map(_norm_wb)
+        if fraud_wbs:
+            is_fraud = wb_norm.isin(fraud_wbs)
+            fraud_excluded = int(is_fraud.sum())
+            if fraud_excluded > 0:
+                df = df.loc[~is_fraud]
+                wb_norm = wb_norm.loc[~is_fraud]
+        non_empty_wb = wb_norm.ne("")
+        dup_mask = non_empty_wb & wb_norm.duplicated(keep="first")
+        if dup_mask.any():
+            df = df.loc[~dup_mask]
+
+    return df.copy(), fraud_excluded
+
+
+def filter_dapeng_merchant_subsidy_orders(
+    delivery_df: pd.DataFrame,
+    fraud_df: pd.DataFrame | None = None,
+) -> tuple[pd.DataFrame, dict[str, int]]:
+    """Filter all completed, non-fraud, deduplicated orders for 深圳大鹏站 (for manual screening)."""
+    stats = {
+        "total_delivery": len(delivery_df) if delivery_df is not None else 0,
+        "dapeng_rows": 0,
+        "fraud_excluded": 0,
+        "dapeng_riders": 0,
+    }
+    if delivery_df is None or delivery_df.empty:
+        return pd.DataFrame(), stats
+    cols = [str(c) for c in delivery_df.columns]
+    team_col = _find_col(cols, ("团队名称", "所属站点", "站点名称"), ("团队名称", "站点"))
+    if not team_col:
+        return pd.DataFrame(), stats
+
+    pre = delivery_df.loc[delivery_df[team_col].fillna("").astype(str).str.contains("大鹏", na=False)]
+    if pre.empty:
+        return pd.DataFrame(), stats
+    df, fraud_excluded = _prepare_cleaned_completed_delivery(pre, fraud_df=fraud_df)
+    stats["fraud_excluded"] = fraud_excluded
+    stats["dapeng_rows"] = len(df)
+    rid_col = _find_col(cols, ("骑手ID", "骑手id"), ("骑手id",))
+    if rid_col and not df.empty:
+        stats["dapeng_riders"] = int(df[rid_col].map(_norm_rider_id).loc[lambda s: s != ""].nunique())
+    return df, stats
+
+
+_NINGBO_OPEN_PLATFORM_BRANDS = frozenset({"星巴克", "麦当劳", "肯德基"})
+_NINGBO_ALL_BRANDS = ("星巴克", "麦当劳", "肯德基", "沃尔玛", "喜茶", "必胜客", "炸鸡兄弟")
+
+
+def compute_ningbo_brand_orders(
+    delivery_df: pd.DataFrame,
+    fraud_df: pd.DataFrame | None = None,
+) -> dict[str, Any]:
+    """Count Ningbo brand external orders per (team, rider_id) matching finance 26-11 rules:
+    - 星巴克 / 麦当劳 / 肯德基: 门店名称 contains keyword AND 订单来源 == '开放平台'
+    - 必胜客 / 沃尔玛 / 喜茶 / 炸鸡兄弟: 门店名称 contains keyword (any 订单来源)
+    """
+    empty: dict[str, Any] = {"by_team_rider": {}, "by_norm_team_rider": {}, "totals": {}}
+    if delivery_df is None or delivery_df.empty:
+        return empty
+    cols = [str(c) for c in delivery_df.columns]
+    team_col = _find_col(cols, ("团队名称", "所属站点", "站点名称"), ("团队名称", "站点"))
+    rid_col = _find_col(cols, ("骑手ID", "骑手id"), ("骑手id",))
+    store_col = _find_col(cols, ("门店名称",), ("门店名称", "门店"))
+    src_col = _find_col(cols, ("订单来源",), ("订单来源",))
+    if not (team_col and rid_col and store_col):
+        return empty
+
+    df, _ = _prepare_cleaned_completed_delivery(delivery_df, fraud_df=fraud_df)
+    if df.empty:
+        return empty
+
+    stores = df[store_col].fillna("").astype(str)
+    sources = df[src_col].fillna("").astype(str).str.strip() if src_col else pd.Series("", index=df.index)
+    teams = df[team_col].fillna("").astype(str).str.strip()
+    rids = df[rid_col].map(_norm_rider_id)
+
+    by_tr: dict[str, dict[tuple[str, str], int]] = {}
+    by_norm: dict[str, dict[tuple[str, str], int]] = {}
+    totals: dict[str, int] = {}
+
+    is_open = sources.eq("开放平台")
+    for brand in _NINGBO_ALL_BRANDS:
+        mask = stores.str.contains(brand, regex=False, na=False)
+        if brand in _NINGBO_OPEN_PLATFORM_BRANDS and src_col:
+            mask = mask & is_open
+        cnt = int(mask.sum())
+        totals[brand] = cnt
+        if cnt == 0:
+            by_tr[brand] = {}
+            by_norm[brand] = {}
+            continue
+        b_tr: dict[tuple[str, str], int] = {}
+        b_norm: dict[tuple[str, str], int] = {}
+        norm_cache: dict[str, str] = {}
+        for t_val, r_val in zip(teams.loc[mask].tolist(), rids.loc[mask].tolist()):
+            if not t_val or not r_val:
+                continue
+            k = (t_val, r_val)
+            b_tr[k] = b_tr.get(k, 0) + 1
+            nt = norm_cache.get(t_val)
+            if nt is None:
+                nt = _norm_station_key(t_val)
+                norm_cache[t_val] = nt
+            nk = (nt, r_val)
+            b_norm[nk] = b_norm.get(nk, 0) + 1
+        by_tr[brand] = b_tr
+        by_norm[brand] = b_norm
+
+    return {"by_team_rider": by_tr, "by_norm_team_rider": by_norm, "totals": totals}
+
+
+def filter_dongguan_rtmart_reward_orders(
+    delivery_df: pd.DataFrame,
+    fraud_df: pd.DataFrame | None = None,
+) -> tuple[pd.DataFrame, dict[str, int]]:
+    """Filter completed, non-fraud, deduplicated RT-Mart orders for 东莞「大润发奖励」."""
+    stats = {
+        "total_delivery": len(delivery_df) if delivery_df is not None else 0,
+        "rtmart_rows": 0,
+        "distance_ge4_rows": 0,
+        "fraud_excluded": 0,
+    }
+    if delivery_df is None or delivery_df.empty:
+        return pd.DataFrame(), stats
+    cols = [str(c) for c in delivery_df.columns]
+    team_col = _find_col(cols, ("团队名称", "所属站点", "站点名称"), ("团队名称", "站点"))
+    if not team_col:
+        return pd.DataFrame(), stats
+
+    pre = delivery_df.loc[delivery_df[team_col].fillna("").astype(str).str.contains("大润发", na=False)]
+    if pre.empty:
+        return pd.DataFrame(), stats
+    df, fraud_excluded = _prepare_cleaned_completed_delivery(pre, fraud_df=fraud_df)
+    stats["fraud_excluded"] = fraud_excluded
+    stats["rtmart_rows"] = len(df)
+    dist_col = _find_col([str(c) for c in df.columns], ("订单距离(km)", "距离"), ("距离",))
+    if dist_col and not df.empty:
+        d_num = pd.to_numeric(df[dist_col], errors="coerce")
+        stats["distance_ge4_rows"] = int((d_num >= 4.0).sum())
+    return df, stats
+
+
+def filter_tianjin_distance_subsidy_orders(
+    delivery_df: pd.DataFrame,
+    fraud_df: pd.DataFrame | None = None,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Filter completed, non-fraud, deduplicated orders with 距离 >= 5km & non-大润发 for 天津「距离补贴（线下）」.
+
+    Sets `距离补贴` = 2 (RMB/order) matching finance 26-11 exact rule.
+    """
+    stats: dict[str, Any] = {
+        "total_delivery": len(delivery_df) if delivery_df is not None else 0,
+        "subsidy_rows": 0,
+        "fraud_excluded": 0,
+        "subsidy_wb_set": set(),
+    }
+    if delivery_df is None or delivery_df.empty:
+        return pd.DataFrame(), stats
+    cols = [str(c) for c in delivery_df.columns]
+    team_col = _find_col(cols, ("团队名称", "所属站点", "站点名称"), ("团队名称", "站点"))
+    dist_col = _find_col(cols, ("距离", "订单距离(km)"), ("距离",))
+    wb_col = _find_col(cols, ("运单号", "运单id", "配送单号"), ("运单号", "运单id"))
+    if not (team_col and dist_col):
+        return pd.DataFrame(), stats
+
+    d_num = pd.to_numeric(delivery_df[dist_col], errors="coerce")
+    pre_mask = (d_num >= 5.0) & (~delivery_df[team_col].fillna("").astype(str).str.contains("大润发", na=False))
+    pre = delivery_df.loc[pre_mask]
+    if pre.empty:
+        return pd.DataFrame(), stats
+    df, fraud_excluded = _prepare_cleaned_completed_delivery(pre, fraud_df=fraud_df)
+    stats["fraud_excluded"] = fraud_excluded
+    if df.empty:
+        return pd.DataFrame(), stats
+
+    df["距离补贴"] = 2
+    stats["subsidy_rows"] = len(df)
+    if wb_col:
+        wb_set: set[str] = set()
+        for v in df[wb_col].dropna().tolist():
+            c_w = _clean_order_no(v)
+            if c_w:
+                wb_set.add(re.sub(r"\.0+$", "", str(c_w)))
+        stats["subsidy_wb_set"] = wb_set
+    return df, stats
+
+
+def _format_cycle_period_label(start: str, end: str) -> str:
+    """Format '2026-11-01', '2026-11-15' -> '11.1-11.15' matching finance 兼职已发 结算周期."""
+    def _short_md(d: str) -> str:
+        parts = str(d or "").strip().split("-")
+        if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+            return f"{int(parts[1])}.{int(parts[2])}"
+        return str(d or "").strip()
+    s_lbl, e_lbl = _short_md(start), _short_md(end)
+    return f"{s_lbl}-{e_lbl}" if (s_lbl and e_lbl) else (s_lbl or e_lbl)
+
+
+def _read_parttime_paid_workbook(
+    xlsx_path: Path,
+    *,
+    city: str,
+    period_label: str,
+    cycle_type: str,
+) -> list[dict[str, Any]]:
+    """Extract paid part-time riders from a completed part-time payroll workbook's 配送所得表."""
+    rows_out: list[dict[str, Any]] = []
+    try:
+        wb = openpyxl.load_workbook(xlsx_path, read_only=True, data_only=True)
+    except Exception:
+        return rows_out
+    try:
+        target_sn = next((sn for sn in wb.sheetnames if "配送所得" in sn), None)
+        if not target_sn:
+            return rows_out
+        ws = wb[target_sn]
+        header_row_vals: list[str] | None = None
+        col_idx_map: dict[str, int] = {}
+        for row_vals in ws.iter_rows(values_only=True):
+            if header_row_vals is None:
+                norm_cells = [_norm_header(v) for v in row_vals]
+                if any("骑手id" in c for c in norm_cells) and any(
+                    ("团队名称" in c or "所属站点" in c or "站点" in c) for c in norm_cells
+                ):
+                    header_row_vals = [str(v or "").strip() for v in row_vals]
+                    for idx, nh in enumerate(norm_cells):
+                        if nh and nh not in col_idx_map:
+                            col_idx_map[nh] = idx
+                continue
+            def _pick(*cands: str) -> Any:
+                for cand in cands:
+                    ci = col_idx_map.get(_norm_header(cand))
+                    if ci is not None and ci < len(row_vals):
+                        return row_vals[ci]
+                return None
+
+            rid = _norm_rider_id(_pick("骑手ID", "骑手id"))
+            if not rid:
+                continue
+            team = _clean_text(_pick("团队名称", "所属站点", "站点名称", "站点"))
+            if not team or "合计" in team or "总计" in team:
+                continue
+            name = _clean_text(_pick("骑手姓名", "骑手名称", "姓名"))
+            total_orders = _to_float(_pick("总单量"))
+            if total_orders <= 0:
+                c_done = _to_float(_pick("完成单", "有效完成单"))
+                c_late = _to_float(_pick("完成单-不准时", "不准时单"))
+                total_orders = c_done + c_late
+            if total_orders <= 0:
+                continue
+            plan_val = _clean_text(_pick("蓝橙单价", "薪资方案", "结算单价", "单价"))
+            team_norm = team.replace("（", "(").replace("）", ")")
+            rid_val: Any = int(rid) if rid.isdigit() and len(rid) <= 14 else rid
+            ord_val: Any = int(round(total_orders)) if abs(total_orders - round(total_orders)) < 1e-6 else round(total_orders, 2)
+            rows_out.append({
+                "城市": city,
+                "团队名称": team_norm,
+                "所属站点": team_norm,
+                "骑手ID": rid_val,
+                "骑手姓名": name,
+                "骑手名称": name,
+                "总单量": ord_val,
+                "薪资方案": plan_val,
+                "结算单价": plan_val,
+                "结算周期": period_label,
+                "结算时间": period_label,
+                "结算类型": cycle_type,
+                "备注": "",
+            })
+    finally:
+        wb.close()
+    return rows_out
+
+
+def load_parttime_paid_dataframe(
+    root: Path,
+    city: str,
+    month: str,
+) -> tuple[pd.DataFrame, dict[str, int]]:
+    """Auto-link completed part-time payroll batches for `(city, month)` into `兼职已发`."""
+    stats = {"batches": 0, "rows": 0}
+    db_path = Path(root) / "backend/.local_downloads/payroll_queue.sqlite3"
+    if not db_path.is_file():
+        return pd.DataFrame(), stats
+
+    import json
+    import sqlite3
+    latest_by_scope: dict[tuple[str, str, str], dict[str, Any]] = {}
+    try:
+        conn = sqlite3.connect(str(db_path), timeout=15)
+        try:
+            db_rows = conn.execute(
+                "SELECT body FROM tasks WHERE status='completed' AND hidden=0 ORDER BY rowid ASC"
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception:
+        return pd.DataFrame(), stats
+
+    for (body_txt,) in db_rows:
+        try:
+            task = json.loads(body_txt)
+        except Exception:
+            continue
+        plan = task.get("plan") or {}
+        t_city = str(plan.get("city") or "").strip()
+        if t_city != city:
+            continue
+        t_month = str(plan.get("month") or "").strip()
+        t_start = str(plan.get("start") or "").strip()
+        t_end = str(plan.get("end") or "").strip()
+        if not (t_month == month or t_start.startswith(month) or t_end.startswith(month)):
+            continue
+        cycle = str(plan.get("cycle") or "兼职").strip()
+        scope_key = (t_start, t_end, cycle)
+        latest_by_scope[scope_key] = task
+
+    if not latest_by_scope:
+        return pd.DataFrame(), stats
+
+    try:
+        from delivery_store import project_store
+        store = project_store()
+    except Exception:
+        store = None
+
+    all_records: list[dict[str, Any]] = []
+    matched_batches = 0
+    for (t_start, t_end, cycle), task in sorted(latest_by_scope.items()):
+        wid = str(task.get("wid") or "download_shared")
+        batch_id = str(task.get("batch_id") or "")
+        xlsx_cand: Path | None = None
+        if store is not None and batch_id:
+            try:
+                loc = store.location(f"payroll:{wid}:{batch_id}", "result")
+                if loc and Path(loc).is_file():
+                    xlsx_cand = Path(loc)
+            except Exception:
+                pass
+        if xlsx_cand is None and batch_id:
+            for base_dir in (
+                Path(root) / "outputs/payroll_batches" / wid / batch_id,
+                Path(root) / "backend/.local_downloads/workspaces/payroll" / wid / batch_id,
+            ):
+                if base_dir.is_dir():
+                    cands = sorted(
+                        [p for p in base_dir.glob("*.xlsx") if not p.name.startswith(".") and "template" not in p.name.lower()],
+                        key=lambda p: p.stat().st_mtime,
+                        reverse=True,
+                    )
+                    if cands:
+                        xlsx_cand = cands[0]
+                        break
+        if xlsx_cand is None or not xlsx_cand.is_file():
+            continue
+        recs = _read_parttime_paid_workbook(
+            xlsx_cand,
+            city=city,
+            period_label=_format_cycle_period_label(t_start, t_end),
+            cycle_type=cycle,
+        )
+        if recs:
+            matched_batches += 1
+            all_records.extend(recs)
+
+    stats["batches"] = matched_batches
+    stats["rows"] = len(all_records)
+    return (pd.DataFrame(all_records) if all_records else pd.DataFrame()), stats
+
+
+def _format_duration_hms(total_hours: float) -> str:
+    """Format decimal hours back to Fengshen summary style like `12:26'1''` or `15d0:0'55''`."""
+    total_sec = int(round(max(0.0, total_hours) * 3600.0))
+    days, rem = divmod(total_sec, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, seconds = divmod(rem, 60)
+    if days > 0:
+        return f"{days}d{hours}:{minutes}'{seconds}''"
+    return f"{hours}:{minutes}'{seconds}''"
+
+
+def build_dongguan_rider_stats_table(raw_detail_df: pd.DataFrame, month: str) -> pd.DataFrame:
+    """Aggregate daily `rider_detail` into monthly summary matching 东莞「骑手详情统计」.
+
+    Computes exact `好评数` (sum) and `好评率` = round(好评数 / 有效完成单, 4),
+    matching finance 26-11 workbook to 4 decimal places.
+    """
+    out_cols = [
+        "开始日期", "截止日期", "骑手ID", "骑手姓名", "骑手手机号",
+        "团队ID", "团队名称", "所属管理分组", "骑手等级",
+        "最新入职时间", "最新离职时间", "在职状态", "入职时长",
+        "活跃天数", "有效在线时长", "午高峰有效在线时长", "晚高峰有效在线时长",
+        "有效完成单", "好评数", "好评率",
+    ]
+    if raw_detail_df is None or raw_detail_df.empty:
+        return pd.DataFrame(columns=out_cols)
+    cols = [str(c) for c in raw_detail_df.columns]
+    rid_col = _find_col(cols, ("骑手ID", "骑手id"), ("骑手id",))
+    team_col = _find_col(cols, ("团队名称", "站点名称", "所属站点"), ("团队名称", "站点"))
+    if not (rid_col and team_col):
+        return pd.DataFrame(columns=out_cols)
+
+    # Month start / end date
+    m_parts = str(month or "").strip().split("-")
+    if len(m_parts) == 2 and m_parts[0].isdigit() and m_parts[1].isdigit():
+        import calendar as _cal
+        y_i, m_i = int(m_parts[0]), int(m_parts[1])
+        start_dt = dt.date(y_i, m_i, 1)
+        end_dt = dt.date(y_i, m_i, _cal.monthrange(y_i, m_i)[1])
+    else:
+        start_dt, end_dt = "", ""
+
+    date_col = _find_col(cols, ("日期", "统计日期"), ("日期",))
+    name_col = _find_col(cols, ("骑手姓名", "姓名"), ("姓名",))
+    phone_col = _find_col(cols, ("骑手手机号", "手机号"), ("手机",))
+    tid_col = _find_col(cols, ("团队ID", "站点ID"), ("团队id", "站点id"))
+    grp_col = _find_col(cols, ("所属管理分组",), ("管理分组",))
+    lvl_col = _find_col(cols, ("骑手等级",), ("等级",))
+    join_col = _find_col(cols, ("最新入职时间",), ("入职时间",))
+    leave_col = _find_col(cols, ("最新离职时间",), ("离职时间",))
+    status_col = _find_col(cols, ("在职状态",), ("在职状态",))
+    tenure_col = _find_col(cols, ("入职时长",), ("入职时长",))
+    act_col = _find_col(cols, ("活跃天数",), ("活跃天数",))
+    on_col = _find_col(cols, ("有效在线时长",), ("有效在线时长",))
+    lunch_col = _find_col(cols, ("午高峰有效在线时长",), ("午高峰",))
+    dinner_col = _find_col(cols, ("晚高峰有效在线时长",), ("晚高峰",))
+    done_col = _find_col(cols, ("有效完成单", "完成单"), ("有效完成单",))
+    good_col = _find_col(cols, ("好评数",), ("好评数",))
+
+    df = raw_detail_df.copy()
+    if date_col:
+        df["__sort_d"] = df[date_col].astype(str)
+        df = df.sort_values("__sort_d", ascending=True)
+
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    for _, row in df.iterrows():
+        rid = _norm_rider_id(row[rid_col])
+        team = _clean_text(row[team_col])
+        if not rid or not team:
+            continue
+        key = (rid, team)
+        rec = groups.get(key)
+        if rec is None:
+            rec = {
+                "开始日期": start_dt,
+                "截止日期": end_dt,
+                "骑手ID": int(rid) if rid.isdigit() and len(rid) <= 14 else rid,
+                "骑手姓名": "",
+                "骑手手机号": "",
+                "团队ID": None,
+                "团队名称": team,
+                "所属管理分组": None,
+                "骑手等级": "",
+                "最新入职时间": "",
+                "最新离职时间": "",
+                "在职状态": "",
+                "入职时长": "",
+                "活跃天数": 0,
+                "_on_h": 0.0,
+                "_lunch_h": 0.0,
+                "_dinner_h": 0.0,
+                "有效完成单": 0,
+                "好评数": 0,
+            }
+            groups[key] = rec
+        # Update snapshot metadata from latest row
+        if name_col and _clean_text(row[name_col]):
+            rec["骑手姓名"] = _clean_text(row[name_col])
+        if phone_col and _clean_text(row[phone_col]):
+            rec["骑手手机号"] = _clean_text(row[phone_col])
+        if tid_col and _norm_rider_id(row[tid_col]):
+            tv = _norm_rider_id(row[tid_col])
+            rec["团队ID"] = int(tv) if tv.isdigit() and len(tv) <= 14 else tv
+        if grp_col and _clean_text(row[grp_col]):
+            rec["所属管理分组"] = _clean_text(row[grp_col])
+        if lvl_col and _clean_text(row[lvl_col]):
+            rec["骑手等级"] = _clean_text(row[lvl_col])
+        if join_col and _clean_text(row[join_col]):
+            rec["最新入职时间"] = _clean_text(row[join_col])
+        if leave_col and _clean_text(row[leave_col]):
+            rec["最新离职时间"] = _clean_text(row[leave_col])
+        if status_col and _clean_text(row[status_col]):
+            rec["在职状态"] = _clean_text(row[status_col])
+        if tenure_col and _clean_text(row[tenure_col]):
+            rec["入职时长"] = _clean_text(row[tenure_col])
+        # Accumulate metrics
+        if act_col:
+            rec["活跃天数"] += int(round(_to_float(row[act_col])))
+        if on_col:
+            rec["_on_h"] += _parse_duration_to_hours(row[on_col]) or 0.0
+        if lunch_col:
+            rec["_lunch_h"] += _parse_duration_to_hours(row[lunch_col]) or 0.0
+        if dinner_col:
+            rec["_dinner_h"] += _parse_duration_to_hours(row[dinner_col]) or 0.0
+        if done_col:
+            rec["有效完成单"] += int(round(_to_float(row[done_col])))
+        if good_col:
+            rec["好评数"] += int(round(_to_float(row[good_col])))
+
+    final_rows: list[dict[str, Any]] = []
+    for rec in groups.values():
+        done_v = rec["有效完成单"]
+        good_v = rec["好评数"]
+        rate = round(good_v / done_v, 4) if done_v > 0 else 0.0
+        final_rows.append({
+            "开始日期": rec["开始日期"],
+            "截止日期": rec["截止日期"],
+            "骑手ID": rec["骑手ID"],
+            "骑手姓名": rec["骑手姓名"],
+            "骑手手机号": rec["骑手手机号"],
+            "团队ID": rec["团队ID"],
+            "团队名称": rec["团队名称"],
+            "所属管理分组": rec["所属管理分组"],
+            "骑手等级": rec["骑手等级"],
+            "最新入职时间": rec["最新入职时间"],
+            "最新离职时间": rec["最新离职时间"],
+            "在职状态": rec["在职状态"],
+            "入职时长": rec["入职时长"],
+            "活跃天数": rec["活跃天数"],
+            "有效在线时长": _format_duration_hms(rec["_on_h"]),
+            "午高峰有效在线时长": _format_duration_hms(rec["_lunch_h"]),
+            "晚高峰有效在线时长": _format_duration_hms(rec["_dinner_h"]),
+            "有效完成单": done_v,
+            "好评数": good_v,
+            "好评率": rate,
+        })
+    return pd.DataFrame(final_rows, columns=out_cols)
+
+
 def compute_delivery_metrics(
     delivery_df: pd.DataFrame | None,
     problem_df: pd.DataFrame | None = None,
@@ -1176,13 +1827,18 @@ def compute_delivery_metrics(
         "split_by_norm_team_rider": {},
         "sep_orders_by_team_rider": {},
         "sep_orders_by_norm_team_rider": {},
+        "deliver_sep_orders_by_team_rider": {},
+        "deliver_sep_orders_by_norm_team_rider": {},
         "attendance_by_team_rider": {},
         "attendance_by_norm_team_rider": {},
+        "base_unit_price_by_team": {},
+        "base_unit_price_by_norm_team": {},
         "valid_rows": 0,
         "late_rows": 0,
         "timeout_rows": 0,
         "t10_rows": 0,
         "sep_order_rows": 0,
+        "deliver_sep_order_rows": 0,
         "fraud_excluded": 0,
     }
     if delivery_df is None or delivery_df.empty:
@@ -1247,28 +1903,39 @@ def compute_delivery_metrics(
     details = df[detail_col].tolist() if detail_col else [""] * len(df)
     tag_col = _find_col(cols, ("订单标签", "标品", "业务类型", "备注"), ("标签", "标品"))
     tags = df[tag_col].tolist() if tag_col else [""] * len(df)
+    base_fee_col = _find_col(cols, ("基础配送费",), ("基础配送费",))
+    amount_col = _find_col(cols, ("金额", "总金额"), ("金额",))
+    if amount_col and base_fee_col and amount_col == base_fee_col:
+        amount_col = None
+    base_fees = df[base_fee_col].tolist() if base_fee_col else [None] * len(df)
+    amounts = df[amount_col].tolist() if amount_col else [None] * len(df)
 
     seen_wbs: set[str] = set()
     orders_by_tr: dict[tuple[str, str], list[int]] = {}       # (team, rid) -> [valid_cnt, late_cnt]
     # split_by_tr: [pure_valid_cnt, timeout_cnt, t10_cnt, weekday_cnt, weekend_cnt] (供东莞基本提成拆分列)
     split_by_tr: dict[tuple[str, str], list[int]] = {}
     sep_by_tr: dict[tuple[str, str], int] = {}
+    deliver_sep_by_tr: dict[tuple[str, str], int] = {}
     team_rider_dates: dict[tuple[str, str], set[str]] = {}
+    team_fee_stats: dict[str, list[float]] = {}  # team -> [order_cnt, base_fee_sum, amount_sum]
     valid_total = 0
     late_total = 0
     timeout_total = 0
     t10_total = 0
     sep_order_total = 0
+    deliver_sep_order_total = 0
     fraud_excluded = 0
 
     # 高基数 50 万+ 行循环热路径缓存（骑手 ~1k、站点 ~20、日期 ~31、详情/标签 <20）
     rid_cache: dict[Any, str] = {}
     team_cache: dict[Any, str] = {}
     date_cache: dict[Any, tuple[str, int]] = {}  # raw_prefix -> (d_key, day_kind: 0=none, 1=weekday, 2=weekend)
-    detail_cache: dict[Any, tuple[bool, bool]] = {}  # raw_detail -> (has_timeout_or_late, has_sep)
-    tag_sep_cache: dict[Any, bool] = {}
+    detail_cache: dict[Any, tuple[bool, bool, bool]] = {}  # raw_detail -> (has_timeout_or_late, has_qu_sep, has_song_sep)
+    tag_sep_cache: dict[Any, tuple[bool, bool]] = {}  # raw_tag -> (has_qu_sep, has_song_sep)
 
-    for raw_team, raw_rid, raw_wb, raw_date, raw_detail, raw_tag in zip(teams, rids, wbs, dates, details, tags):
+    for raw_team, raw_rid, raw_wb, raw_date, raw_detail, raw_tag, raw_bf, raw_amt in zip(
+        teams, rids, wbs, dates, details, tags, base_fees, amounts
+    ):
         rid = rid_cache.get(raw_rid)
         if rid is None:
             rid = _norm_rider_id(raw_rid)
@@ -1333,6 +2000,18 @@ def compute_delivery_metrics(
         else:
             valid_total += 1
 
+        # 按站点聚合非欺诈完成单的基础配送费与金额（供「分析」U 列基础单价使用）
+        if base_fee_col or amount_col:
+            fs_item = team_fee_stats.get(team)
+            bf_val = _to_float(raw_bf) if base_fee_col else 0.0
+            amt_val = _to_float(raw_amt) if amount_col else 0.0
+            if fs_item is None:
+                team_fee_stats[team] = [1.0, bf_val, amt_val]
+            else:
+                fs_item[0] += 1.0
+                fs_item[1] += bf_val
+                fs_item[2] += amt_val
+
         # 东莞拆分口径：T10 / 超时 / 纯完成单 + 工作日 / 周末
         det_flags = detail_cache.get(raw_detail)
         if det_flags is None:
@@ -1340,9 +2019,10 @@ def compute_delivery_metrics(
             det_flags = (
                 ("超时" in detail_txt) or ("不准时" in detail_txt),
                 ("取分离" in detail_txt) or ("取送分离" in detail_txt),
+                ("送分离" in detail_txt),
             )
             detail_cache[raw_detail] = det_flags
-        det_late, det_sep = det_flags
+        det_late, det_sep, det_deliver_sep = det_flags
 
         is_t10 = bool(wb_str and wb_str in t10_waybills)
         is_timeout = (not is_t10) and (det_late or bool(wb_str and wb_str in timeout_waybills))
@@ -1363,15 +2043,22 @@ def compute_delivery_metrics(
         elif day_kind == 1:
             sp[3] += 1
 
-        # A-6: 识别「取分离单」（基于订单标签/标品/详情，与排除分离站点解耦）
-        tag_sep = tag_sep_cache.get(raw_tag)
-        if tag_sep is None:
+        # A-6: 识别「取分离单」与「送分离单」（基于订单标签/标品/详情，与排除分离站点解耦）
+        tag_flags = tag_sep_cache.get(raw_tag)
+        if tag_flags is None:
             tag_txt = _clean_text(raw_tag)
-            tag_sep = ("取分离" in tag_txt) or ("取送分离" in tag_txt)
-            tag_sep_cache[raw_tag] = tag_sep
+            tag_flags = (
+                ("取分离" in tag_txt) or ("取送分离" in tag_txt),
+                ("送分离" in tag_txt),
+            )
+            tag_sep_cache[raw_tag] = tag_flags
+        tag_sep, tag_deliver_sep = tag_flags
         if tag_sep or det_sep:
             sep_by_tr[key] = sep_by_tr.get(key, 0) + 1
             sep_order_total += 1
+        if tag_deliver_sep or det_deliver_sep:
+            deliver_sep_by_tr[key] = deliver_sep_by_tr.get(key, 0) + 1
+            deliver_sep_order_total += 1
 
         if d_key:
             d_set = team_rider_dates.get(key)
@@ -1413,6 +2100,12 @@ def compute_delivery_metrics(
         nk = (nt, rid)
         sep_by_norm_tr[nk] = sep_by_norm_tr.get(nk, 0) + cnt
 
+    deliver_sep_by_norm_tr: dict[tuple[str, str], int] = {}
+    for (team, rid), cnt in deliver_sep_by_tr.items():
+        nt = norm_station_cache.setdefault(team, _norm_station_key(team))
+        nk = (nt, rid)
+        deliver_sep_by_norm_tr[nk] = deliver_sep_by_norm_tr.get(nk, 0) + cnt
+
     norm_team_rider_dates: dict[tuple[str, str], set[str]] = {}
     for (team, rid), dset in team_rider_dates.items():
         nt = norm_station_cache.setdefault(team, _norm_station_key(team))
@@ -1426,6 +2119,25 @@ def compute_delivery_metrics(
     attendance_by_tr = {k: len(v) for k, v in team_rider_dates.items()}
     attendance_by_norm_tr = {k: len(v) for k, v in norm_team_rider_dates.items()}
 
+    base_unit_price_by_team: dict[str, float] = {}
+    base_unit_price_by_norm_team: dict[str, float] = {}
+    for team, (cnt_f, bf_sum, amt_sum) in team_fee_stats.items():
+        if cnt_f <= 0:
+            continue
+        is_rtmart = "大润发" in team
+        if is_rtmart:
+            if not amount_col and not base_fee_col:
+                continue
+            fee_sum = amt_sum if amount_col else bf_sum
+        else:
+            if not base_fee_col and not amount_col:
+                continue
+            fee_sum = bf_sum if base_fee_col else amt_sum
+        unit_p = round(fee_sum / cnt_f, 2)
+        base_unit_price_by_team[team] = unit_p
+        nt = norm_station_cache.setdefault(team, _norm_station_key(team))
+        base_unit_price_by_norm_team[nt] = unit_p
+
     return {
         "has_data": bool(orders_by_tr),
         "orders_by_team_rider": {k: (v[0], v[1]) for k, v in orders_by_tr.items()},
@@ -1434,13 +2146,18 @@ def compute_delivery_metrics(
         "split_by_norm_team_rider": {k: tuple(v) for k, v in split_by_norm_tr.items()},
         "sep_orders_by_team_rider": sep_by_tr,
         "sep_orders_by_norm_team_rider": sep_by_norm_tr,
+        "deliver_sep_orders_by_team_rider": deliver_sep_by_tr,
+        "deliver_sep_orders_by_norm_team_rider": deliver_sep_by_norm_tr,
         "attendance_by_team_rider": attendance_by_tr,
         "attendance_by_norm_team_rider": attendance_by_norm_tr,
+        "base_unit_price_by_team": base_unit_price_by_team,
+        "base_unit_price_by_norm_team": base_unit_price_by_norm_team,
         "valid_rows": valid_total,
         "late_rows": late_total,
         "timeout_rows": timeout_total,
         "t10_rows": t10_total,
         "sep_order_rows": sep_order_total,
+        "deliver_sep_order_rows": deliver_sep_order_total,
         "fraud_excluded": fraud_excluded,
     }
 
@@ -1638,6 +2355,35 @@ def _write_dataframe_to_sheet(
     return len(df)
 
 
+def build_payment_binding_map(payment_binding_df: pd.DataFrame | None) -> dict[str, dict[str, str]]:
+    """Build rider_id -> payment binding lookup for auto-filling non-formula binding columns in 配送所得表."""
+    out: dict[str, dict[str, str]] = {}
+    if payment_binding_df is None or payment_binding_df.empty:
+        return out
+    cols = [str(c) for c in payment_binding_df.columns]
+    rid_col = _find_col(cols, ("骑手ID", "骑手id"), ("骑手id",))
+    if not rid_col:
+        return out
+    fs_col = _find_col(cols, ("风神绑定",), ("风神绑定",))
+    pf_col = _find_col(cols, ("发薪平台绑定", "云优绑定", "商翼绑定"), ("平台绑定", "云优绑定", "商翼绑定"))
+    st_col = _find_col(cols, ("绑定情况",), ("绑定情况",))
+    id_col = _find_col(cols, ("收款人身份证号码", "收款人身份证"), ("收款人身份证",))
+    ph_col = _find_col(cols, ("收款人手机号码", "收款人手机号"), ("收款人手机",))
+
+    for _, row in payment_binding_df.iterrows():
+        rid = _norm_rider_id(row[rid_col])
+        if not rid or rid in out:
+            continue
+        out[rid] = {
+            "fengshen_bind": _clean_text(row[fs_col]) if fs_col else "",
+            "platform_bind": _clean_text(row[pf_col]) if pf_col else "",
+            "bind_status": _clean_text(row[st_col]) if st_col else "",
+            "payee_idcard": _clean_order_no(row[id_col]) or "" if id_col else "",
+            "payee_phone": _clean_order_no(row[ph_col]) or "" if ph_col else "",
+        }
+    return out
+
+
 def _write_summary_roster_to_sheet(
     ws,
     sheet_spec: SheetSpec,
@@ -1648,6 +2394,8 @@ def _write_summary_roster_to_sheet(
     delivery_metrics: dict[str, Any] | None = None,
     salary_plan_map: dict[str, dict[str, Any]] | None = None,
     abnormal_exit_map: dict[str, dict[str, Any]] | None = None,
+    brand_orders_map: dict[str, Any] | None = None,
+    payment_binding_map: dict[str, dict[str, str]] | None = None,
 ) -> int:
     """Populate full-staff skeleton columns, delivery-derived order/attendance metrics, and translate built-in formulas."""
     start_row = sheet_spec.data_start_row
@@ -1690,7 +2438,11 @@ def _write_summary_roster_to_sheet(
         _find_idx(lambda h, nh: any(k in nh for k in ("骑手姓名", "骑手名称", "姓名")))
         or _find_idx(lambda h, nh: nh == "骑手")
     )
-    status_col_idx = _find_idx(lambda h, nh: any(k in h for k in ("离职", "在职状态", "兼全职", "人员状态")))
+    status_col_idx = (
+        None
+        if sheet_spec.role == "delivery_income"
+        else _find_idx(lambda h, nh: any(k in h for k in ("离职", "在职状态", "兼全职", "人员状态")))
+    )
 
     # 配送单聚合列（仅针对模板中的非公式空白列自动回填；已有公式列如韶关基本提成 G/H/I 保持不动）
     has_deliv = bool(delivery_metrics and delivery_metrics.get("has_data"))
@@ -1702,6 +2454,8 @@ def _write_summary_roster_to_sheet(
     att_days_norm_map: dict[tuple[str, str], int] = delivery_metrics.get("attendance_by_norm_team_rider", {}) if has_deliv else {}
     sep_orders_map: dict[tuple[str, str], int] = delivery_metrics.get("sep_orders_by_team_rider", {}) if has_deliv else {}
     sep_orders_norm_map: dict[tuple[str, str], int] = delivery_metrics.get("sep_orders_by_norm_team_rider", {}) if has_deliv else {}
+    deliver_sep_orders_map: dict[tuple[str, str], int] = delivery_metrics.get("deliver_sep_orders_by_team_rider", {}) if has_deliv else {}
+    deliver_sep_orders_norm_map: dict[tuple[str, str], int] = delivery_metrics.get("deliver_sep_orders_by_norm_team_rider", {}) if has_deliv else {}
 
     valid_done_col_idx: int | None = None
     late_done_col_idx: int | None = None
@@ -1710,6 +2464,7 @@ def _write_summary_roster_to_sheet(
     weekday_col_idx: int | None = None
     weekend_col_idx: int | None = None
     sep_order_col_idx: int | None = None
+    deliver_sep_order_col_idx: int | None = None
     total_done_col_idx: int | None = None
     att_days_col_idx: int | None = None
 
@@ -1720,12 +2475,25 @@ def _write_summary_roster_to_sheet(
         late_done_col_idx = _find_idx(lambda h, nh: "完成单" in nh and "不准时" in nh)
         weekday_col_idx = _find_idx(lambda h, nh: nh == "工作日")
         weekend_col_idx = _find_idx(lambda h, nh: nh == "周末")
-        sep_order_col_idx = _find_idx(lambda h, nh: nh == "取分离单" or ("取分离" in nh and "提成" not in nh))
+        sep_order_col_idx = _find_idx(
+            lambda h, nh: nh == "取分离单" or ("取分离" in nh and not any(x in nh for x in ("提成", "差价", "已结")))
+        )
+        deliver_sep_order_col_idx = _find_idx(
+            lambda h, nh: nh == "送分离单" or ("送分离" in nh and not any(x in nh for x in ("提成", "差价", "已结")))
+        )
         total_done_col_idx = _find_idx(
             lambda h, nh: "总单量" in nh and not any(x in nh for x in ("账单", "线上", "麻豆人", "紫椴"))
         )
     elif has_deliv and sheet_spec.role == "safety_fund":
         att_days_col_idx = _find_idx(lambda h, nh: "出勤天" in nh and "已发" not in nh)
+
+    brand_col_indices: list[tuple[int, str]] = []
+    if brand_orders_map and sheet_spec.role == "basic_commission":
+        by_tr_brands = brand_orders_map.get("by_team_rider") or {}
+        for brand_name in by_tr_brands:
+            b_idx = _find_idx(lambda h, nh, bn=_norm_header(brand_name): nh == bn)
+            if b_idx:
+                brand_col_indices.append((b_idx, brand_name))
 
     # 导入薪资方案 / 首跑日期 / 方案备注列（仅回填非公式列）
     plan_col_idx: int | None = None
@@ -1741,16 +2509,42 @@ def _write_summary_roster_to_sheet(
     # A-4: 三亚「所有补贴」非公式默认判断列（自离前 / 是否兼职转全职）
     pre_resign_col_idx: int | None = None
     part_to_full_col_idx: int | None = None
+    part_to_full_date_col_idx: int | None = None
     if sheet_spec.role == "all_subsidies":
         pre_resign_col_idx = _find_idx(lambda h, nh: nh == "自离前")
         part_to_full_col_idx = _find_idx(lambda h, nh: nh in ("是否兼职转全职", "兼职转全职"))
+    elif sheet_spec.role == "basic_commission":
+        part_to_full_date_col_idx = _find_idx(lambda h, nh: "兼转全日期" in nh or "全职日期" in nh)
 
-    # 配送所得表「是否异常」与「蓝橙离职流程备注」列
+    # 配送所得表「是否异常」与「蓝橙离职流程备注」列 + 蓝橙4列档案 + 蓝橙流程 + 5 个支付绑定非公式列
     abnormal_col_idx: int | None = None
     exit_remark_col_idx: int | None = None
-    if abnormal_exit_map and sheet_spec.role == "delivery_income":
-        abnormal_col_idx = _find_idx(lambda h, nh: nh == "是否异常")
-        exit_remark_col_idx = _find_idx(lambda h, nh: nh == "蓝橙离职流程备注")
+    lo_work_status_col_idx: int | None = None
+    lo_recruit_col_idx: int | None = None
+    lo_vacation_col_idx: int | None = None
+    lo_rider_type_col_idx: int | None = None
+    lo_flow_col_idx: int | None = None
+    if sheet_spec.role == "delivery_income":
+        if abnormal_exit_map:
+            abnormal_col_idx = _find_idx(lambda h, nh: nh == "是否异常")
+            exit_remark_col_idx = _find_idx(lambda h, nh: nh == "蓝橙离职流程备注")
+        lo_work_status_col_idx = _find_idx(lambda h, nh: nh == "在职状态")
+        lo_recruit_col_idx = _find_idx(lambda h, nh: nh == "招聘来源")
+        lo_vacation_col_idx = _find_idx(lambda h, nh: nh == "是否寒暑假工")
+        lo_rider_type_col_idx = _find_idx(lambda h, nh: nh == "骑手类型")
+        lo_flow_col_idx = _find_idx(lambda h, nh: nh == "蓝橙流程")
+
+    pb_fs_col_idx: int | None = None
+    pb_pf_col_idx: int | None = None
+    pb_st_col_idx: int | None = None
+    pb_id_col_idx: int | None = None
+    pb_ph_col_idx: int | None = None
+    if payment_binding_map and sheet_spec.role == "delivery_income":
+        pb_fs_col_idx = _find_idx(lambda h, nh: nh == "风神绑定")
+        pb_pf_col_idx = _find_idx(lambda h, nh: nh in ("发薪平台绑定", "云优绑定", "商翼绑定"))
+        pb_st_col_idx = _find_idx(lambda h, nh: nh == "绑定情况")
+        pb_id_col_idx = _find_idx(lambda h, nh: nh in ("收款人身份证号码", "收款人身份证"))
+        pb_ph_col_idx = _find_idx(lambda h, nh: nh in ("收款人手机号码", "收款人手机号", "手机号码"))
 
     use_split_mode = bool(timeout_done_col_idx or t10_done_col_idx)
 
@@ -1822,6 +2616,20 @@ def _write_summary_roster_to_sheet(
             if sep_v is None:
                 sep_v = sep_orders_norm_map.get(norm_tr_key, 0)
             ws_cell(row=r_idx, column=sep_order_col_idx, value=sep_v)
+        if deliver_sep_order_col_idx:
+            dsep_v = deliver_sep_orders_map.get(tr_key)
+            if dsep_v is None:
+                dsep_v = deliver_sep_orders_norm_map.get(norm_tr_key, 0)
+            ws_cell(row=r_idx, column=deliver_sep_order_col_idx, value=dsep_v)
+        if brand_col_indices and brand_orders_map:
+            b_tr_all = brand_orders_map.get("by_team_rider") or {}
+            b_norm_all = brand_orders_map.get("by_norm_team_rider") or {}
+            for b_col_i, b_name in brand_col_indices:
+                b_map = b_tr_all.get(b_name) or {}
+                b_val = b_map.get(tr_key)
+                if b_val is None:
+                    b_val = (b_norm_all.get(b_name) or {}).get(norm_tr_key, 0)
+                ws_cell(row=r_idx, column=b_col_i, value=b_val)
         if att_days_col_idx:
             att_d = att_days_map.get(tr_key)
             if att_d is None:
@@ -1847,6 +2655,12 @@ def _write_summary_roster_to_sheet(
         if part_to_full_col_idx:
             chg_txt = str(person.get("change_info") or "")
             ws_cell(row=r_idx, column=part_to_full_col_idx, value="是" if ("兼职转全职" in chg_txt or "兼转全" in chg_txt) else "否")
+        if part_to_full_date_col_idx and person.get("change_date"):
+            ws_cell(
+                row=r_idx,
+                column=part_to_full_date_col_idx,
+                value=_parse_excel_date(person["change_date"], keep_time=False),
+            )
         if abnormal_exit_map and (abnormal_col_idx or exit_remark_col_idx):
             abn_rec = abnormal_exit_map.get(person["rider_id"])
             if abn_rec:
@@ -1854,6 +2668,31 @@ def _write_summary_roster_to_sheet(
                     ws_cell(row=r_idx, column=abnormal_col_idx, value=abn_rec.get("abnormal_status", ""))
                 if exit_remark_col_idx:
                     ws_cell(row=r_idx, column=exit_remark_col_idx, value=abn_rec.get("exit_remark", ""))
+        if lo_work_status_col_idx and person.get("work_status"):
+            ws_cell(row=r_idx, column=lo_work_status_col_idx, value=person["work_status"])
+        if lo_recruit_col_idx and person.get("recruit_source"):
+            ws_cell(row=r_idx, column=lo_recruit_col_idx, value=person["recruit_source"])
+        if lo_vacation_col_idx and person.get("vacation_worker"):
+            ws_cell(row=r_idx, column=lo_vacation_col_idx, value=person["vacation_worker"])
+        if lo_rider_type_col_idx and person.get("employment_type"):
+            ws_cell(row=r_idx, column=lo_rider_type_col_idx, value=person["employment_type"])
+        if lo_flow_col_idx:
+            flow_tags = [t for t in (person.get("leave_info"), person.get("change_info")) if t]
+            if flow_tags:
+                ws_cell(row=r_idx, column=lo_flow_col_idx, value=" / ".join(flow_tags))
+        if payment_binding_map and (pb_fs_col_idx or pb_pf_col_idx or pb_st_col_idx or pb_id_col_idx or pb_ph_col_idx):
+            pb_rec = payment_binding_map.get(person["rider_id"])
+            if pb_rec:
+                if pb_fs_col_idx and pb_rec.get("fengshen_bind"):
+                    ws_cell(row=r_idx, column=pb_fs_col_idx, value=pb_rec["fengshen_bind"])
+                if pb_pf_col_idx and pb_rec.get("platform_bind"):
+                    ws_cell(row=r_idx, column=pb_pf_col_idx, value=pb_rec["platform_bind"])
+                if pb_st_col_idx and pb_rec.get("bind_status"):
+                    ws_cell(row=r_idx, column=pb_st_col_idx, value=pb_rec["bind_status"])
+                if pb_id_col_idx and pb_rec.get("payee_idcard"):
+                    ws_cell(row=r_idx, column=pb_id_col_idx, value=pb_rec["payee_idcard"])
+                if pb_ph_col_idx and pb_rec.get("payee_phone"):
+                    ws_cell(row=r_idx, column=pb_ph_col_idx, value=pb_rec["payee_phone"])
         r_str = str(r_idx)
         for col_idx, f_parts, is_arr, col_l in compiled_formulas:
             translated = r_str.join(f_parts)
@@ -1877,6 +2716,8 @@ def _update_month_anchor_cells(wb, month: str) -> int:
     if not (2020 <= year <= 2035 and 1 <= mon <= 12):
         return 0
     last_day = calendar.monthrange(year, mon)[1]
+    prev_mon = 12 if mon == 1 else mon - 1
+    next_mon = 1 if mon == 12 else mon + 1
     target_start = dt.date(year, mon, 1)
     target_end = dt.date(year, mon, last_day)
     excel_epoch = dt.date(1899, 12, 30)
@@ -1885,7 +2726,8 @@ def _update_month_anchor_cells(wb, month: str) -> int:
     for sn in wb.sheetnames:
         ws = wb[sn]
         is_analysis = "分析" in sn
-        max_c = min(ws.max_column, 90)
+        is_rule = any(k in sn for k in ("阶梯", "签字"))
+        max_c = min(ws.max_column, 120)
         for c_idx in range(1, max_c + 1):
             cell = ws.cell(row=1, column=c_idx)
             val = cell.value
@@ -1909,7 +2751,7 @@ def _update_month_anchor_cells(wb, month: str) -> int:
                     if target_end != val:
                         cell.value = target_end
                         updated += 1
-            elif is_analysis and isinstance(val, int) and 43831 <= val <= 49674:
+            elif isinstance(val, int) and not isinstance(val, bool) and 43831 <= val <= 49674:
                 d = excel_epoch + dt.timedelta(days=val)
                 if d.day == 1:
                     new_serial = (target_start - excel_epoch).days
@@ -1921,11 +2763,111 @@ def _update_month_anchor_cells(wb, month: str) -> int:
                     if new_serial != val:
                         cell.value = new_serial
                         updated += 1
+            elif isinstance(val, int) and not isinstance(val, bool) and val in (10, 11) and not is_rule and mon != 11:
+                # 同步刷新被第 2 行动态表头公式引用的单格月份整数锚点（如台州 所有扣款!AJ1=11 -> 12）
+                col_l = get_column_letter(c_idx)
+                ref_pat = re.compile(rf"\$?{col_l}\$?1(?![0-9])")
+                row2_uses_anchor = ws.max_row >= 2 and any(
+                    isinstance(ws.cell(2, c2).value, str)
+                    and ws.cell(2, c2).value.startswith("=")
+                    and "月" in ws.cell(2, c2).value
+                    and ref_pat.search(ws.cell(2, c2).value)
+                    for c2 in range(1, max_c + 1)
+                )
+                if row2_uses_anchor:
+                    new_m = mon if val == 11 else prev_mon
+                    if new_m != val:
+                        cell.value = new_m
+                        updated += 1
             elif is_analysis and c_idx == 1 and isinstance(val, str) and not val.startswith("="):
                 new_title = re.sub(r"202\d年\d{1,2}月", f"{year}年{mon}月", val)
                 if new_title != val:
                     cell.value = new_title
                     updated += 1
+            elif isinstance(val, str) and val.startswith("=") and "有效出勤天" in val and not is_rule:
+                # 上海/东莞/宁波等缺底表时不再依赖 MAX/MIN(有效出勤天!A:A)，改为后台按目标月动态填入精确月初/月末日期
+                compact_f = re.sub(r"\s+", "", val).upper()
+                if compact_f in ("=MAX(有效出勤天!A:A)", "=MAX(有效出勤天!$A:$A)"):
+                    cell.value = target_end
+                    updated += 1
+                elif compact_f in (
+                    "=MIN(有效出勤天!A:A)",
+                    "=MIN(有效出勤天!$A:$A)",
+                    "=EDATE(MAX(有效出勤天!A:A)+1,-1)",
+                    "=EDATE(MAX(有效出勤天!$A:$A)+1,-1)",
+                ):
+                    cell.value = target_start
+                    updated += 1
+
+        # 全工作簿 R1/R2 跨月表头同步刷新（单遍映射：10月 -> 上月、11月 -> 当月、12月 -> 次月），
+        # 所有工作表同步替换，确保跨表 MATCH(..., $1:$1, 0) / MATCH(..., $2:$2, 0) 100% 保持精确匹配
+        if not is_rule and mon != 11:
+            for r_hdr in (1, 2):
+                if r_hdr > ws.max_row:
+                    continue
+                for c_idx in range(1, max_c + 1):
+                    cell = ws.cell(row=r_hdr, column=c_idx)
+                    val = cell.value
+                    if not isinstance(val, str) or not val or val.startswith("="):
+                        continue
+                    new_val = re.sub(r"202\d年\d{1,2}月", f"{year}年{mon}月", val)
+                    new_val = re.sub(
+                        r"(?<![\d年])(10|11|12)月",
+                        lambda m_h: (
+                            f"{mon}月"
+                            if m_h.group(1) == "11"
+                            else (f"{prev_mon}月" if m_h.group(1) == "10" else f"{next_mon}月")
+                        ),
+                        new_val,
+                    )
+                    if new_val != val:
+                        cell.value = new_val
+                        updated += 1
+
+    # P1-5: 跨月自动重命名含 10月/11月 的子表名（如 11月内推奖励 -> 12月内推奖励、10月超发扣回 -> 11月超发扣回）
+    # 并复用 rewrite_formula_sheet_refs 同步重写全工作簿跨表引用
+    if mon != 11:
+        month_rename_map: dict[str, str] = {}
+        for sn in list(wb.sheetnames):
+            if any(k in sn for k in ("阶梯", "签字")):
+                continue
+            new_sn = re.sub(
+                r"(?<![\d年])(10|11)月",
+                lambda m_h: f"{mon}月" if m_h.group(1) == "11" else f"{prev_mon}月",
+                sn,
+            )
+            if new_sn != sn:
+                month_rename_map[sn] = new_sn
+        if month_rename_map:
+            # 先过临时名防止 10月/11月 互撞（例如目标月为 10 月时）
+            tmp_map: dict[str, str] = {}
+            for idx_r, (old_sn, new_sn) in enumerate(month_rename_map.items()):
+                tmp_sn = f"__mren_{idx_r}_{old_sn}"[:31]
+                wb[old_sn].title = tmp_sn
+                tmp_map[tmp_sn] = new_sn
+            for tmp_sn, new_sn in tmp_map.items():
+                if new_sn not in wb.sheetnames:
+                    wb[tmp_sn].title = new_sn
+                    updated += 1
+            _pure_data_prefixes = (
+                "风神骑手账单", "骑手支付绑定", "骑手详情", "有效出勤天",
+                "问题单", "违规索赔", "骑手考勤", "全城送订单", "配送单", "考核配送明细", "线上内推",
+            )
+            for sn in wb.sheetnames:
+                if any(sn == p or sn.startswith(p) for p in _pure_data_prefixes):
+                    continue
+                ws = wb[sn]
+                for row in ws.iter_rows():
+                    for cell in row:
+                        val = cell.value
+                        if isinstance(val, ArrayFormula):
+                            new_t = rewrite_formula_sheet_refs(val.text, month_rename_map)
+                            if new_t != val.text:
+                                cell.value = ArrayFormula(val.ref, new_t)
+                        elif isinstance(val, str) and val.startswith("="):
+                            new_t = rewrite_formula_sheet_refs(val, month_rename_map)
+                            if new_t != val:
+                                cell.value = new_t
     return updated
 
 
@@ -1964,223 +2906,8 @@ def _has_any_border(border: Border | None) -> bool:
 
 
 def _apply_nondestructive_layout_hygiene(wb, sheet_specs: list[SheetSpec]) -> None:
-    """Non-destructively unify font/size/border anchored on row 1 / header row (preserving original fills,
-    tab colors, and number formats), auto-fit column widths accurately (ignoring formula/ArrayFormula strings),
-    normalize row heights & vertical alignment, and fix out-of-range freeze panes.
-    """
-    spec_by_name = {s.name: s for s in sheet_specs}
-    thin_side = Side(style="thin", color="D0D7DE")
-    default_grid_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
-
-    for sn in wb.sheetnames:
-        ws = wb[sn]
-        if ws.sheet_view:
-            ws.sheet_view.topLeftCell = "A1"
-        s_spec = spec_by_name.get(sn)
-        if not s_spec or s_spec.kind in ("analysis", "rule"):
-            # 对分析看板 / 阶梯规则等辅助表，仅温和统一等线字体为微软雅黑（保留大标题字号与全部原布局）
-            for r_i in range(1, min(ws.max_row, 50) + 1):
-                for c_i in range(1, min(ws.max_column, 60) + 1):
-                    cell = ws.cell(r_i, c_i)
-                    if isinstance(cell, MergedCell):
-                        continue
-                    if cell.font and cell.font.name != "微软雅黑":
-                        cell.font = Font(
-                            name="微软雅黑",
-                            size=cell.font.size or 10,
-                            bold=cell.font.bold,
-                            italic=cell.font.italic,
-                            underline=cell.font.underline,
-                            strike=cell.font.strike,
-                            color=cell.font.color,
-                        )
-            continue
-
-        hr = s_spec.header_row
-        dr = s_spec.data_start_row
-        max_col = min(max(ws.max_column, len(s_spec.headers)), 120)
-        sample_end = min(ws.max_row, dr + 199)
-
-        # 以表头基准行（第 1 行或 hr 行首个非空单元格）作为本表字体/字号/边框基准
-        base_cell = ws.cell(hr, 1)
-        for c_i in range(1, min(max_col, 10) + 1):
-            cand = ws.cell(hr, c_i)
-            if not isinstance(cand, MergedCell) and cand.value is not None:
-                base_cell = cand
-                break
-        base_size = (base_cell.font.size if base_cell.font and base_cell.font.size else 10.0)
-        if base_size > 12 or base_size < 9:
-            base_size = 10.0
-        base_hdr_bold = bool(base_cell.font.bold) if base_cell.font else False
-        # 若表头行本身有边框，则全表数据行也统一保持细边框；否则保留原无边框风格但统一字体字号
-        hdr_bordered_cnt = sum(
-            1 for c_i in range(1, min(max_col, 15) + 1)
-            if _has_any_border(ws.cell(hr, c_i).border)
-        )
-        use_grid_border = hdr_bordered_cnt >= max(2, min(max_col, 15) // 3)
-        base_border = base_cell.border if _has_any_border(base_cell.border) else default_grid_border
-
-        # 1. 统一表头区域（1..hr）字体为微软雅黑 + 基准字号 + 垂直居中（保留原底色/文字色）
-        first_txt = str(ws.cell(1, 1).value or "").strip()
-        has_notice = first_txt.startswith("重要提示") or first_txt.startswith("提示：")
-        for r_i in range(1, hr + 1):
-            for c_i in range(1, max_col + 1):
-                cell = ws.cell(r_i, c_i)
-                if isinstance(cell, MergedCell):
-                    continue
-                is_notice_row = has_notice and r_i < hr
-                f = cell.font
-                target_bold = bool(f.bold) if f else (base_hdr_bold if r_i == hr else False)
-                cell.font = Font(
-                    name="微软雅黑",
-                    size=(f.size if (is_notice_row and f and f.size) else base_size),
-                    bold=target_bold,
-                    italic=bool(f.italic) if f else False,
-                    underline=f.underline if f else None,
-                    strike=bool(f.strike) if f else False,
-                    color=f.color if f else None,
-                )
-                al = cell.alignment
-                cell.alignment = Alignment(
-                    horizontal=al.horizontal if al else None,
-                    vertical="center",
-                    wrap_text=al.wrap_text if al else False,
-                    shrink_to_fit=al.shrink_to_fit if al else False,
-                )
-                if use_grid_border and r_i == hr and not _has_any_border(cell.border):
-                    cell.border = copy(base_border)
-
-        # 2. 统一首条数据样本行（dr）字体/字号/边框/对齐；仅当样式有变更或后续行未同步时才批量同步
-        if ws.max_row >= dr:
-            dr_styles: list[Any] = []
-            dr_changed = False
-            for c_i in range(1, max_col + 1):
-                cell = ws.cell(dr, c_i)
-                if not isinstance(cell, MergedCell):
-                    f = cell.font
-                    if not f or f.name != "微软雅黑" or f.size != base_size:
-                        cell.font = Font(
-                            name="微软雅黑",
-                            size=base_size,
-                            bold=bool(f.bold) if f else False,
-                            italic=bool(f.italic) if f else False,
-                            underline=f.underline if f else None,
-                            strike=bool(f.strike) if f else False,
-                            color=f.color if f else None,
-                        )
-                        dr_changed = True
-                    al = cell.alignment
-                    if not al or al.vertical != "center":
-                        cell.alignment = Alignment(
-                            horizontal=al.horizontal if al else None,
-                            vertical="center",
-                            wrap_text=al.wrap_text if al else False,
-                            shrink_to_fit=al.shrink_to_fit if al else False,
-                        )
-                        dr_changed = True
-                    if use_grid_border and not _has_any_border(cell.border):
-                        cell.border = copy(base_border)
-                        dr_changed = True
-                dr_styles.append(cell._style)
-
-            need_sync = dr_changed or (ws.max_row > dr and ws.cell(dr + 1, 1)._style != dr_styles[0])
-            if need_sync and dr_styles:
-                cells_dict = ws._cells
-                style_cls = type(dr_styles[0])
-                has_merged = bool(ws.merged_cells.ranges)
-                for r_i in range(dr + 1, ws.max_row + 1):
-                    for c_i in range(1, max_col + 1):
-                        dst = cells_dict.get((r_i, c_i))
-                        if dst is None:
-                            continue
-                        if has_merged and isinstance(dst, MergedCell):
-                            continue
-                        src_s = dr_styles[c_i - 1]
-                        if dst._style != src_s:
-                            dst._style = style_cls(src_s)
-
-        # 3. 合理行高（不覆盖公告提示行，完整保留原表多行换行表头的高度，不压缩 33~65pt 的换行行高）
-        has_wrapped_hdr = any(
-            bool(ws.cell(hr, c_i).alignment and ws.cell(hr, c_i).alignment.wrap_text)
-            for c_i in range(1, min(max_col, 40) + 1)
-        )
-        cur_hr_h = ws.row_dimensions[hr].height
-        if not has_notice:
-            if has_wrapped_hdr:
-                if cur_hr_h is None or cur_hr_h < 30 or cur_hr_h > 75:
-                    ws.row_dimensions[hr].height = 34
-            elif cur_hr_h is None or cur_hr_h < 24 or cur_hr_h > 65:
-                ws.row_dimensions[hr].height = 28
-        if ws.max_row >= dr and (ws.row_dimensions[dr].height is None or ws.row_dimensions[dr].height < 18):
-            ws.row_dimensions[dr].height = 21
-
-        # 4. 精准自适应列宽（保留原表自动换行表头的紧凑双行宽度，不把换行表头撑成单行）
-        long_text_kw = ("团队", "站点", "事件原因", "详情", "备注", "剔除原因", "门店", "方案", "在职时间", "违规原因", "地址")
-        id_kw = ("运单", "订单", "账单id", "手机", "身份证", "银行卡")
-        for c_i in range(1, max_col + 1):
-            col_l = get_column_letter(c_i)
-            hdr_cell = ws.cell(hr, c_i)
-            hdr_text = str(hdr_cell.value or "").strip()
-            hdr_wrapped = bool(hdr_cell.alignment and hdr_cell.alignment.wrap_text)
-            raw_hdr_w = _display_width(hdr_text)
-            # 若原表表头启用了自动换行且无手动换行符，按 2 行紧凑折行测宽，避免把窄列撑成单行
-            if hdr_wrapped and "\n" not in hdr_text and raw_hdr_w > 10.0:
-                hdr_w = max(raw_hdr_w / 2.0 + 2.5, 9.0)
-            else:
-                hdr_w = raw_hdr_w
-            hdr_low = hdr_text.lower()
-            is_long_col = any(k in hdr_text for k in long_text_kw)
-            is_id_col = any(k in hdr_low for k in id_kw)
-
-            sample_ws: list[float] = []
-            is_formula_col = False
-            for r_i in range(dr, sample_end + 1):
-                v = ws.cell(r_i, c_i).value
-                if v is None:
-                    continue
-                if isinstance(v, ArrayFormula) or (isinstance(v, str) and v.startswith("=")):
-                    is_formula_col = True
-                    break
-                w = _display_width(v)
-                if w > 0:
-                    sample_ws.append(w)
-
-            if is_formula_col:
-                if hdr_wrapped:
-                    best_w = min(max(hdr_w + 1.8, 9.5), 15.0)
-                else:
-                    best_w = min(max(hdr_w + 2.8, 11.5), 20.0)
-            elif sample_ws:
-                sample_ws.sort()
-                if is_id_col:
-                    data_w = sample_ws[-1]
-                    max_cap = 24.0
-                elif is_long_col:
-                    data_w = sample_ws[min(len(sample_ws) - 1, int(len(sample_ws) * 0.9))]
-                    max_cap = 30.0
-                else:
-                    data_w = sample_ws[min(len(sample_ws) - 1, int(len(sample_ws) * 0.95))]
-                    max_cap = 22.0
-                min_floor = 9.0 if hdr_wrapped else 10.5
-                best_w = min(max(hdr_w + 2.2, data_w + 2.5, min_floor), max_cap)
-            else:
-                min_floor = 9.5 if hdr_wrapped else 11.5
-                best_w = min(max(hdr_w + 2.5, min_floor), 18.0 if hdr_wrapped else 22.0)
-
-            ws.column_dimensions[col_l].width = round(best_w, 1)
-
-        # 修正错位冻结窗格并清理残留 selection（避免 openpyxl 遗留孤立 <selection pane="topRight"/> 导致 Excel 报损坏修复）
-        if s_spec.kind == "summary":
-            if s_spec.role in ("bill_adjustment", "delivery_income"):
-                ws.freeze_panes = "E3"
-            elif s_spec.role == "all_deductions":
-                ws.freeze_panes = "D3"
-            else:
-                ws.freeze_panes = "D2"
-        else:
-            ws.freeze_panes = f"A{dr}"
-        if ws.sheet_view is not None:
-            ws.sheet_view.selection = []
+    """Delegate unified layout, font, header beautification, wrap-text audit, and freeze panes."""
+    unify_fulltime_workbook_styles(wb, sheet_specs)
 
 
 def run_fulltime_calculation(
@@ -2264,6 +2991,94 @@ def run_fulltime_calculation(
     else:
         walmart_df = pd.DataFrame()
 
+    # 1.55 深圳独有「大鹏较场尾南澳商家补贴」（大鹏站全量已完成单写入，供财务后续人工筛选剔除）
+    has_dapeng_sheet = (city == "深圳") and any(s.role == "dapeng_merchant_subsidy" for s in spec.source_sheets)
+    dapeng_stats = {
+        "total_delivery": len(raw_delivery_df),
+        "dapeng_rows": 0,
+        "fraud_excluded": 0,
+        "dapeng_riders": 0,
+    }
+    if has_dapeng_sheet:
+        dapeng_df, dapeng_stats = filter_dapeng_merchant_subsidy_orders(raw_delivery_df, fraud_df=fraud_df)
+        dp_fraud_tip = f"（已剔除欺诈单 {dapeng_stats['fraud_excluded']} 条）" if dapeng_stats.get("fraud_excluded") else ""
+        log(
+            f"大鹏较场尾南澳商家补贴筛选完成：大鹏站完成单 {dapeng_stats['dapeng_rows']} 条"
+            f"（涉及 {dapeng_stats['dapeng_riders']} 名骑手，待人工筛选剔除）{dp_fraud_tip}"
+        )
+    else:
+        dapeng_df = pd.DataFrame()
+
+    # 1.56 东莞独有「大润发奖励」与天津独有「距离补贴（线下）」
+    has_dg_rtmart = any(s.role == "dongguan_rtmart_reward" for s in spec.source_sheets)
+    dg_rtmart_stats = {"total_delivery": len(raw_delivery_df), "rtmart_rows": 0, "distance_ge4_rows": 0, "fraud_excluded": 0}
+    if has_dg_rtmart:
+        dg_rtmart_df, dg_rtmart_stats = filter_dongguan_rtmart_reward_orders(raw_delivery_df, fraud_df=fraud_df)
+        log(
+            f"东莞大润发奖励筛选完成：大润发完成单 {dg_rtmart_stats['rtmart_rows']} 条"
+            f"（其中距离≥4km {dg_rtmart_stats['distance_ge4_rows']} 条）"
+        )
+    else:
+        dg_rtmart_df = pd.DataFrame()
+
+    has_tj_dist_sub = any(s.role == "tianjin_distance_subsidy" for s in spec.source_sheets)
+    tj_dist_stats: dict[str, Any] = {"subsidy_rows": 0, "subsidy_wb_set": set()}
+    if has_tj_dist_sub:
+        tj_dist_df, tj_dist_stats = filter_tianjin_distance_subsidy_orders(raw_delivery_df, fraud_df=fraud_df)
+        log(f"天津距离补贴（线下）筛选完成：距离≥5km 非大润发订单 {tj_dist_stats['subsidy_rows']} 条（固定 2 元/单）")
+    else:
+        tj_dist_df = pd.DataFrame()
+
+    # 1.57 宁波独有 7 品牌外单单量统计（写入「基本提成」对应品牌列，支撑「外单奖励明细」自动核算）
+    ningbo_brand_orders: dict[str, Any] | None = None
+    if city == "宁波" and not raw_delivery_df.empty:
+        ningbo_brand_orders = compute_ningbo_brand_orders(raw_delivery_df, fraud_df=fraud_df)
+        brand_summary = "、".join(
+            f"{b} {c}" for b, c in (ningbo_brand_orders.get("totals") or {}).items() if c > 0
+        )
+        if brand_summary:
+            log(f"宁波品牌外单聚合完成：{brand_summary}")
+
+    # 1.6 天津「大润发有效出勤」与上海/广州「取送分离差价」
+    has_rtmart_att = any(s.role == "rtmart_attendance" for s in spec.source_sheets)
+    if has_rtmart_att:
+        rtmart_att_df = filter_rtmart_attendance_rows(frames.get("rider_detail", pd.DataFrame()))
+        log(f"大润发有效出勤筛选完成：共 {len(rtmart_att_df)} 条大润发日出勤记录")
+    else:
+        rtmart_att_df = pd.DataFrame()
+
+    has_sep_diff = any(s.role == "separation_price_diff" for s in spec.source_sheets)
+    if has_sep_diff:
+        sep_diff_df = build_separation_price_diff_table(raw_delivery_df)
+        log(f"取送分离差价基准表聚合完成：共 {len(sep_diff_df)} 条（团队×订单标签）")
+    else:
+        sep_diff_df = pd.DataFrame()
+
+    # 1.65 东莞独有「骑手详情统计」（从当月骑手详情聚合好评数、好评率与区间汇总）
+    has_dg_rider_stats = any(s.role == "dongguan_rider_stats" for s in spec.source_sheets)
+    if has_dg_rider_stats:
+        dg_rider_stats_df = build_dongguan_rider_stats_table(frames.get("rider_detail", pd.DataFrame()), month=month)
+        log(f"东莞骑手详情统计聚合完成：共 {len(dg_rider_stats_df)} 条骑手区间汇总记录")
+    else:
+        dg_rider_stats_df = pd.DataFrame()
+
+    # 1.66 全 11 城通用「兼职已发」自动联动本系统兼职成品表
+    has_parttime_paid = any(s.role == "parttime_paid" for s in spec.source_sheets)
+    parttime_paid_stats = {"batches": 0, "rows": 0}
+    if has_parttime_paid:
+        parttime_paid_df, parttime_paid_stats = load_parttime_paid_dataframe(
+            Path(__file__).resolve().parent.parent, city=city, month=month
+        )
+        if parttime_paid_stats["rows"] > 0:
+            log(
+                f"兼职已发自动联动完成：已汇总 {parttime_paid_stats['batches']} 个兼职成品批次，"
+                f"共 {parttime_paid_stats['rows']} 条兼职已发记录"
+            )
+        else:
+            log("未发现本系统同城同月已完成的兼职成品批次，「兼职已发」子表暂留空")
+    else:
+        parttime_paid_df = pd.DataFrame()
+
     # 2. 全员名单（风神账单 + 全量配送费并集，排除风神账单总单量为 0 骑手）
     roster, roster_stats = build_full_staff_roster(
         bill_df, raw_delivery_df, lanorange_status, exclude_separation=exclude_separation
@@ -2344,6 +3159,21 @@ def run_fulltime_calculation(
             sub_mask = (dist_num > 4.0) | ((dist_num > 0.0) & (dist_num <= 1.0))
             delivery_sheet_df = raw_delivery_df.loc[sub_mask].copy()
             log(f"「考核配送明细」按距离考核条件(>4km 或 <=1km)轻量化筛选：{len(raw_delivery_df)} -> {len(delivery_sheet_df)} 行")
+    elif (
+        deliv_sheet_spec is not None
+        and any("是否申请距离补贴" in str(h) for h in deliv_sheet_spec.headers)
+        and not raw_delivery_df.empty
+    ):
+        wb_col = _find_col([str(c) for c in raw_delivery_df.columns], ("运单号", "运单id", "配送单号"), ("运单号", "运单id"))
+        sub_wbs = tj_dist_stats.get("subsidy_wb_set") or set()
+        delivery_sheet_df = raw_delivery_df.copy()
+        if wb_col and sub_wbs:
+            delivery_sheet_df["是否申请距离补贴"] = [
+                "是" if (c_w := _clean_order_no(v)) and re.sub(r"\.0+$", "", str(c_w)) in sub_wbs else "否"
+                for v in delivery_sheet_df[wb_col].tolist()
+            ]
+        else:
+            delivery_sheet_df["是否申请距离补贴"] = "否"
 
     # 4. 类型规整并填充模板工作簿（ID 整型化、时长小数小时化、日期 Excel Date 化、金额数值化）
     wb = openpyxl.load_workbook(template_path)
@@ -2356,13 +3186,21 @@ def run_fulltime_calculation(
         "delivery_fee": delivery_sheet_df,
         "all_city_send_orders": all_city_df,
         "walmart_subsidy": walmart_df,
+        "dapeng_merchant_subsidy": dapeng_df,
+        "dongguan_rtmart_reward": dg_rtmart_df,
+        "tianjin_distance_subsidy": tj_dist_df,
+        "separation_price_diff": sep_diff_df,
         "penalty": frames.get("penalty", pd.DataFrame()),
         "problem": problem_df,
         "rider_detail_curr": merged_detail_curr,
+        "rtmart_attendance": rtmart_att_df,
+        "newcomer_rider_detail": frames.get("rider_detail", pd.DataFrame()),
+        "dongguan_rider_stats": dg_rider_stats_df,
         "rider_detail_next": frames.get("rider_detail_next", pd.DataFrame()),
         "attendance_detail": filtered_att_detail,
         "payment_binding": frames.get("payment_binding", pd.DataFrame()),
         "invitation_records": _normalize_invitation_dataframe(frames.get("invitation_records", pd.DataFrame())),
+        "parttime_paid": parttime_paid_df,
         "material_rental": frames.get("material_rental", pd.DataFrame()),
     }
     role_data: dict[str, pd.DataFrame] = {}
@@ -2388,6 +3226,7 @@ def run_fulltime_calculation(
         total_src_rows = sum(written_counts.values())
         log(f"业务底表填充完成：共 {len(written_counts)} 张（有效数据 {filled_non_zero} 张，合计 {total_src_rows:,} 行，公式列完整保留）")
 
+        payment_binding_map = build_payment_binding_map(frames.get("payment_binding", pd.DataFrame()))
         progress(0.75, "底表填充完成，正在填充汇总骨架并延展内置公式...")
         for s_spec in spec.summary_sheets:
             if s_spec.name not in wb.sheetnames:
@@ -2401,10 +3240,24 @@ def run_fulltime_calculation(
                 delivery_metrics=delivery_metrics,
                 salary_plan_map=salary_plan_map,
                 abnormal_exit_map=abnormal_info["by_rid"],
+                brand_orders_map=ningbo_brand_orders,
+                payment_binding_map=payment_binding_map,
             )
             written_counts[s_spec.name] = cnt
 
-        # 无损排版收尾：统一微软雅黑/基准字号/边框、按实际写入数据自适应列宽、修正冻结窗格（不动原配色与数字格式）
+        # 动态展开「分析」表站点明细与基础单价（U 列），并同步汇总区间
+        analysis_teams = list(dict.fromkeys(p["team"] for p in roster if p.get("team")))
+        if analysis_teams:
+            an_info = build_or_sync_analysis_sheet(
+                wb,
+                city,
+                month=month,
+                teams=analysis_teams,
+                base_unit_prices=delivery_metrics.get("base_unit_price_by_team") or {},
+            )
+            log(f"「分析」表已按当月站点动态展开：{an_info['teams']} 个站点（汇总行第 {an_info['total_row']} 行）")
+
+        # 统一微软雅黑 10pt、居中对齐、非核心6表第1行 #F8CBAD 美化、排查自动换行、自适应列宽与冻结窗格
         manual_sheet_specs = [
             SheetSpec(name=sn, kind="manual", role="", header_row=1, data_start_row=2, headers=[])
             for sn in spec.manual_sheets
@@ -2505,6 +3358,66 @@ def run_fulltime_calculation(
                     "walmart_subsidy_riders": walmart_stats["walmart_riders"],
                 }
                 if has_walmart_sheet
+                else {}
+            ),
+            **(
+                {
+                    "dapeng_subsidy_rows": dapeng_stats["dapeng_rows"],
+                    "dapeng_subsidy_fraud_excluded": dapeng_stats["fraud_excluded"],
+                    "dapeng_subsidy_riders": dapeng_stats["dapeng_riders"],
+                }
+                if has_dapeng_sheet
+                else {}
+            ),
+            **(
+                {
+                    "ningbo_brand_totals": dict(ningbo_brand_orders.get("totals") or {}),
+                }
+                if ningbo_brand_orders is not None
+                else {}
+            ),
+            **(
+                {
+                    "dongguan_rtmart_rows": dg_rtmart_stats["rtmart_rows"],
+                    "dongguan_rtmart_ge4_rows": dg_rtmart_stats["distance_ge4_rows"],
+                }
+                if has_dg_rtmart
+                else {}
+            ),
+            **(
+                {
+                    "dongguan_rider_stats_rows": len(dg_rider_stats_df),
+                }
+                if has_dg_rider_stats
+                else {}
+            ),
+            **(
+                {
+                    "parttime_paid_rows": parttime_paid_stats["rows"],
+                    "parttime_paid_batches": parttime_paid_stats["batches"],
+                }
+                if has_parttime_paid
+                else {}
+            ),
+            **(
+                {
+                    "tianjin_distance_subsidy_rows": tj_dist_stats["subsidy_rows"],
+                }
+                if has_tj_dist_sub
+                else {}
+            ),
+            **(
+                {
+                    "tianjin_rtmart_att_rows": len(rtmart_att_df),
+                }
+                if has_rtmart_att
+                else {}
+            ),
+            **(
+                {
+                    "separation_price_diff_rows": len(sep_diff_df),
+                }
+                if has_sep_diff
                 else {}
             ),
         },

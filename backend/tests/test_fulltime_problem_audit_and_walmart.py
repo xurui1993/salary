@@ -17,7 +17,20 @@ from fulltime_audit_backup import (
     _split_problem_xlsx_sources,
     generate_monthly_audit_backups,
 )
-from fulltime_processor import filter_walmart_subsidy_orders
+from fulltime_processor import (
+    _update_month_anchor_cells,
+    build_dongguan_rider_stats_table,
+    build_payment_binding_map,
+    build_separation_price_diff_table,
+    compute_delivery_metrics,
+    compute_ningbo_brand_orders,
+    filter_dapeng_merchant_subsidy_orders,
+    filter_dongguan_rtmart_reward_orders,
+    filter_rtmart_attendance_rows,
+    filter_tianjin_distance_subsidy_orders,
+    filter_walmart_subsidy_orders,
+    load_parttime_paid_dataframe,
+)
 from fulltime_template_spec import inspect_fulltime_template
 
 
@@ -174,6 +187,397 @@ class TestShenzhenWalmartSubsidy(unittest.TestCase):
         self.assertEqual(stats["walmart_stores"], 2)
         self.assertEqual(stats["walmart_riders"], 2)
         self.assertEqual(list(filtered["运单号"]), ["WB1", "WB2"])
+
+
+class TestCitySpecificCoveredSheets(unittest.TestCase):
+    def test_beijing_and_tianjin_classify_online_activity_income(self) -> None:
+        for city in ("北京", "天津"):
+            tpl = ROOT_DIR / "system_templates" / "fulltime" / f"{city}-全职template.xlsx"
+            if not tpl.is_file():
+                self.skipTest(f"{tpl.name} not present")
+            spec = inspect_fulltime_template(tpl, city=city)
+            inv = spec.source_by_role("invitation_records")
+            self.assertIsNotNone(inv, f"{city} should classify 线上内推 as invitation_records")
+            assert inv is not None
+            self.assertEqual(inv.name, "线上内推")
+            self.assertIn("invitation_records", spec.required_datasets)
+            self.assertGreater(len(inv.formula_cols), 0)
+
+    def test_tianjin_rtmart_attendance_spec_and_filter(self) -> None:
+        tpl = ROOT_DIR / "system_templates" / "fulltime" / "天津-全职template.xlsx"
+        if not tpl.is_file():
+            self.skipTest("天津-全职template.xlsx not present")
+        spec = inspect_fulltime_template(tpl, city="天津")
+        rtm = spec.source_by_role("rtmart_attendance")
+        self.assertIsNotNone(rtm)
+        assert rtm is not None
+        self.assertEqual(rtm.name, "大润发有效出勤")
+        self.assertIn("rider_detail", spec.required_datasets)
+        # Cols Q(17), R(18), S(19) must remain formula columns
+        for col_idx in (17, 18, 19):
+            self.assertIn(col_idx, rtm.formula_cols)
+
+        raw_detail = pd.DataFrame(
+            [
+                {"日期": "2026-11-01", "骑手ID": "1001", "团队名称": "天津麻豆人-大润发站_新专送", "有效在线时长": "08:30:00"},
+                {"日期": "2026-11-01", "骑手ID": "1002", "团队名称": "天津麻豆人-梅江站_新专送", "有效在线时长": "09:00:00"},
+            ]
+        )
+        filtered = filter_rtmart_attendance_rows(raw_detail)
+        self.assertEqual(len(filtered), 1)
+        self.assertEqual(filtered.iloc[0]["骑手ID"], "1001")
+        # Raw duration string must be preserved for Col Q SUBSTITUTE formula
+        self.assertEqual(filtered.iloc[0]["有效在线时长"], "08:30:00")
+
+    def test_shanghai_and_guangzhou_separation_price_diff_spec_and_builder(self) -> None:
+        for city in ("上海", "广州"):
+            tpl = ROOT_DIR / "system_templates" / "fulltime" / f"{city}-全职template.xlsx"
+            if not tpl.is_file():
+                self.skipTest(f"{tpl.name} not present")
+            spec = inspect_fulltime_template(tpl, city=city)
+            sep = spec.source_by_role("separation_price_diff")
+            self.assertIsNotNone(sep, f"{city} should classify 取送分离差价")
+            assert sep is not None
+            self.assertEqual(sep.name, "取送分离差价")
+            self.assertEqual(sep.headers[:3], ["团队名称", "订单标签", "基础配送费"])
+            self.assertIn("delivery_fee", spec.required_datasets)
+
+        delivery_df = pd.DataFrame(
+            [
+                {"团队名称": "上海站A", "订单标签": "主站大网", "基础配送费": "5.0", "详情": "完成单"},
+                {"团队名称": "上海站A", "订单标签": "主站大网", "基础配送费": "5.0", "详情": "完成单"},
+                {"团队名称": "上海站A", "订单标签": "主站大网", "基础配送费": "4.5", "详情": "完成单"},
+                {"团队名称": "上海站A", "订单标签": "取分离送货单,主站大网", "基础配送费": "3.8", "详情": "完成单-超时"},
+                {"团队名称": "上海站A", "订单标签": "送分离取货单,主站大网", "基础配送费": "2.2", "详情": "完成单"},
+                {"团队名称": "上海站A", "订单标签": "主站大网", "基础配送费": "9.9", "详情": "取消单"},
+            ]
+        )
+        tbl = build_separation_price_diff_table(delivery_df)
+        self.assertEqual(list(tbl.columns), ["团队名称", "订单标签", "基础配送费"])
+        lookup = {(r["团队名称"], r["订单标签"]): r["基础配送费"] for _, r in tbl.iterrows()}
+        self.assertEqual(lookup[("上海站A", "主站大网")], 5.0)
+        self.assertEqual(lookup[("上海站A", "取分离送货单,主站大网")], 3.8)
+        self.assertEqual(lookup[("上海站A", "送分离取货单,主站大网")], 2.2)
+
+    def test_shenzhen_dapeng_merchant_subsidy_spec_and_filter(self) -> None:
+        tpl = ROOT_DIR / "system_templates" / "fulltime" / "深圳-全职template.xlsx"
+        if not tpl.is_file():
+            self.skipTest("深圳-全职template.xlsx not present")
+        spec = inspect_fulltime_template(tpl, city="深圳")
+        dp = spec.source_by_role("dapeng_merchant_subsidy")
+        self.assertIsNotNone(dp)
+        assert dp is not None
+        self.assertEqual(dp.name, "大鹏较场尾南澳商家补贴")
+        self.assertIn(16, dp.formula_cols)
+
+        delivery_df = pd.DataFrame(
+            [
+                {"团队名称": "深圳麻豆人-大鹏站_新专送", "骑手ID": "101", "详情": "完成单", "运单号": "DP1"},
+                {"团队名称": "深圳麻豆人-大鹏站_新专送", "骑手ID": "102", "详情": "完成单-超时", "运单号": "DP2"},
+                {"团队名称": "深圳麻豆人-大鹏站_新专送", "骑手ID": "102", "详情": "完成单", "运单号": "DP3"},
+                {"团队名称": "深圳麻豆人-大鹏站_新专送", "骑手ID": "103", "详情": "取消单", "运单号": "DP4"},
+                {"团队名称": "深圳麻豆人-新沙站_新专送", "骑手ID": "104", "详情": "完成单", "运单号": "NS1"},
+            ]
+        )
+        fraud_df = pd.DataFrame([{"运单id": "DP3"}])
+        filtered, stats = filter_dapeng_merchant_subsidy_orders(delivery_df, fraud_df=fraud_df)
+        self.assertEqual(stats["dapeng_rows"], 2)
+        self.assertEqual(stats["fraud_excluded"], 1)
+        self.assertEqual(stats["dapeng_riders"], 2)
+        self.assertEqual(list(filtered["运单号"]), ["DP1", "DP2"])
+
+    def test_ningbo_brands_and_external_order_reward_sheet(self) -> None:
+        tpl = ROOT_DIR / "system_templates" / "fulltime" / "宁波-全职template.xlsx"
+        if not tpl.is_file():
+            self.skipTest("宁波-全职template.xlsx not present")
+        spec = inspect_fulltime_template(tpl, city="宁波")
+        ext_sum = next((s for s in spec.summary_sheets if s.role == "external_order_reward"), None)
+        self.assertIsNotNone(ext_sum)
+        assert ext_sum is not None
+        self.assertEqual(ext_sum.name, "外单奖励明细")
+
+        delivery_df = pd.DataFrame(
+            [
+                # 星巴克/麦当劳/肯德基: 仅统计开放平台 + 门店名称包含关键字
+                {"团队名称": "宁波站A", "骑手ID": "1", "详情": "完成单", "运单号": "N1", "订单来源": "开放平台", "门店名称": "臻选星巴克专星送(银泰店)"},
+                {"团队名称": "宁波站A", "骑手ID": "1", "详情": "完成单", "运单号": "N2", "订单来源": "饿了么", "门店名称": "星巴克(主站单)"},
+                {"团队名称": "宁波站A", "骑手ID": "1", "详情": "完成单", "运单号": "N3", "订单来源": "开放平台", "门店名称": "宁波麦当劳首南中路餐厅"},
+                {"团队名称": "宁波站A", "骑手ID": "1", "详情": "完成单", "运单号": "N4", "订单来源": "开放平台", "门店名称": "肯德基-万达店"},
+                {"团队名称": "宁波站A", "骑手ID": "1", "详情": "完成单", "运单号": "N5", "订单来源": "饿了么", "门店名称": "肯德基-万达店"},
+                # 必胜客/沃尔玛/喜茶: 不限订单来源
+                {"团队名称": "宁波站A", "骑手ID": "1", "详情": "完成单", "运单号": "N6", "订单来源": "饿了么", "门店名称": "必胜客-龙湖店"},
+                {"团队名称": "宁波站A", "骑手ID": "1", "详情": "完成单", "运单号": "N7", "订单来源": "饿了么", "门店名称": "沃尔玛(四明中路店)"},
+                {"团队名称": "宁波站A", "骑手ID": "1", "详情": "完成单", "运单号": "N8", "订单来源": "饿了么", "门店名称": "喜茶(印象城店)"},
+            ]
+        )
+        res = compute_ningbo_brand_orders(delivery_df)
+        self.assertEqual(res["totals"]["星巴克"], 1)
+        self.assertEqual(res["totals"]["麦当劳"], 1)
+        self.assertEqual(res["totals"]["肯德基"], 1)
+        self.assertEqual(res["totals"]["必胜客"], 1)
+        self.assertEqual(res["totals"]["沃尔玛"], 1)
+        self.assertEqual(res["totals"]["喜茶"], 1)
+        self.assertEqual(res["by_team_rider"]["星巴克"][("宁波站A", "1")], 1)
+
+    def test_dongguan_rtmart_reward_spec_and_filter(self) -> None:
+        tpl = ROOT_DIR / "system_templates" / "fulltime" / "东莞-全职template.xlsx"
+        if not tpl.is_file():
+            self.skipTest("东莞-全职template.xlsx not present")
+        spec = inspect_fulltime_template(tpl, city="东莞")
+        dg = spec.source_by_role("dongguan_rtmart_reward")
+        self.assertIsNotNone(dg)
+        assert dg is not None
+        self.assertEqual(dg.name, "大润发奖励")
+        self.assertIn(8, dg.formula_cols)
+
+        delivery_df = pd.DataFrame(
+            [
+                {"团队名称": "麻豆人-大润发东莞清溪店（淘鲜达店配)_新专送", "骑手ID": "201", "详情": "完成单", "运单号": "DG1", "订单距离(km)": 4.5},
+                {"团队名称": "麻豆人-大润发东莞清溪店（淘鲜达店配)_新专送", "骑手ID": "201", "详情": "完成单", "运单号": "DG2", "订单距离(km)": 2.1},
+                {"团队名称": "麻豆人-塘厦站_新专送", "骑手ID": "202", "详情": "完成单", "运单号": "DG3", "订单距离(km)": 5.0},
+            ]
+        )
+        filtered, stats = filter_dongguan_rtmart_reward_orders(delivery_df)
+        self.assertEqual(stats["rtmart_rows"], 2)
+        self.assertEqual(stats["distance_ge4_rows"], 1)
+
+    def test_tianjin_distance_subsidy_spec_and_filter(self) -> None:
+        tpl = ROOT_DIR / "system_templates" / "fulltime" / "天津-全职template.xlsx"
+        if not tpl.is_file():
+            self.skipTest("天津-全职template.xlsx not present")
+        spec = inspect_fulltime_template(tpl, city="天津")
+        tj = spec.source_by_role("tianjin_distance_subsidy")
+        self.assertIsNotNone(tj)
+        assert tj is not None
+        self.assertEqual(tj.name, "距离补贴（线下）")
+
+        delivery_df = pd.DataFrame(
+            [
+                {"团队名称": "天津-麻豆人-中山路站_新专送", "骑手ID": "301", "详情": "完成单", "运单号": "TJ1", "距离": 5.2},
+                {"团队名称": "天津-麻豆人-王串场站_新专送", "骑手ID": "302", "详情": "完成单-超时", "运单号": "TJ2", "距离": 5.0},
+                {"团队名称": "天津-麻豆人-中山路站_新专送", "骑手ID": "301", "详情": "完成单", "运单号": "TJ3", "距离": 4.99},
+                {"团队名称": "麻豆人-天津大润发大沽南路店（淘鲜达店配）_新专送", "骑手ID": "303", "详情": "完成单", "运单号": "TJ4", "距离": 6.5},
+            ]
+        )
+        filtered, stats = filter_tianjin_distance_subsidy_orders(delivery_df)
+        self.assertEqual(stats["subsidy_rows"], 2)
+        self.assertEqual(list(filtered["运单号"]), ["TJ1", "TJ2"])
+        self.assertEqual(list(filtered["距离补贴"]), [2, 2])
+        self.assertEqual(stats["subsidy_wb_set"], {"TJ1", "TJ2"})
+
+    def test_all_11_cities_classify_parttime_paid_and_loader(self) -> None:
+        import json
+        import sqlite3
+
+        all_cities = ("三亚", "上海", "东莞", "北京", "台州", "天津", "宁波", "广州", "泉州", "深圳", "韶关")
+        for city in all_cities:
+            tpl = ROOT_DIR / "system_templates" / "fulltime" / f"{city}-全职template.xlsx"
+            if not tpl.is_file():
+                continue
+            spec = inspect_fulltime_template(tpl, city=city)
+            pt = spec.source_by_role("parttime_paid")
+            self.assertIsNotNone(pt, f"{city} should classify 兼职已发 as parttime_paid")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path = root / "backend/.local_downloads/payroll_queue.sqlite3"
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            batch_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            out_dir = root / "outputs/payroll_batches/download_shared" / batch_id
+            out_dir.mkdir(parents=True, exist_ok=True)
+
+            # Build a mock completed part-time payroll workbook
+            pt_xlsx = out_dir / "深圳11.01-11.15半月结兼职.xlsx"
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = "配送所得表"
+            ws.append(["深圳11.01-11.15半月结兼职"])
+            ws.append(["配送所得"])
+            ws.append(["团队ID", "团队名称", "骑手ID", "骑手姓名", "完成单", "完成单-不准时", "总单量", "蓝橙单价"])
+            ws.append(["100", "深圳麻豆人-大芬站_新专送", "313936508", "张加梁", 220, 15, 235, "7.5"])
+            ws.append(["", "合计", "", "", 220, 15, 235, ""])
+            wb.save(pt_xlsx)
+
+            conn = sqlite3.connect(str(db_path))
+            conn.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, wid TEXT, owner TEXT, status TEXT, hidden INT, created TEXT, body TEXT)")
+            task_body = {
+                "id": "t1",
+                "wid": "download_shared",
+                "owner": "u1",
+                "status": "completed",
+                "hidden": False,
+                "batch_id": batch_id,
+                "plan": {"city": "深圳", "month": "2026-11", "start": "2026-11-01", "end": "2026-11-15", "cycle": "半月结"},
+            }
+            conn.execute(
+                "INSERT INTO tasks VALUES (?,?,?,?,?,?,?)",
+                ("t1", "download_shared", "u1", "completed", 0, "2026-11-16", json.dumps(task_body, ensure_ascii=False)),
+            )
+            conn.commit()
+            conn.close()
+
+            df, stats = load_parttime_paid_dataframe(root, city="深圳", month="2026-11")
+            self.assertEqual(stats["batches"], 1)
+            self.assertEqual(stats["rows"], 1)
+            self.assertEqual(df.iloc[0]["骑手ID"], 313936508)
+            self.assertEqual(df.iloc[0]["总单量"], 235)
+            self.assertEqual(df.iloc[0]["结算单价"], "7.5")
+            self.assertEqual(df.iloc[0]["结算周期"], "11.1-11.15")
+            self.assertEqual(df.iloc[0]["结算类型"], "半月结")
+
+    def test_dongguan_rider_stats_spec_and_aggregation(self) -> None:
+        tpl = ROOT_DIR / "system_templates" / "fulltime" / "东莞-全职template.xlsx"
+        if not tpl.is_file():
+            self.skipTest("东莞-全职template.xlsx not present")
+        spec = inspect_fulltime_template(tpl, city="东莞")
+        rs = spec.source_by_role("dongguan_rider_stats")
+        self.assertIsNotNone(rs)
+        assert rs is not None
+        self.assertEqual(rs.name, "骑手详情统计")
+        self.assertIn("rider_detail", spec.required_datasets)
+
+        raw_detail = pd.DataFrame(
+            [
+                {"日期": "2026-11-01", "骑手ID": "287267524", "骑手姓名": "王成钢", "团队ID": "917655995", "团队名称": "麻豆人-瑞幸咖啡", "活跃天数": 1, "有效在线时长": "12:26'1''", "午高峰有效在线时长": "2:0'0''", "晚高峰有效在线时长": "2:0'1''", "有效完成单": 28, "好评数": 1},
+                {"日期": "2026-11-01", "骑手ID": "1110922192", "骑手姓名": "邓秀云", "团队ID": "917655995", "团队名称": "麻豆人-瑞幸咖啡", "活跃天数": 1, "有效在线时长": "10:0'0''", "午高峰有效在线时长": "2:0'0''", "晚高峰有效在线时长": "2:0'0''", "有效完成单": 500, "好评数": 4},
+                {"日期": "2026-11-02", "骑手ID": "1110922192", "骑手姓名": "邓秀云", "团队ID": "917655995", "团队名称": "麻豆人-瑞幸咖啡", "活跃天数": 1, "有效在线时长": "10:0'0''", "午高峰有效在线时长": "2:0'0''", "晚高峰有效在线时长": "2:0'0''", "有效完成单": 568, "好评数": 5},
+            ]
+        )
+        tbl = build_dongguan_rider_stats_table(raw_detail, month="2026-11")
+        self.assertEqual(len(tbl), 2)
+        by_id = {r["骑手ID"]: r for _, r in tbl.iterrows()}
+        self.assertEqual(by_id[287267524]["好评数"], 1)
+        self.assertEqual(by_id[287267524]["好评率"], 0.0357)
+        self.assertEqual(by_id[1110922192]["有效完成单"], 1068)
+        self.assertEqual(by_id[1110922192]["好评数"], 9)
+        self.assertEqual(by_id[1110922192]["好评率"], 0.0084)
+
+    def test_deliver_sep_orders_and_integer_date_serial_and_payment_binding_map(self) -> None:
+        # 1. 取分离单 & 送分离单 aggregation
+        delivery_df = pd.DataFrame(
+            [
+                {"账单时间": "2026-11-01", "团队名称": "宁波东裕站", "骑手ID": "101", "详情": "完成单", "运单号": "S1", "订单标签": "取分离送货单,主站大网"},
+                {"账单时间": "2026-11-01", "团队名称": "宁波东裕站", "骑手ID": "101", "详情": "完成单", "运单号": "S2", "订单标签": "送分离取货单,主站大网"},
+                {"账单时间": "2026-11-02", "团队名称": "宁波东裕站", "骑手ID": "101", "详情": "完成单", "运单号": "S3", "订单标签": "送分离取货单,主站大网"},
+                {"账单时间": "2026-11-02", "团队名称": "宁波东裕站", "骑手ID": "101", "详情": "完成单", "运单号": "S4", "订单标签": "主站大网"},
+            ]
+        )
+        m = compute_delivery_metrics(delivery_df)
+        self.assertEqual(m["sep_order_rows"], 1)
+        self.assertEqual(m["deliver_sep_order_rows"], 2)
+        self.assertEqual(m["sep_orders_by_team_rider"][("宁波东裕站", "101")], 1)
+        self.assertEqual(m["deliver_sep_orders_by_team_rider"][("宁波东裕站", "101")], 2)
+
+        # 2. Integer Excel date serial anchor update on non-analysis sheets (北京/天津/广州)
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "所有补贴"
+        ws["A1"] = "团队名称"
+        ws["T1"] = 46327  # 2026-11-01
+        ws["X1"] = 46356  # 2026-11-30
+        updated = _update_month_anchor_cells(wb, "2026-12")
+        self.assertEqual(updated, 2)
+        self.assertEqual(ws["T1"].value, 46357)  # 2026-12-01
+        self.assertEqual(ws["X1"].value, 46387)  # 2026-12-31
+
+        # 3. Payment binding map for 5 non-formula columns in 配送所得表
+        pb_df = pd.DataFrame(
+            [
+                {
+                    "骑手ID": "101",
+                    "风神绑定": "支付宝",
+                    "发薪平台绑定": "已签约",
+                    "绑定情况": "已绑定",
+                    "收款人身份证号码": "'441427200001010011",
+                    "收款人手机号码": "'13800138000",
+                }
+            ]
+        )
+        pb_map = build_payment_binding_map(pb_df)
+        self.assertEqual(pb_map["101"]["fengshen_bind"], "支付宝")
+        self.assertEqual(pb_map["101"]["platform_bind"], "已签约")
+        self.assertEqual(pb_map["101"]["bind_status"], "已绑定")
+        self.assertEqual(pb_map["101"]["payee_idcard"], "441427200001010011")
+        self.assertEqual(pb_map["101"]["payee_phone"], "13800138000")
+
+    def test_sanya_dynamic_year_formulas_and_cross_month_headers(self) -> None:
+        # 1. Verify Sanya template no longer hardcodes DATE(2026, ...)
+        p_sy = ROOT_DIR / "system_templates" / "fulltime" / "三亚-全职template.xlsx"
+        if p_sy.is_file():
+            wb_sy = openpyxl.load_workbook(p_sy, data_only=False)
+            for sn, coord in (("所有补贴", "X2"), ("安全基金", "F2"), ("安全基金", "G2")):
+                f = str(wb_sy[sn][coord].value or "")
+                self.assertNotIn("DATE(2026", f)
+                self.assertIn("YEAR(MAX(有效出勤天!A:A))", f)
+            wb_sy.close()
+
+        # 2. Verify cross-month header refresh keeps MATCH targets aligned
+        wb = openpyxl.Workbook()
+        ws1 = wb.active
+        ws1.title = "配送所得表"
+        ws1["A2"] = "11月配送所得"
+        ws1["B2"] = "10月备注"
+        ws2 = wb.create_sheet("基本提成")
+        ws2["A1"] = "11月薪资方案"
+        ws2["B1"] = "11月配送所得"
+        updated = _update_month_anchor_cells(wb, "2027-01")
+        self.assertEqual(updated, 4)
+        self.assertEqual(ws1["A2"].value, "1月配送所得")
+        self.assertEqual(ws1["B2"].value, "12月备注")
+        self.assertEqual(ws2["A1"].value, "1月薪资方案")
+        self.assertEqual(ws2["B1"].value, "1月配送所得")
+
+    def test_all_11_cities_rider_monthly_unified_row1_header_row2_data(self) -> None:
+        all_cities = ("三亚", "上海", "东莞", "北京", "台州", "天津", "宁波", "广州", "泉州", "深圳", "韶关")
+        for city in all_cities:
+            tpl = ROOT_DIR / "system_templates" / "fulltime" / f"{city}-全职template.xlsx"
+            if not tpl.is_file():
+                continue
+            spec = inspect_fulltime_template(tpl, city=city)
+            rm = spec.source_by_role("rider_monthly")
+            self.assertIsNotNone(rm)
+            assert rm is not None
+            self.assertEqual(rm.header_row, 1, f"{city} 风神骑手账单 header_row should be 1")
+            self.assertEqual(rm.data_start_row, 2, f"{city} 风神骑手账单 data_start_row should be 2")
+
+            if city in ("北京", "天津", "深圳"):
+                wb = openpyxl.load_workbook(tpl, data_only=False)
+                self.assertEqual(wb["风神骑手账单"]["H2"].value, "=F2&B2")
+                self.assertEqual(wb["风神骑手账单"].freeze_panes, "A2")
+                for sn in wb.sheetnames:
+                    ws = wb[sn]
+                    for r in range(1, ws.max_row + 1):
+                        for c in range(1, ws.max_column + 1):
+                            v = ws.cell(r, c).value
+                            if isinstance(v, str):
+                                self.assertNotIn("风神骑手账单!$4:$4", v, f"{city} {sn}!R{r}C{c} still refs $4:$4")
+                wb.close()
+
+    def test_all_11_cities_shared_sheet_names_and_headers_unified(self) -> None:
+        all_cities = ("三亚", "上海", "东莞", "北京", "台州", "天津", "宁波", "广州", "泉州", "深圳", "韶关")
+        for city in all_cities:
+            tpl = ROOT_DIR / "system_templates" / "fulltime" / f"{city}-全职template.xlsx"
+            if not tpl.is_file():
+                continue
+            spec = inspect_fulltime_template(tpl, city=city)
+            sf = next((s for s in spec.summary_sheets if s.role == "safety_fund"), None)
+            self.assertIsNotNone(sf)
+            assert sf is not None
+            self.assertEqual(sf.name, "安全基金", f"{city} safety_fund sheet name should be 安全基金")
+            pt = spec.source_by_role("parttime_paid")
+            self.assertIsNotNone(pt)
+            assert pt is not None
+            self.assertEqual(pt.name, "兼职已发", f"{city} parttime_paid sheet name should be 兼职已发")
+            inv = spec.source_by_role("invitation_records")
+            if inv is not None:
+                self.assertEqual(inv.name, "线上内推", f"{city} invitation_records sheet name should be 线上内推")
+            for s in spec.summary_sheets:
+                if s.role == "external_order_reward":
+                    continue
+                for h in s.headers:
+                    h_s = str(h or "")
+                    self.assertNotIn("非峰卡", h_s, f"{city} {s.name} still has typo 非峰卡: {h_s}")
+                    self.assertNotIn(h_s.strip(), ("调整帐", "调整项", "云优绑定", "商翼绑定"), f"{city} {s.name} header not unified: {h_s}")
 
 
 if __name__ == "__main__":

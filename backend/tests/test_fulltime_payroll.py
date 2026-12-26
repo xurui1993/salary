@@ -234,17 +234,17 @@ class TestFulltimePayroll(unittest.TestCase):
         ws_sf.title = "安全基金"
         ws_sf["K1"] = dt.datetime(2026, 11, 30, 0, 0)
         ws_sf["L1"] = dt.date(2026, 11, 1)
-        ws_sf["A1"] = "11月出勤天"  # 表头文字不应被改动，确保 MATCH 安全
+        ws_sf["A1"] = "11月出勤天"  # 跨月全表同步刷新为目标月份表头，保持 MATCH 一致
 
         ws_an = wb.create_sheet("分析")
         ws_an["A1"] = "2026年11月麻豆人专送骑手配送所得分析表"
         ws_an["AW1"] = 46356  # Excel 序列日期 2026-11-30
 
         updated = _update_month_anchor_cells(wb, "2026-12")
-        self.assertEqual(updated, 4)
+        self.assertEqual(updated, 5)
         self.assertEqual(ws_sf["K1"].value, dt.datetime(2026, 12, 31, 0, 0))
         self.assertEqual(ws_sf["L1"].value, dt.date(2026, 12, 1))
-        self.assertEqual(ws_sf["A1"].value, "11月出勤天")
+        self.assertEqual(ws_sf["A1"].value, "12月出勤天")
         self.assertEqual(ws_an["A1"].value, "2026年12月麻豆人专送骑手配送所得分析表")
         self.assertEqual(ws_an["AW1"].value, 46387)  # 2026-12-31
 
@@ -407,6 +407,310 @@ class TestFulltimePayroll(unittest.TestCase):
             )
             self.assertEqual(dest, cat_dir)
             self.assertTrue((cat_dir / out_path.name).is_file())
+
+    def test_all_11_templates_have_analysis_sheet_and_unified_styles(self):
+        from fulltime_analysis import PROTECTED_HEADER_SHEETS, RULE_PROTECTED_SHEETS, TWO_ROW_SUMMARY_SHEETS
+
+        ft_dir = PROJECT_ROOT / "system_templates" / "fulltime"
+        all_cities = ("三亚", "上海", "东莞", "北京", "台州", "天津", "宁波", "广州", "泉州", "深圳", "韶关")
+        for city in all_cities:
+            wb = openpyxl.load_workbook(ft_dir / f"{city}-全职template.xlsx", data_only=False)
+            try:
+                self.assertEqual(wb.sheetnames[0], "分析", f"{city} first sheet should be 分析")
+                self.assertNotIn("分析表", wb.sheetnames, f"{city} should unify 分析表 -> 分析")
+                ws_an = wb["分析"]
+                self.assertEqual(ws_an.freeze_panes, "B4", f"{city} 分析 freeze_panes")
+                self.assertEqual(ws_an.max_column, 51, f"{city} 分析 should have 51 columns (A..AY)")
+                self.assertIsInstance(ws_an["AW1"].value, int, f"{city} 分析 AW1 month-end serial")
+                self.assertEqual(ws_an.cell(ws_an.max_row, 1).value, "汇总", f"{city} 分析 last row should be 汇总")
+
+                # 配送所得表必须具备 骑手日薪 或 日均 列
+                ws_ds = wb["配送所得表"]
+                ds_r2 = [str(ws_ds.cell(2, c).value or "").strip() for c in range(1, ws_ds.max_column + 1)]
+                self.assertTrue(any("骑手日薪" in h or h == "日均" for h in ds_r2), f"{city} missing 骑手日薪/日均")
+
+                for sn in wb.sheetnames:
+                    ws = wb[sn]
+                    if sn in ("分析", "泉州签字版2605执行") or ws.sheet_state != "visible":
+                        continue
+                    if sn in TWO_ROW_SUMMARY_SHEETS:
+                        self.assertEqual(ws.freeze_panes, "A3", f"{city}:{sn} freeze_panes")
+                    else:
+                        self.assertEqual(ws.freeze_panes, "A2", f"{city}:{sn} freeze_panes")
+
+                    # 第 1 行美化色校验（非核心 6 表与规则表一律 #F8CBAD）
+                    if sn not in PROTECTED_HEADER_SHEETS and sn not in RULE_PROTECTED_SHEETS:
+                        c1 = ws.cell(1, 1)
+                        self.assertEqual(c1.fill.fill_type, "solid", f"{city}:{sn} row1 should have solid fill")
+                        self.assertEqual(c1.fill.start_color.rgb, "FFF8CBAD", f"{city}:{sn} row1 fill color")
+
+                    # 字体大小/样式/居中/数据行关闭自动换行校验
+                    hr = 2 if sn in TWO_ROW_SUMMARY_SHEETS else 1
+                    dr = hr + 1
+                    c_hdr = ws.cell(hr, 1)
+                    self.assertEqual(c_hdr.font.name, "微软雅黑", f"{city}:{sn} hdr font")
+                    self.assertEqual(c_hdr.font.size, 10, f"{city}:{sn} hdr font size")
+                    self.assertEqual(c_hdr.alignment.horizontal, "center", f"{city}:{sn} hdr align h")
+                    self.assertEqual(c_hdr.alignment.vertical, "center", f"{city}:{sn} hdr align v")
+                    if ws.max_row >= dr:
+                        for col_i in range(1, min(ws.max_column, 30) + 1):
+                            dc = ws.cell(dr, col_i)
+                            if dc.value is not None:
+                                self.assertEqual(dc.font.name, "微软雅黑", f"{city}:{sn} data font")
+                                self.assertEqual(dc.font.size, 10, f"{city}:{sn} data size")
+                                self.assertEqual(dc.alignment.horizontal, "center", f"{city}:{sn} data align h")
+                                self.assertFalse(bool(dc.alignment.wrap_text), f"{city}:{sn} col {col_i} data wrap_text")
+            finally:
+                wb.close()
+
+    def test_base_unit_price_excludes_fraud_and_uses_amount_for_rtmart(self):
+        delivery_df = pd.DataFrame([
+            # 非大润发站点：按 基础配送费 求均值，排除欺诈单与非完成单，按运单号去重
+            {"账单时间": "2026-11-01", "团队名称": "上海麻豆人-徐汇站_新专送", "骑手ID": "101", "详情": "普通完成单", "运单号": "WB1", "基础配送费": 6.0, "金额": 9.0},
+            {"账单时间": "2026-11-01", "团队名称": "上海麻豆人-徐汇站_新专送", "骑手ID": "101", "详情": "普通完成单", "运单号": "WB1", "基础配送费": 6.0, "金额": 9.0},  # 重复去重
+            {"账单时间": "2026-11-01", "团队名称": "上海麻豆人-徐汇站_新专送", "骑手ID": "102", "详情": "普通完成单", "运单号": "WB2", "基础配送费": 7.0, "金额": 10.0},
+            {"账单时间": "2026-11-01", "团队名称": "上海麻豆人-徐汇站_新专送", "骑手ID": "103", "详情": "普通完成单", "运单号": "WB3", "基础配送费": 20.0, "金额": 20.0},  # 欺诈单剔除
+            # 大润发站点：按 金额 列求均值，同样排除欺诈单
+            {"账单时间": "2026-11-01", "团队名称": "东莞麻豆人-大润发南城店_新专送", "骑手ID": "201", "详情": "完成单", "运单号": "WB4", "基础配送费": 4.0, "金额": 5.5},
+            {"账单时间": "2026-11-01", "团队名称": "东莞麻豆人-大润发南城店_新专送", "骑手ID": "202", "详情": "完成单", "运单号": "WB5", "基础配送费": 4.0, "金额": 6.5},
+            {"账单时间": "2026-11-01", "团队名称": "东莞麻豆人-大润发南城店_新专送", "骑手ID": "203", "详情": "完成单", "运单号": "WB6", "基础配送费": 4.0, "金额": 99.0},  # 欺诈单剔除
+        ])
+        fraud_df = pd.DataFrame([{"运单号": "WB3"}, {"运单号": "WB6"}])
+        metrics = compute_delivery_metrics(delivery_df, fraud_df=fraud_df)
+        self.assertAlmostEqual(metrics["base_unit_price_by_team"]["上海麻豆人-徐汇站_新专送"], 6.5, places=2)
+        self.assertAlmostEqual(metrics["base_unit_price_by_team"]["东莞麻豆人-大润发南城店_新专送"], 6.0, places=2)
+
+    def test_runtime_analysis_dynamic_expansion_and_base_unit_price_writeback(self):
+        tpl = PROJECT_ROOT / "system_templates" / "fulltime" / "北京-全职template.xlsx"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            bill_csv = tmp_dir / "bill.csv"
+            deliv_csv = tmp_dir / "deliv.csv"
+            fraud_csv = tmp_dir / "fraud.csv"
+            pd.DataFrame([
+                {"账单ID": "B1", "骑手ID": "1001", "骑手姓名": "甲", "骑手所属站点名称": "北京站A", "排班内单量": 50, "排班外单量": 5, "骑手有效出勤天": 20},
+                {"账单ID": "B2", "骑手ID": "1002", "骑手姓名": "乙", "骑手所属站点名称": "北京大润发站B", "排班内单量": 40, "排班外单量": 0, "骑手有效出勤天": 15},
+            ]).to_csv(bill_csv, index=False, encoding="utf-8-sig")
+            pd.DataFrame([
+                {"账单时间": "2026-12-01", "团队名称": "北京站A", "骑手ID": "1001", "详情": "完成单", "运单号": "W1", "基础配送费": 5.2, "金额": 8.0},
+                {"账单时间": "2026-12-01", "团队名称": "北京站A", "骑手ID": "1001", "详情": "完成单", "运单号": "W2", "基础配送费": 5.6, "金额": 8.0},
+                {"账单时间": "2026-12-01", "团队名称": "北京大润发站B", "骑手ID": "1002", "详情": "完成单", "运单号": "W3", "基础配送费": 3.0, "金额": 6.4},
+                {"账单时间": "2026-12-01", "团队名称": "北京大润发站B", "骑手ID": "1002", "详情": "完成单", "运单号": "W4", "基础配送费": 3.0, "金额": 99.0},
+            ]).to_csv(deliv_csv, index=False, encoding="utf-8-sig")
+            pd.DataFrame([{"运单号": "W4"}]).to_csv(fraud_csv, index=False, encoding="utf-8-sig")
+
+            res = run_fulltime_calculation(
+                city="北京",
+                month="2026-12",
+                template_path=tpl,
+                source_files={"rider_monthly": [bill_csv], "delivery_fee": [deliv_csv], "fraud": [fraud_csv]},
+                output_dir=tmp_dir / "out",
+                date_suffix="1227",
+            )
+            wb = openpyxl.load_workbook(res["out_file"], data_only=False)
+            try:
+                ws_an = wb["分析"]
+                self.assertEqual(ws_an["A1"].value, "2026年12月麻豆人专送骑手配送所得分析表")
+                self.assertEqual(ws_an["AW1"].value, 46387)
+                # Row 4 & 5: 北京站A (5.4), 北京大润发站B (6.4), Row 6: 汇总
+                teams_written = {ws_an.cell(r, 1).value: ws_an.cell(r, 21).value for r in (4, 5)}
+                self.assertAlmostEqual(teams_written["北京站A"], 5.4, places=2)
+                self.assertAlmostEqual(teams_written["北京大润发站B"], 6.4, places=2)
+                self.assertEqual(ws_an["A6"].value, "汇总")
+                self.assertEqual(ws_an["B6"].value, "=SUM(B4:B5)")
+                self.assertIn("风神骑手账单1227!", str(ws_an["AK4"].value))
+                self.assertEqual(wb["配送所得表"].freeze_panes, "A3")
+                self.assertEqual(wb["基本提成"].freeze_panes, "A2")
+                self.assertEqual(wb["风神骑手账单1227"].cell(1, 1).fill.start_color.rgb, "FFF8CBAD")
+            finally:
+                wb.close()
+
+    def test_p0_1_p0_3_p0_6_and_p1_5_automations(self):
+        ft_dir = PROJECT_ROOT / "system_templates" / "fulltime"
+
+        # P0-1: 天津 新人奖骑手详情 识别为 newcomer_rider_detail 且保留 R/S/T 公式列
+        tj_spec = inspect_fulltime_template(ft_dir / "天津-全职template.xlsx", city="天津")
+        nc = tj_spec.source_by_role("newcomer_rider_detail")
+        self.assertIsNotNone(nc)
+        assert nc is not None
+        self.assertEqual(nc.name, "新人奖骑手详情")
+        for col_idx in (18, 19, 20):
+            self.assertIn(col_idx, nc.formula_cols)
+
+        # P0-3 (模板统一): 上海 基本提成!AB1 已改为 兼转全日期
+        wb_sh = openpyxl.load_workbook(ft_dir / "上海-全职template.xlsx", read_only=True, data_only=False)
+        try:
+            self.assertEqual(wb_sh["基本提成"]["AB1"].value, "兼转全日期")
+            self.assertEqual(wb_sh["安全基金"]["L1"].value, '=MONTH(K1)=VALUE(LEFT(D1,FIND("月",D1)-1))')
+        finally:
+            wb_sh.close()
+
+        # P0-6: 东莞/宁波 安全基金 两位数月份公式修复
+        for city, cell_ref, dt_ref in (("东莞", "N1", "M1"), ("宁波", "N1", "M1")):
+            wb_c = openpyxl.load_workbook(ft_dir / f"{city}-全职template.xlsx", read_only=True, data_only=False)
+            try:
+                self.assertEqual(wb_c["安全基金"][cell_ref].value, f'=MONTH({dt_ref})=VALUE(LEFT(D1,FIND("月",D1)-1))')
+            finally:
+                wb_c.close()
+
+        # P0-3 (运行时): 蓝橙兼全职变更日期自动回填至 基本提成 兼转全日期列
+        from fulltime_processor import _build_lanorange_status_map
+        lo_map = _build_lanorange_status_map(
+            {
+                "lcmdr_type_change": pd.DataFrame([
+                    {"骑手ID": "8801", "变更类型": "兼职转全职", "生效日期": "2026-12-15"},
+                ])
+            },
+            month="2026-12",
+        )
+        self.assertEqual(lo_map["8801"]["change_date"], "2026-12-15")
+        wb_bt = openpyxl.Workbook()
+        ws_bt = wb_bt.active
+        ws_bt.title = "基本提成"
+        ws_bt.append(["团队名称", "骑手ID", "骑手姓名", "兼转全日期"])
+        bt_spec = SheetSpec(name="基本提成", kind="summary", role="basic_commission", header_row=1, data_start_row=2, headers=["团队名称", "骑手ID", "骑手姓名", "兼转全日期"])
+        _write_summary_roster_to_sheet(
+            ws_bt,
+            bt_spec,
+            [{"team": "上海站", "rider_id": "8801", "rider_name": "张三", "change_date": "2026-12-15"}],
+            city="上海",
+        )
+        self.assertEqual(ws_bt["D2"].value, dt.date(2026, 12, 15))
+
+        # P1-5: 跨月自动重命名含 10月/11月 的子表名并同步重写跨表引用
+        wb_m = openpyxl.Workbook()
+        ws_main = wb_m.active
+        ws_main.title = "配送所得表"
+        ws_main["A3"] = "=SUMIFS('11月内推奖励'!M:M,'11月内推奖励'!F:F,C3)+'10月超发扣回'!E2"
+        wb_m.create_sheet("11月内推奖励")
+        wb_m.create_sheet("10月超发扣回")
+        _update_month_anchor_cells(wb_m, "2026-12")
+        self.assertIn("12月内推奖励", wb_m.sheetnames)
+        self.assertIn("11月超发扣回", wb_m.sheetnames)
+        self.assertNotIn("11月内推奖励", wb_m.sheetnames)
+        self.assertIn("12月内推奖励!", wb_m["配送所得表"]["A3"].value)
+        self.assertIn("11月超发扣回!", wb_m["配送所得表"]["A3"].value)
+
+    def test_p0_2_lanorange_archive_columns_and_severe_defect_fixes(self):
+        ft_dir = PROJECT_ROOT / "system_templates" / "fulltime"
+        all_cities = ("三亚", "上海", "东莞", "北京", "台州", "天津", "宁波", "广州", "泉州", "深圳", "韶关")
+        required_lo = ("在职状态", "招聘来源", "是否寒暑假工", "骑手类型")
+        for city in all_cities:
+            wb = openpyxl.load_workbook(ft_dir / f"{city}-全职template.xlsx", data_only=False)
+            try:
+                # 无 #REF! 损坏名称管理器
+                for dn in wb.defined_names.values():
+                    self.assertNotIn("#REF!", str(dn.attr_text or ""), f"{city} has #REF! definedName {dn.name}")
+                ws_ds = wb["配送所得表"]
+                r2 = {str(ws_ds.cell(2, c).value or "").strip() for c in range(1, ws_ds.max_column + 1)}
+                for col_name in required_lo:
+                    self.assertIn(col_name, r2, f"{city} 配送所得表 missing {col_name}")
+                if city == "韶关":
+                    self.assertIn("SUMIFS(违规索赔!", str(wb["所有扣款"]["F3"].value or ""))
+                    self.assertIn("YEAR($K$1)", str(wb["安全基金"]["E2"].value or ""))
+                    self.assertIn("MONTH($K$1)", str(wb["安全基金"]["E2"].value or ""))
+                elif city == "深圳":
+                    self.assertIn("安全基金!$N$1", str(wb["所有补贴"]["E2"].value or ""))
+                elif city == "北京":
+                    self.assertIn("基本提成!$AG$1", str(wb["新人保护单价"]["J2"].value or ""))
+                    self.assertIn("TRUE,0", str(wb["新人保护单价"]["J2"].value or ""))
+            finally:
+                wb.close()
+
+        # 台州单格月份整数锚点 AJ1=11 跨月同步刷新为 12
+        wb_tz = openpyxl.load_workbook(ft_dir / "台州-全职template.xlsx", data_only=False)
+        try:
+            self.assertEqual(wb_tz["所有扣款"]["AJ1"].value, 11)
+            _update_month_anchor_cells(wb_tz, "2026-12")
+            self.assertEqual(wb_tz["所有扣款"]["AJ1"].value, 12)
+        finally:
+            wb_tz.close()
+
+        # 运行时蓝橙 4 字段 + 蓝橙流程自动回填至 配送所得表
+        from fulltime_processor import _build_lanorange_status_map
+        lo_map = _build_lanorange_status_map(
+            {
+                "lcmdr_archive": pd.DataFrame([
+                    {"骑手ID": "7701", "在职状态": "在职", "招聘来源": "内推", "是否寒暑假工": "否", "骑手类型": "全职"},
+                ]),
+                "lcmdr_exit": pd.DataFrame([
+                    {"骑手ID": "7701", "离职类型": "正常离职"},
+                ]),
+            },
+            month="2026-12",
+        )
+        self.assertEqual(lo_map["7701"]["work_status"], "在职")
+        self.assertEqual(lo_map["7701"]["recruit_source"], "内推")
+        self.assertEqual(lo_map["7701"]["vacation_worker"], "否")
+        self.assertEqual(lo_map["7701"]["employment_type"], "全职")
+
+        wb_di = openpyxl.Workbook()
+        ws_di = wb_di.active
+        ws_di.title = "配送所得表"
+        hdrs = ["团队名称", "骑手ID", "骑手姓名", "在职状态", "招聘来源", "是否寒暑假工", "骑手类型", "蓝橙流程"]
+        ws_di.append(["基础信息"] * len(hdrs))
+        ws_di.append(hdrs)
+        di_spec = SheetSpec(name="配送所得表", kind="summary", role="delivery_income", header_row=2, data_start_row=3, headers=hdrs)
+        _write_summary_roster_to_sheet(
+            ws_di,
+            di_spec,
+            [{
+                "team": "泉州站",
+                "rider_id": "7701",
+                "rider_name": "李四",
+                **lo_map["7701"],
+            }],
+            city="泉州",
+        )
+        self.assertEqual(ws_di["D3"].value, "在职")
+        self.assertEqual(ws_di["E3"].value, "内推")
+        self.assertEqual(ws_di["F3"].value, "否")
+        self.assertEqual(ws_di["G3"].value, "全职")
+        self.assertEqual(ws_di["H3"].value, "正常离职")
+
+    def test_dynamism_next_month_headers_shenzhen_year_anchors_and_paid_flag(self):
+        ft_dir = PROJECT_ROOT / "system_templates" / "fulltime"
+        all_cities = ("三亚", "上海", "东莞", "北京", "台州", "天津", "宁波", "广州", "泉州", "深圳", "韶关")
+
+        # 1. 全 11 城 配送所得表 均具备带公式的「是否发放」列
+        for city in all_cities:
+            wb = openpyxl.load_workbook(ft_dir / f"{city}-全职template.xlsx", read_only=True, data_only=False)
+            try:
+                ws_ds = wb["配送所得表"]
+                r2 = next(ws_ds.iter_rows(min_row=2, max_row=2, max_col=90, values_only=True))
+                r3 = next(ws_ds.iter_rows(min_row=3, max_row=3, max_col=90, values_only=True))
+                paid_idx = next((i for i, h in enumerate(r2) if str(h or "").strip() == "是否发放"), None)
+                self.assertIsNotNone(paid_idx, f"{city} 配送所得表 missing 是否发放")
+                v3 = r3[paid_idx]
+                txt = v3.text if isinstance(v3, ArrayFormula) else str(v3 or "")
+                self.assertTrue(txt.startswith("="), f"{city} 配送所得表 是否发放 should have formula, got {txt!r}")
+                if city == "深圳":
+                    sf_i2 = str(wb["安全基金"]["I2"].value or "")
+                    self.assertIn("YEAR(F2)=YEAR($N$1)", sf_i2)
+                    self.assertNotIn("YEAR(F2)=2026", sf_i2)
+            finally:
+                wb.close()
+
+        # 2. 次月 12月 表头跨月单遍刷新（10->11, 11->12, 12->1）+ 上海/东莞/宁波 MAX/MIN 日期锚点后台动态填入
+        wb_dyn = openpyxl.Workbook()
+        ws_ds = wb_dyn.active
+        ws_ds.title = "配送所得表"
+        ws_ds.append(["基础信息", "基础信息", "基础信息"])
+        ws_ds.append(["10月备注", "11月总单量", "12月出勤天"])
+        ws_sf = wb_dyn.create_sheet("安全基金")
+        ws_sf["K1"] = "=MAX(有效出勤天!A:A)"
+        ws_sub = wb_dyn.create_sheet("所有补贴")
+        ws_sub["V1"] = "=MIN(有效出勤天!A:A)"
+        ws_ext = wb_dyn.create_sheet("外单奖励明细")
+        ws_ext["R1"] = "=EDATE(MAX(有效出勤天!A:A)+1,-1)"
+
+        _update_month_anchor_cells(wb_dyn, "2026-12")
+        self.assertEqual(ws_ds["A2"].value, "11月备注")
+        self.assertEqual(ws_ds["B2"].value, "12月总单量")
+        self.assertEqual(ws_ds["C2"].value, "1月出勤天")
+        self.assertEqual(ws_sf["K1"].value, dt.date(2026, 12, 31))
+        self.assertEqual(ws_sub["V1"].value, dt.date(2026, 12, 1))
+        self.assertEqual(ws_ext["R1"].value, dt.date(2026, 12, 1))
 
 
 if __name__ == "__main__":

@@ -31,13 +31,21 @@ ROLE_TO_DATASETS: dict[str, list[str]] = {
     "delivery_fee": ["delivery_fee", "fraud"],
     "all_city_send_orders": ["delivery_fee", "fraud", "delivery_waybill"],
     "walmart_subsidy": ["delivery_fee", "fraud"],
+    "dapeng_merchant_subsidy": ["delivery_fee", "fraud"],
+    "dongguan_rtmart_reward": ["delivery_fee", "fraud"],
+    "tianjin_distance_subsidy": ["delivery_fee", "fraud"],
+    "separation_price_diff": ["delivery_fee"],
     "penalty": ["penalty"],
     "problem": ["problem"],
     "rider_detail_curr": ["rider_detail"],
+    "rtmart_attendance": ["rider_detail"],
+    "newcomer_rider_detail": ["rider_detail"],
+    "dongguan_rider_stats": ["rider_detail"],
     "rider_detail_next": ["rider_detail_next"],
     "attendance_detail": ["attendance_detail"],
     "payment_binding": ["payment_binding"],
     "invitation_records": ["invitation_records"],
+    "parttime_paid": [],
     "material_rental": [],
 }
 
@@ -46,13 +54,21 @@ ROLE_LABELS: dict[str, str] = {
     "delivery_fee": "配送费 + 欺诈单",
     "all_city_send_orders": "全城送订单（配送费筛选 + 运单距离）",
     "walmart_subsidy": "沃尔玛补贴（配送单筛选）",
+    "dapeng_merchant_subsidy": "大鹏较场尾南澳商家补贴（大鹏站全量待筛）",
+    "dongguan_rtmart_reward": "大润发奖励（大润发站配送单 + 运单距离）",
+    "tianjin_distance_subsidy": "距离补贴（线下）（≥5km 非大润发订单）",
+    "separation_price_diff": "取送分离差价（配送单基础配送费聚合）",
     "penalty": "违规扣款",
     "problem": "问题单",
     "rider_detail_curr": "当月骑手详情 / 有效出勤天",
+    "rtmart_attendance": "大润发有效出勤（当月骑手详情筛选）",
+    "newcomer_rider_detail": "新人奖骑手详情（当月骑手详情自动填充）",
+    "dongguan_rider_stats": "骑手详情统计（当月骑手明细区间汇总）",
     "rider_detail_next": "次月骑手详情",
     "attendance_detail": "骑手出勤",
     "payment_binding": "支付绑定",
     "invitation_records": "线上拉新",
+    "parttime_paid": "兼职已发（自动联动本系统兼职成品表）",
     "material_rental": "物资租用登记",
 }
 
@@ -63,6 +79,7 @@ SUMMARY_ROLES = (
     ("safety_fund", ("安全基金",)),
     ("delivery_income", ("配送所得",)),
     ("bill_adjustment", ("调账明细", "账单调整", "调整明细")),
+    ("external_order_reward", ("外单奖励明细",)),
 )
 
 TWO_ROW_HEADER_KEYWORDS = ("配送所得", "所有扣款", "账单调整", "调账明细", "调整明细")
@@ -134,12 +151,28 @@ def _classify_source_role(sheet_name: str, all_names: list[str]) -> str:
         return "delivery_fee"
     if clean == "沃尔玛补贴":
         return "walmart_subsidy"
+    if clean == "大鹏较场尾南澳商家补贴":
+        return "dapeng_merchant_subsidy"
+    if clean == "大润发奖励":
+        return "dongguan_rtmart_reward"
+    if clean in ("距离补贴（线下）", "距离补贴(线下)"):
+        return "tianjin_distance_subsidy"
+    if clean == "取送分离差价":
+        return "separation_price_diff"
     if clean.startswith("违规索赔"):
         return "penalty"
     if clean == "问题单":
         return "problem"
     if clean == "有效出勤天":
         return "rider_detail_curr"
+    if clean == "大润发有效出勤":
+        return "rtmart_attendance"
+    if clean == "新人奖骑手详情":
+        return "newcomer_rider_detail"
+    if clean == "骑手详情统计":
+        return "dongguan_rider_stats"
+    if "兼职已发" in clean:
+        return "parttime_paid"
     if (
         clean in ("骑手详情", "次月骑手详情", "最新跑单详情", "最新出勤", "最新跑单")
         or re.fullmatch(r"骑手详情\d{4}", clean)
@@ -181,7 +214,7 @@ def _classify_source_role(sheet_name: str, all_names: list[str]) -> str:
         return "attendance_detail"
     if "支付绑定" in clean or "骑手绑定" in clean:
         return "payment_binding"
-    if ("线上拉新" in clean or "线上内推" in clean) and "扣回" not in clean:
+    if ("线上拉新" in clean or "线上内推" in clean or "线上活动收入" in clean) and "扣回" not in clean:
         return "invitation_records"
     if clean == "物资":
         return "material_rental"
@@ -250,7 +283,7 @@ def inspect_fulltime_template(path: str | Path, city: str = "") -> FulltimeTempl
         city = p.name.replace("-全职template.xlsx", "").replace("-template.xlsx", "").replace(".xlsx", "").strip()
     stat = p.stat()
     cache_key = (str(p), stat.st_size, stat.st_mtime_ns)
-    disk_key = f"{p}|{stat.st_size}|{stat.st_mtime_ns}|v11"
+    disk_key = f"{p}|{stat.st_size}|{stat.st_mtime_ns}|v20"
 
     with _SPEC_CACHE_LOCK:
         cached = _SPEC_MEM_CACHE.get(cache_key)

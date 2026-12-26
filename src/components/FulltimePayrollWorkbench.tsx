@@ -282,6 +282,18 @@ interface FulltimeTaskItem {
     walmart_subsidy_fraud_excluded?: number;
     walmart_subsidy_stores?: number;
     walmart_subsidy_riders?: number;
+    dapeng_subsidy_rows?: number;
+    dapeng_subsidy_fraud_excluded?: number;
+    dapeng_subsidy_riders?: number;
+    ningbo_brand_totals?: Record<string, number>;
+    dongguan_rtmart_rows?: number;
+    dongguan_rtmart_ge4_rows?: number;
+    dongguan_rider_stats_rows?: number;
+    parttime_paid_rows?: number;
+    parttime_paid_batches?: number;
+    tianjin_distance_subsidy_rows?: number;
+    tianjin_rtmart_att_rows?: number;
+    separation_price_diff_rows?: number;
     abnormal_latest_date_n?: string;
     abnormal_counts?: {
       normal?: number;
@@ -2156,6 +2168,11 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                 const st = detailTask.stats;
                 const isSanyaAllCity = detailTask.city === '三亚';
                 const isShenzhenWalmart = detailTask.city === '深圳';
+                const isNingboExternal = detailTask.city === '宁波';
+                const isDongguanRtmart = detailTask.city === '东莞';
+                const isTianjinSpecial = detailTask.city === '天津';
+                const isBeijingSpecial = detailTask.city === '北京';
+                const isSepDiffCity = detailTask.city === '上海' || detailTask.city === '广州';
                 const summarySheetSet = new Set([
                   '骑手账单调整明细',
                   '配送所得表',
@@ -2163,6 +2180,7 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                   '所有补贴',
                   '所有扣款',
                   '安全基金',
+                  '外单奖励明细',
                 ]);
                 const allSheets = Object.entries(st?.written_sheets || {});
                 const summarySheets = allSheets.filter(([name]) => summarySheetSet.has(name));
@@ -2259,40 +2277,216 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                     </div>
                   )}
 
-                  {/* 仅深圳城市显示：沃尔玛补贴专属核算口径 */}
+                  {/* 仅深圳城市显示：沃尔玛补贴 & 大鹏较场尾南澳商家补贴专属核算口径 */}
                   {isShenzhenWalmart && (
-                    <div className="px-4 py-2.5 rounded-xl border border-emerald-200/90 bg-emerald-50/70 flex flex-wrap items-center justify-between gap-2">
+                    <div className="space-y-2">
+                      <div className="px-4 py-2.5 rounded-xl border border-emerald-200/90 bg-emerald-50/70 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[11px] font-semibold tracking-wide">
+                            沃尔玛补贴
+                          </span>
+                          <span className="text-xs font-medium text-emerald-900">
+                            深圳沃尔玛补贴专属核算口径已生效（配送单已完成单筛选，门店名称以「沃尔玛」开头，已去重剔除欺诈单）
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3 text-xs text-emerald-800 tabular-nums">
+                          <span>
+                            沃尔玛单量{' '}
+                            <strong className="font-semibold">
+                              {(st?.walmart_subsidy_rows ?? st?.written_sheets?.['沃尔玛补贴'] ?? 0).toLocaleString('zh-CN')}
+                            </strong>{' '}
+                            单
+                          </span>
+                          {st?.walmart_subsidy_stores != null && (
+                            <span>
+                              覆盖门店 <strong className="font-semibold">{st.walmart_subsidy_stores.toLocaleString('zh-CN')}</strong> 家
+                            </span>
+                          )}
+                          {st?.walmart_subsidy_riders != null && (
+                            <span>
+                              涉及骑手 <strong className="font-semibold">{st.walmart_subsidy_riders.toLocaleString('zh-CN')}</strong> 人
+                            </span>
+                          )}
+                          {(st?.walmart_subsidy_fraud_excluded ?? 0) > 0 && (
+                            <span>
+                              剔除欺诈单 <strong className="font-semibold">{st!.walmart_subsidy_fraud_excluded!.toLocaleString('zh-CN')}</strong> 单
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="px-4 py-2.5 rounded-xl border border-teal-200/90 bg-teal-50/70 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-teal-600 text-white text-[11px] font-semibold tracking-wide">
+                            大鹏商家补贴
+                          </span>
+                          <span className="text-xs font-medium text-teal-900">
+                            已将大鹏站已完成单全量写入「大鹏较场尾南澳商家补贴」（保留公式列，待人工筛选剔除）
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3 text-xs text-teal-800 tabular-nums">
+                          <span>
+                            大鹏全站单量{' '}
+                            <strong className="font-semibold">
+                              {(st?.dapeng_subsidy_rows ?? st?.written_sheets?.['大鹏较场尾南澳商家补贴'] ?? 0).toLocaleString('zh-CN')}
+                            </strong>{' '}
+                            单
+                          </span>
+                          {st?.dapeng_subsidy_riders != null && (
+                            <span>
+                              涉及骑手 <strong className="font-semibold">{st.dapeng_subsidy_riders.toLocaleString('zh-CN')}</strong> 人
+                            </span>
+                          )}
+                          {(st?.dapeng_subsidy_fraud_excluded ?? 0) > 0 && (
+                            <span>
+                              剔除欺诈单 <strong className="font-semibold">{st!.dapeng_subsidy_fraud_excluded!.toLocaleString('zh-CN')}</strong> 单
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 仅宁波城市显示：6 品牌外单与外单奖励明细 */}
+                  {isNingboExternal && (
+                    <div className="px-4 py-2.5 rounded-xl border border-indigo-200/90 bg-indigo-50/70 flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[11px] font-semibold tracking-wide">
-                          沃尔玛补贴
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[11px] font-semibold tracking-wide">
+                          外单奖励
                         </span>
-                        <span className="text-xs font-medium text-emerald-900">
-                          深圳沃尔玛补贴专属核算口径已生效（配送单已完成单筛选，门店名称以「沃尔玛」开头，已去重剔除欺诈单）
+                        <span className="text-xs font-medium text-indigo-900">
+                          宁波品牌外单已聚合写入「基本提成」并同步延展「外单奖励明细」公式
                         </span>
                       </div>
-                      <div className="flex flex-wrap items-center gap-3 text-xs text-emerald-800 tabular-nums">
+                      <div className="flex flex-wrap items-center gap-2.5 text-xs text-indigo-800 tabular-nums">
+                        {Object.entries(st?.ningbo_brand_totals || {})
+                          .filter(([, cnt]) => cnt > 0)
+                          .map(([brand, cnt]) => (
+                            <span key={brand}>
+                              {brand} <strong className="font-semibold">{cnt.toLocaleString('zh-CN')}</strong>
+                            </span>
+                          ))}
+                        {st?.written_sheets?.['外单奖励明细'] != null && (
+                          <span>
+                            明细 <strong className="font-semibold">{st.written_sheets['外单奖励明细'].toLocaleString('zh-CN')}</strong> 行
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 仅东莞城市显示：大润发奖励 & 骑手详情统计 */}
+                  {isDongguanRtmart && (
+                    <div className="px-4 py-2.5 rounded-xl border border-amber-200/90 bg-amber-50/70 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-600 text-white text-[11px] font-semibold tracking-wide">
+                          东莞专属
+                        </span>
+                        <span className="text-xs font-medium text-amber-900">
+                          大润发奖励（≥4km 按 1.5 元/单）与骑手详情统计（好评数/好评率区间汇总）已自动写入
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-amber-800 tabular-nums">
                         <span>
-                          沃尔玛单量{' '}
+                          大润发单量{' '}
                           <strong className="font-semibold">
-                            {(st?.walmart_subsidy_rows ?? st?.written_sheets?.['沃尔玛补贴'] ?? 0).toLocaleString('zh-CN')}
+                            {(st?.dongguan_rtmart_rows ?? st?.written_sheets?.['大润发奖励'] ?? 0).toLocaleString('zh-CN')}
                           </strong>{' '}
                           单
                         </span>
-                        {st?.walmart_subsidy_stores != null && (
+                        {st?.dongguan_rtmart_ge4_rows != null && (
                           <span>
-                            覆盖门店 <strong className="font-semibold">{st.walmart_subsidy_stores.toLocaleString('zh-CN')}</strong> 家
+                            ≥4km 达标 <strong className="font-semibold">{st.dongguan_rtmart_ge4_rows.toLocaleString('zh-CN')}</strong> 单
                           </span>
                         )}
-                        {st?.walmart_subsidy_riders != null && (
+                        <span>
+                          骑手统计{' '}
+                          <strong className="font-semibold">
+                            {(st?.dongguan_rider_stats_rows ?? st?.written_sheets?.['骑手详情统计'] ?? 0).toLocaleString('zh-CN')}
+                          </strong>{' '}
+                          人
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 仅天津城市显示：距离补贴（线下）+ 大润发有效出勤 + 线上活动收入 */}
+                  {isTianjinSpecial && (
+                    <div className="px-4 py-2.5 rounded-xl border border-violet-200/90 bg-violet-50/70 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-violet-600 text-white text-[11px] font-semibold tracking-wide">
+                          天津专属
+                        </span>
+                        <span className="text-xs font-medium text-violet-900">
+                          距离补贴（≥5km 非大润发，2 元/单）、大润发有效出勤与线上活动收入已自动回填
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-violet-800 tabular-nums">
+                        <span>
+                          距离补贴{' '}
+                          <strong className="font-semibold">
+                            {(st?.tianjin_distance_subsidy_rows ?? st?.written_sheets?.['距离补贴（线下）'] ?? 0).toLocaleString('zh-CN')}
+                          </strong>{' '}
+                          单
+                        </span>
+                        <span>
+                          大润发出勤{' '}
+                          <strong className="font-semibold">
+                            {(st?.tianjin_rtmart_att_rows ?? st?.written_sheets?.['大润发有效出勤'] ?? 0).toLocaleString('zh-CN')}
+                          </strong>{' '}
+                          条
+                        </span>
+                        {(st?.written_sheets?.['线上内推'] ?? st?.written_sheets?.['线上活动收入']) != null && (
                           <span>
-                            涉及骑手 <strong className="font-semibold">{st.walmart_subsidy_riders.toLocaleString('zh-CN')}</strong> 人
+                            线上内推{' '}
+                            <strong className="font-semibold">
+                              {(st?.written_sheets?.['线上内推'] ?? st?.written_sheets?.['线上活动收入'] ?? 0).toLocaleString('zh-CN')}
+                            </strong>{' '}
+                            条
                           </span>
                         )}
-                        {(st?.walmart_subsidy_fraud_excluded ?? 0) > 0 && (
-                          <span>
-                            剔除欺诈单 <strong className="font-semibold">{st!.walmart_subsidy_fraud_excluded!.toLocaleString('zh-CN')}</strong> 单
-                          </span>
-                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 仅北京城市显示：线上内推 */}
+                  {isBeijingSpecial && (st?.written_sheets?.['线上内推'] ?? st?.written_sheets?.['线上活动收入']) != null && (
+                    <div className="px-4 py-2.5 rounded-xl border border-blue-200/90 bg-blue-50/70 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-blue-600 text-white text-[11px] font-semibold tracking-wide">
+                          线上内推
+                        </span>
+                        <span className="text-xs font-medium text-blue-900">
+                          北京线上内推底表已自动回填并延展内置公式
+                        </span>
+                      </div>
+                      <div className="text-xs text-blue-800 tabular-nums">
+                        写入{' '}
+                        <strong className="font-semibold">
+                          {(st?.written_sheets?.['线上内推'] ?? st?.written_sheets?.['线上活动收入'] ?? 0).toLocaleString('zh-CN')}
+                        </strong>{' '}
+                        条
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 仅上海 / 广州城市显示：取送分离差价 */}
+                  {isSepDiffCity && (
+                    <div className="px-4 py-2.5 rounded-xl border border-cyan-200/90 bg-cyan-50/70 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-cyan-600 text-white text-[11px] font-semibold tracking-wide">
+                          取送分离差价
+                        </span>
+                        <span className="text-xs font-medium text-cyan-900">
+                          {detailTask.city}取送分离基准配送费表已按站点×订单标签自动聚合写入
+                        </span>
+                      </div>
+                      <div className="text-xs text-cyan-800 tabular-nums">
+                        基准规则{' '}
+                        <strong className="font-semibold">
+                          {(st?.separation_price_diff_rows ?? st?.written_sheets?.['取送分离差价'] ?? 0).toLocaleString('zh-CN')}
+                        </strong>{' '}
+                        条
                       </div>
                     </div>
                   )}

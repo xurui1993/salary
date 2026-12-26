@@ -1359,6 +1359,10 @@ class FulltimePayrollQueue:
                     need_waybill_for_calc = bool(
                         tpl_spec.uses_all_city_send
                         or (deliv_s is not None and any("距离" in str(h) for h in deliv_s.headers))
+                        or any(
+                            s.role in ("dongguan_rtmart_reward", "tianjin_distance_subsidy")
+                            for s in tpl_spec.source_sheets
+                        )
                     )
                 except Exception:
                     need_waybill_for_calc = True
