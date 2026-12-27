@@ -56,6 +56,27 @@ function fulltimeTone(status: FulltimeTaskItem['status']): { pill: SemanticTone;
   }
 }
 
+function resolveCalcWithArchiveSeconds(timing?: FulltimeTaskItem['timing'] | null): number | null {
+  if (!timing) return null;
+  const calc = timing.calc_seconds != null && Number.isFinite(timing.calc_seconds) ? timing.calc_seconds : null;
+  const bk = timing.backup_seconds != null && Number.isFinite(timing.backup_seconds) ? timing.backup_seconds : null;
+  if (calc == null) return bk;
+  if (bk == null) return calc;
+  return Math.max(calc, bk);
+}
+
+function resolveTotalWithArchiveSeconds(timing?: FulltimeTaskItem['timing'] | null): number | null {
+  if (!timing) return null;
+  const dl = timing.download_seconds != null && Number.isFinite(timing.download_seconds) ? timing.download_seconds : null;
+  const effCalc = resolveCalcWithArchiveSeconds(timing);
+  const rawTotal = timing.total_seconds != null && Number.isFinite(timing.total_seconds) ? timing.total_seconds : null;
+  if (dl != null && effCalc != null) {
+    const combined = Math.round((dl + effCalc) * 10) / 10;
+    return rawTotal != null ? Math.max(rawTotal, combined) : combined;
+  }
+  return rawTotal;
+}
+
 function buildFulltimePopoverModel(task: FulltimeTaskItem): StatusPopoverModel {
   const toneInfo = fulltimeTone(task.status);
   const running = isTaskRunning(task);
@@ -64,8 +85,10 @@ function buildFulltimePopoverModel(task: FulltimeTaskItem): StatusPopoverModel {
   const totalMats = (task.materials || []).length;
   const totalOrders = resolveTaskTotalOrders(task);
 
-  let elapsedVal = formatDuration(task.timing?.total_seconds);
-  if (running && elapsedVal === '—' && task.created_at) {
+  const effCalcSec = resolveCalcWithArchiveSeconds(task.timing);
+  const effTotalSec = resolveTotalWithArchiveSeconds(task.timing);
+  let elapsedVal = formatDuration(effTotalSec);
+  if (running && task.created_at) {
     const sec = Math.max(0, (Date.now() - new Date(task.created_at).getTime()) / 1000);
     if (Number.isFinite(sec)) elapsedVal = formatDuration(sec);
   }
@@ -74,8 +97,8 @@ function buildFulltimePopoverModel(task: FulltimeTaskItem): StatusPopoverModel {
   if (task.timing?.download_seconds != null) {
     metrics.push({ label: '资料下载', value: formatDuration(task.timing.download_seconds) });
   }
-  if (task.timing?.calc_seconds != null) {
-    metrics.push({ label: '核算生成', value: formatDuration(task.timing.calc_seconds) });
+  if (effCalcSec != null) {
+    metrics.push({ label: '核算生成', value: formatDuration(effCalcSec) });
   }
   if (totalMats > 0) {
     metrics.push({
@@ -238,6 +261,7 @@ interface FulltimeTaskItem {
   timing?: {
     download_seconds?: number | null;
     calc_seconds?: number | null;
+    backup_seconds?: number | null;
     total_seconds?: number | null;
   } | null;
   problem_exclude_history?: Array<{
@@ -1743,9 +1767,9 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                       提醒 {(detailTask.warnings || []).length} 项
                     </span>
                   )}
-                  {detailTask.timing?.total_seconds != null && (
+                  {resolveTotalWithArchiveSeconds(detailTask.timing) != null && (
                     <span className="pq-drawer__meta-text tabular-nums">
-                      用时 {formatDuration(detailTask.timing.total_seconds)}
+                      用时 {formatDuration(resolveTotalWithArchiveSeconds(detailTask.timing))}
                     </span>
                   )}
                 </div>
@@ -2002,7 +2026,7 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                         <Clock3 size={12} /> 总耗时
                       </div>
                       <div className="text-sm font-semibold text-[var(--wbx-text)] tabular-nums mt-1">
-                        {formatDuration(detailTask.timing?.total_seconds)}
+                        {formatDuration(resolveTotalWithArchiveSeconds(detailTask.timing))}
                       </div>
                     </div>
                     <div className="p-3 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/60">
@@ -2014,7 +2038,7 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                     <div className="p-3 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/60">
                       <div className="text-[11px] text-[var(--wbx-text-muted)]">核算生成</div>
                       <div className="text-sm font-semibold text-[var(--wbx-text)] tabular-nums mt-1">
-                        {formatDuration(detailTask.timing?.calc_seconds)}
+                        {formatDuration(resolveCalcWithArchiveSeconds(detailTask.timing))}
                       </div>
                     </div>
                     <div className="p-3 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/60">

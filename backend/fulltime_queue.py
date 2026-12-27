@@ -1540,6 +1540,8 @@ class FulltimePayrollQueue:
                         tip = f"正在归档核算数据源（{done_n}/{tot_n}）：{current_name}" if current_name else f"正在归档核算数据源（{done_n}/{tot_n}）"
                         task["progress"] = pct_bk
                         task["current_action"] = tip
+                        task["timing"]["calc_seconds"] = round(time.monotonic() - t_calc, 1)
+                        task["timing"]["total_seconds"] = round(time.monotonic() - t_all, 1)
                         self._save(task)
 
             bg_bk_thread: threading.Thread | None = None
@@ -1627,6 +1629,7 @@ class FulltimePayrollQueue:
                 except Exception as _bk_exc:
                     self._append_log(task, f"核算数据源归档异常（不影响工资表）：{_bk_exc}", "WARN")
                 task["timing"]["backup_seconds"] = round(time.monotonic() - t_backup, 1)
+                task["timing"]["calc_seconds"] = round(time.monotonic() - t_calc, 1)
                 task["timing"]["total_seconds"] = round(time.monotonic() - t_all, 1)
                 backup_state["backups"] = backups
                 backup_state["done"] = True
@@ -1660,6 +1663,8 @@ class FulltimePayrollQueue:
                 task["audit_backups_pending"] = False
                 if use_async_backup:
                     task["timing"]["backup_seconds"] = backup_state["elapsed"]
+                # 核算生成耗时包含归档耗时，并同步更新总耗时
+                task["timing"]["calc_seconds"] = round(time.monotonic() - t_calc, 1)
                 task["timing"]["total_seconds"] = round(time.monotonic() - t_all, 1)
                 task["current_action"] = f"全职核算完成：{published_file.name}"
                 task["output_dir"] = str(dest_folder)

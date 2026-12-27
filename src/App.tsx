@@ -1645,6 +1645,8 @@ function AuthenticatedWorkbench({
       try {
         const res = await fetchWithAuth(`/api/fulltime/queue/${encodeURIComponent(recordId)}/open-dir`, {
           method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
           signal: AbortSignal.timeout(15000),
         });
         const data = await res.json().catch(() => ({}));
