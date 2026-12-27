@@ -281,6 +281,54 @@ def _write_xlsx_split_df(
     if total == 0:
         return []
     parts = max(1, math.ceil(total / max_rows))
+    # 多分卷时通过独立进程池真正多核并行写 XLSX（绕开 Python GIL 与单核 ZIP 压缩瓶颈）
+    if parts >= 2 and parallel_workers >= 2 and _can_spawn_child_pool():
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor, as_completed
+
+        specs: list[dict[str, Any]] = []
+        tmp_parquets: list[Path] = []
+        try:
+            for p_idx in range(parts):
+                chunk = pl_df.slice(p_idx * max_rows, max_rows)
+                target_p = out_xlsx.with_name(f"{out_xlsx.stem}-{p_idx + 1}{out_xlsx.suffix}")
+                slice_pq = out_xlsx.parent / f".{target_p.name}.{os.getpid()}.slice.parquet"
+                chunk.write_parquet(slice_pq, compression="lz4")
+                tmp_parquets.append(slice_pq)
+                specs.append({
+                    "slice_parquet": str(slice_pq),
+                    "target_p": str(target_p),
+                    "sheet_name": sheet_name,
+                    "headers": headers,
+                    "col_widths": col_widths,
+                    "short_id_cols": sorted(short_id_cols),
+                    "pure_date_cols": sorted(pure_date_cols),
+                    "part_idx": p_idx + 1,
+                })
+            if part_progress_cb is not None:
+                try:
+                    part_progress_cb(1, parts, f"{out_xlsx.stem}-1~{parts}{out_xlsx.suffix}")
+                except Exception:
+                    pass
+            results_by_idx: dict[int, Path] = {}
+            ctx = multiprocessing.get_context("spawn")
+            with ProcessPoolExecutor(max_workers=min(parts, parallel_workers), mp_context=ctx) as pool:
+                futs = {pool.submit(_write_polars_xlsx_part_worker, sp): sp for sp in specs}
+                for fut in as_completed(futs):
+                    res = fut.result()
+                    p_num = int(res["part_idx"])
+                    p_path = Path(res["target_p"])
+                    results_by_idx[p_num] = p_path
+                    if part_done_cb is not None:
+                        try:
+                            part_done_cb(p_num, parts, p_path.name, int(res["part_rows"]), float(res["elapsed"]))
+                        except Exception:
+                            pass
+            return [results_by_idx[i] for i in sorted(results_by_idx)]
+        finally:
+            for pq in tmp_parquets:
+                _safe_unlink(pq)
+
     written: list[Path] = []
     for p_idx in range(parts):
         chunk = df if parts == 1 else df.iloc[p_idx * max_rows : (p_idx + 1) * max_rows]
@@ -408,13 +456,193 @@ def _try_parse_pure_date(val: Any) -> Any:
     return val
 
 
+def _write_polars_xlsx_part_worker(spec: dict[str, Any]) -> dict[str, Any]:
+    """Top-level picklable worker that writes one split Polars parquet slice to a styled XLSX part."""
+    import time as _time
+    import polars as pl
+    import xlsxwriter
+
+    slice_parquet = Path(spec["slice_parquet"])
+    target_p = Path(spec["target_p"])
+    sheet_name = str(spec["sheet_name"])
+    headers = list(spec["headers"])
+    col_widths = list(spec["col_widths"])
+    short_id_cols = set(spec["short_id_cols"])
+    pure_date_cols = set(spec["pure_date_cols"])
+    part_idx = int(spec["part_idx"])
+    t_part = _time.monotonic()
+    tmp_path = target_p.with_name(f".{target_p.name}.{os.getpid()}.part")
+    try:
+        chunk = pl.read_parquet(slice_parquet)
+        part_rows = int(chunk.height)
+        wb = xlsxwriter.Workbook(str(tmp_path), {**_xlsx_workbook_options(), "default_date_format": "yyyy/m/d"})
+        try:
+            ws = wb.add_worksheet(sheet_name[:31])
+            hdr_fmt = wb.add_format({
+                "font_name": "微软雅黑",
+                "font_size": 10,
+                "font_color": "#000000",
+                "bold": False,
+                "bg_color": "#F8CBAD",
+                "align": "center",
+                "valign": "vcenter",
+            })
+            data_fmt = wb.add_format({
+                "font_name": "微软雅黑",
+                "font_size": 10,
+                "font_color": "#000000",
+                "align": "center",
+                "valign": "vcenter",
+            })
+            int_id_fmt = wb.add_format({
+                "font_name": "微软雅黑",
+                "font_size": 10,
+                "font_color": "#000000",
+                "align": "center",
+                "valign": "vcenter",
+                "num_format": "0",
+            })
+            date_fmt = wb.add_format({
+                "font_name": "微软雅黑",
+                "font_size": 10,
+                "font_color": "#000000",
+                "align": "center",
+                "valign": "vcenter",
+                "num_format": "yyyy/m/d",
+            })
+            ws.write_row(0, 0, headers, hdr_fmt)
+            ws.freeze_panes(1, 0)
+            col_fmts = [
+                date_fmt if ci in pure_date_cols else (int_id_fmt if ci in short_id_cols else data_fmt)
+                for ci in range(len(headers))
+            ]
+            for col_idx, (w, cf) in enumerate(zip(col_widths, col_fmts)):
+                ws.set_column(col_idx, col_idx, w, cf)
+
+            if not pure_date_cols and not short_id_cols:
+                ws_write_row = ws.write_row
+                for r_idx, row_vals in enumerate(chunk.iter_rows(), 1):
+                    ws_write_row(r_idx, 0, row_vals, data_fmt)
+            else:
+                ws_write = ws.write
+                ws_write_string = ws.write_string
+                ws_write_blank = ws.write_blank
+                str_col_mask = tuple(
+                    (ci not in pure_date_cols) and (ci not in short_id_cols)
+                    for ci in range(len(headers))
+                )
+                col_specs = tuple(zip(range(len(headers)), col_fmts, str_col_mask))
+                for r_idx, row_vals in enumerate(chunk.iter_rows(), 1):
+                    for ci, fmt, is_str_col in col_specs:
+                        v = row_vals[ci]
+                        if v is None:
+                            ws_write_blank(r_idx, ci, None, fmt)
+                        elif is_str_col and type(v) is str:
+                            ws_write_string(r_idx, ci, v, fmt)
+                        else:
+                            ws_write(r_idx, ci, v, fmt)
+        finally:
+            wb.close()
+        os.replace(tmp_path, target_p)
+        return {
+            "part_idx": part_idx,
+            "target_p": str(target_p),
+            "part_rows": part_rows,
+            "elapsed": round(_time.monotonic() - t_part, 1),
+        }
+    finally:
+        _safe_unlink(tmp_path)
+        _safe_unlink(slice_parquet)
+
+
+def _archive_one_raw_source_worker(spec: dict[str, Any]) -> dict[str, Any]:
+    """Top-level picklable worker that archives one raw source item (CSV->XLSX or copy+format XLSX)."""
+    import time as _time
+
+    src_key = str(spec["src_key"])
+    cn_title = str(spec["cn_title"])
+    base_label = str(spec["base_label"])
+    backup_dir = Path(spec["backup_dir"])
+    valid_paths = [Path(p) for p in spec["valid_paths"]]
+    t0 = _time.monotonic()
+    copied_raw: list[str] = []
+    try:
+        for idx, src_p in enumerate(valid_paths, 1):
+            ext = (src_p.suffix or ".xlsx").lower()
+            if ext == ".csv":
+                dst_name = f"{base_label}.xlsx" if len(valid_paths) == 1 else f"{base_label}_{idx}.xlsx"
+                dst_p = backup_dir / dst_name
+                written_ps = _convert_csv_to_styled_xlsx(src_p, dst_p, cn_title)
+                copied_raw.extend(str(p) for p in written_ps)
+            else:
+                dst_name = f"{base_label}{ext}" if len(valid_paths) == 1 else f"{base_label}_{idx}{ext}"
+                dst_p = backup_dir / dst_name
+                if src_p.resolve() != dst_p.resolve():
+                    shutil.copy2(src_p, dst_p)
+                if dst_p.suffix.lower() == ".xlsx":
+                    _format_archived_source_xlsx(dst_p)
+                copied_raw.append(str(dst_p))
+        return {
+            "src_key": src_key,
+            "copied_raw": copied_raw,
+            "elapsed": round(_time.monotonic() - t0, 1),
+            "error": "",
+        }
+    except Exception as exc:
+        return {
+            "src_key": src_key,
+            "copied_raw": [],
+            "elapsed": round(_time.monotonic() - t0, 1),
+            "error": str(exc),
+        }
+
+
+def _archive_attendance_worker(spec: dict[str, Any]) -> dict[str, Any]:
+    """Top-level picklable worker that runs attendance cleaning + 2-sheet XLSX export in parallel."""
+    import time as _time
+
+    att_sources = [Path(p) for p in spec["att_sources"]]
+    att_path = Path(spec["att_path"])
+    t0 = _time.monotonic()
+    try:
+        att_df = _load_source_frames({"attendance_detail": att_sources}).get("attendance_detail")
+        att_rows = export_cleaned_attendance_xlsx(att_df, att_path)
+        del att_df
+        gc.collect()
+        return {
+            "att_rows": int(att_rows),
+            "att_files": [str(p) for p in _written_split_paths(att_path)] if att_rows > 0 else [],
+            "elapsed": round(_time.monotonic() - t0, 1),
+            "error": "",
+        }
+    except Exception as exc:
+        return {
+            "att_rows": 0,
+            "att_files": [],
+            "elapsed": round(_time.monotonic() - t0, 1),
+            "error": str(exc),
+        }
+
+
+def _can_spawn_child_pool() -> bool:
+    import multiprocessing
+    try:
+        return not multiprocessing.current_process().daemon
+    except Exception:
+        return False
+
+
 def _write_xlsx_split_polars(
     pl_df,
     out_xlsx: Path,
     sheet_name: str,
     max_rows: int = EXCEL_SAFE_SPLIT_ROWS,
     part_progress_cb: Callable[[int, int, str], None] | None = None,
+    row_progress_cb: Callable[[int, int, int, int, str, float], None] | None = None,
+    part_done_cb: Callable[[int, int, str, int, float], None] | None = None,
+    parallel_workers: int = 2,
 ) -> list[Path]:
+    import time as _time
     import xlsxwriter
     from fulltime_analysis import _display_width as _yahei10_width, compute_yahei10_column_width
 
@@ -476,10 +704,60 @@ def _write_xlsx_split_polars(
             sw = [w for v in vals if v is not None for w in (_yahei10_width(v),) if w > 0]
             col_widths.append(round(compute_yahei10_column_width(h, sw) + 0.7, 1))
 
+    # 多分卷时通过独立进程池真正多核并行写 XLSX（绕开 Python GIL 与单核 ZIP 压缩瓶颈）
+    if parts >= 2 and parallel_workers >= 2 and _can_spawn_child_pool():
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor, as_completed
+
+        specs: list[dict[str, Any]] = []
+        tmp_parquets: list[Path] = []
+        try:
+            for p_idx in range(parts):
+                chunk = pl_df.slice(p_idx * max_rows, max_rows)
+                target_p = out_xlsx.with_name(f"{out_xlsx.stem}-{p_idx + 1}{out_xlsx.suffix}")
+                slice_pq = out_xlsx.parent / f".{target_p.name}.{os.getpid()}.slice.parquet"
+                chunk.write_parquet(slice_pq, compression="lz4")
+                tmp_parquets.append(slice_pq)
+                specs.append({
+                    "slice_parquet": str(slice_pq),
+                    "target_p": str(target_p),
+                    "sheet_name": sheet_name,
+                    "headers": headers,
+                    "col_widths": col_widths,
+                    "short_id_cols": sorted(short_id_cols),
+                    "pure_date_cols": sorted(pure_date_cols),
+                    "part_idx": p_idx + 1,
+                })
+            if part_progress_cb is not None:
+                try:
+                    part_progress_cb(1, parts, f"{out_xlsx.stem}-1~{parts}{out_xlsx.suffix}")
+                except Exception:
+                    pass
+            results_by_idx: dict[int, Path] = {}
+            ctx = multiprocessing.get_context("spawn")
+            with ProcessPoolExecutor(max_workers=min(parts, parallel_workers), mp_context=ctx) as pool:
+                futs = {pool.submit(_write_polars_xlsx_part_worker, sp): sp for sp in specs}
+                for fut in as_completed(futs):
+                    res = fut.result()
+                    p_num = int(res["part_idx"])
+                    p_path = Path(res["target_p"])
+                    results_by_idx[p_num] = p_path
+                    if part_done_cb is not None:
+                        try:
+                            part_done_cb(p_num, parts, p_path.name, int(res["part_rows"]), float(res["elapsed"]))
+                        except Exception:
+                            pass
+            return [results_by_idx[i] for i in sorted(results_by_idx)]
+        finally:
+            for pq in tmp_parquets:
+                _safe_unlink(pq)
+
     written: list[Path] = []
     for p_idx in range(parts):
         chunk = pl_df if parts == 1 else pl_df.slice(p_idx * max_rows, max_rows)
+        part_rows = int(chunk.height)
         target_p = out_xlsx if parts == 1 else out_xlsx.with_name(f"{out_xlsx.stem}-{p_idx + 1}{out_xlsx.suffix}")
+        t_part = _time.monotonic()
         if part_progress_cb is not None:
             try:
                 part_progress_cb(p_idx + 1, parts, target_p.name)
@@ -535,6 +813,11 @@ def _write_xlsx_split_polars(
                     ws_write_row = ws.write_row
                     for r_idx, row_vals in enumerate(chunk.iter_rows(), 1):
                         ws_write_row(r_idx, 0, row_vals, data_fmt)
+                        if row_progress_cb is not None and (r_idx % 50000 == 0):
+                            try:
+                                row_progress_cb(p_idx + 1, parts, r_idx, part_rows, target_p.name, _time.monotonic() - t_part)
+                            except Exception:
+                                pass
                 else:
                     ws_write = ws.write
                     ws_write_string = ws.write_string
@@ -553,10 +836,25 @@ def _write_xlsx_split_polars(
                                 ws_write_string(r_idx, ci, v, fmt)
                             else:
                                 ws_write(r_idx, ci, v, fmt)
+                        if row_progress_cb is not None and (r_idx % 50000 == 0):
+                            try:
+                                row_progress_cb(p_idx + 1, parts, r_idx, part_rows, target_p.name, _time.monotonic() - t_part)
+                            except Exception:
+                                pass
+                if row_progress_cb is not None:
+                    try:
+                        row_progress_cb(p_idx + 1, parts, part_rows, part_rows, target_p.name, _time.monotonic() - t_part)
+                    except Exception:
+                        pass
             finally:
                 wb.close()
             os.replace(tmp_path, target_p)
             written.append(target_p)
+            if part_done_cb is not None:
+                try:
+                    part_done_cb(p_idx + 1, parts, target_p.name, part_rows, round(_time.monotonic() - t_part, 1))
+                except Exception:
+                    pass
         finally:
             _safe_unlink(tmp_path)
     return written
@@ -577,6 +875,54 @@ def _write_pandas_csv_split(df: pd.DataFrame, out_csv: Path, max_rows: int = EXC
             _safe_unlink(tmp_path)
         return [out_csv]
     parts = math.ceil(total / max_rows)
+    # 多分卷时通过独立进程池真正多核并行写 XLSX（绕开 Python GIL 与单核 ZIP 压缩瓶颈）
+    if parts >= 2 and parallel_workers >= 2 and _can_spawn_child_pool():
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor, as_completed
+
+        specs: list[dict[str, Any]] = []
+        tmp_parquets: list[Path] = []
+        try:
+            for p_idx in range(parts):
+                chunk = pl_df.slice(p_idx * max_rows, max_rows)
+                target_p = out_xlsx.with_name(f"{out_xlsx.stem}-{p_idx + 1}{out_xlsx.suffix}")
+                slice_pq = out_xlsx.parent / f".{target_p.name}.{os.getpid()}.slice.parquet"
+                chunk.write_parquet(slice_pq, compression="lz4")
+                tmp_parquets.append(slice_pq)
+                specs.append({
+                    "slice_parquet": str(slice_pq),
+                    "target_p": str(target_p),
+                    "sheet_name": sheet_name,
+                    "headers": headers,
+                    "col_widths": col_widths,
+                    "short_id_cols": sorted(short_id_cols),
+                    "pure_date_cols": sorted(pure_date_cols),
+                    "part_idx": p_idx + 1,
+                })
+            if part_progress_cb is not None:
+                try:
+                    part_progress_cb(1, parts, f"{out_xlsx.stem}-1~{parts}{out_xlsx.suffix}")
+                except Exception:
+                    pass
+            results_by_idx: dict[int, Path] = {}
+            ctx = multiprocessing.get_context("spawn")
+            with ProcessPoolExecutor(max_workers=min(parts, parallel_workers), mp_context=ctx) as pool:
+                futs = {pool.submit(_write_polars_xlsx_part_worker, sp): sp for sp in specs}
+                for fut in as_completed(futs):
+                    res = fut.result()
+                    p_num = int(res["part_idx"])
+                    p_path = Path(res["target_p"])
+                    results_by_idx[p_num] = p_path
+                    if part_done_cb is not None:
+                        try:
+                            part_done_cb(p_num, parts, p_path.name, int(res["part_rows"]), float(res["elapsed"]))
+                        except Exception:
+                            pass
+            return [results_by_idx[i] for i in sorted(results_by_idx)]
+        finally:
+            for pq in tmp_parquets:
+                _safe_unlink(pq)
+
     written: list[Path] = []
     for idx in range(parts):
         chunk = df.iloc[idx * max_rows : (idx + 1) * max_rows]
@@ -608,6 +954,54 @@ def _write_polars_csv_split(pl_df, out_csv: Path, max_rows: int = EXCEL_SAFE_SPL
             _safe_unlink(tmp_path)
         return [out_csv]
     parts = math.ceil(total / max_rows)
+    # 多分卷时通过独立进程池真正多核并行写 XLSX（绕开 Python GIL 与单核 ZIP 压缩瓶颈）
+    if parts >= 2 and parallel_workers >= 2 and _can_spawn_child_pool():
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor, as_completed
+
+        specs: list[dict[str, Any]] = []
+        tmp_parquets: list[Path] = []
+        try:
+            for p_idx in range(parts):
+                chunk = pl_df.slice(p_idx * max_rows, max_rows)
+                target_p = out_xlsx.with_name(f"{out_xlsx.stem}-{p_idx + 1}{out_xlsx.suffix}")
+                slice_pq = out_xlsx.parent / f".{target_p.name}.{os.getpid()}.slice.parquet"
+                chunk.write_parquet(slice_pq, compression="lz4")
+                tmp_parquets.append(slice_pq)
+                specs.append({
+                    "slice_parquet": str(slice_pq),
+                    "target_p": str(target_p),
+                    "sheet_name": sheet_name,
+                    "headers": headers,
+                    "col_widths": col_widths,
+                    "short_id_cols": sorted(short_id_cols),
+                    "pure_date_cols": sorted(pure_date_cols),
+                    "part_idx": p_idx + 1,
+                })
+            if part_progress_cb is not None:
+                try:
+                    part_progress_cb(1, parts, f"{out_xlsx.stem}-1~{parts}{out_xlsx.suffix}")
+                except Exception:
+                    pass
+            results_by_idx: dict[int, Path] = {}
+            ctx = multiprocessing.get_context("spawn")
+            with ProcessPoolExecutor(max_workers=min(parts, parallel_workers), mp_context=ctx) as pool:
+                futs = {pool.submit(_write_polars_xlsx_part_worker, sp): sp for sp in specs}
+                for fut in as_completed(futs):
+                    res = fut.result()
+                    p_num = int(res["part_idx"])
+                    p_path = Path(res["target_p"])
+                    results_by_idx[p_num] = p_path
+                    if part_done_cb is not None:
+                        try:
+                            part_done_cb(p_num, parts, p_path.name, int(res["part_rows"]), float(res["elapsed"]))
+                        except Exception:
+                            pass
+            return [results_by_idx[i] for i in sorted(results_by_idx)]
+        finally:
+            for pq in tmp_parquets:
+                _safe_unlink(pq)
+
     written: list[Path] = []
     for idx in range(parts):
         chunk = pl_df.slice(idx * max_rows, max_rows)
@@ -828,6 +1222,8 @@ def _export_cleaned_delivery_bill_from_csv_paths(
     problem_df: pd.DataFrame | None = None,
     fraud_df: pd.DataFrame | None = None,
     part_progress_cb: Callable[[int, int, str], None] | None = None,
+    row_progress_cb: Callable[[int, int, int, int, str, float], None] | None = None,
+    part_done_cb: Callable[[int, int, str, int, float], None] | None = None,
 ) -> dict[str, Any]:
     import polars as pl
 
@@ -860,7 +1256,12 @@ def _export_cleaned_delivery_bill_from_csv_paths(
 
     if out_csv.suffix.lower() == ".xlsx":
         written_files = _write_xlsx_split_polars(
-            cleaned_pl, out_csv, "整月配送账单", part_progress_cb=part_progress_cb
+            cleaned_pl,
+            out_csv,
+            "整月配送账单",
+            part_progress_cb=part_progress_cb,
+            row_progress_cb=row_progress_cb,
+            part_done_cb=part_done_cb,
         )
     else:
         written_files = _write_polars_csv_split(cleaned_pl, out_csv)
@@ -1753,21 +2154,52 @@ def generate_monthly_audit_backups(
         if not deliv_sources:
             return out
         t0 = _time.monotonic()
-        _mark_item("delivery_fee", status="running", filename=deliv_path.name)
+        _mark_item("delivery_fee", status="running", filename=deliv_path.name, detail="正在读取并清洗配送单...")
+        log(f"开始归档「核算数据源」配送单：{deliv_path.name}...")
         try:
             def _on_deliv_part(part_idx: int, total_parts: int, part_name: str) -> None:
+                el_now = round(_time.monotonic() - t0, 1)
+                detail_txt = f"第 {part_idx}/{total_parts} 份 · 准备写入" if total_parts > 1 else "正在写入..."
+                _mark_item(
+                    "delivery_fee",
+                    status="running",
+                    filename=part_name,
+                    elapsed_seconds=el_now,
+                    detail=detail_txt,
+                )
                 if total_parts > 1:
-                    _mark_item(
-                        "delivery_fee",
-                        status="running",
-                        filename=part_name,
-                        detail=f"正在写入第 {part_idx}/{total_parts} 份",
-                    )
+                    log(f"配送单归档：开始写入 {part_name}（第 {part_idx}/{total_parts} 份）")
+
+            def _on_deliv_rows(
+                part_idx: int, total_parts: int, written_rows: int, part_rows: int, part_name: str, _part_el: float
+            ) -> None:
+                el_now = round(_time.monotonic() - t0, 1)
+                pct = int((written_rows / part_rows) * 100) if part_rows > 0 else 100
+                prefix = f"第 {part_idx}/{total_parts} 份 · " if total_parts > 1 else ""
+                stage_hint = "打包落盘中..." if written_rows >= part_rows else f"{written_rows / 10000:.1f}万/{part_rows / 10000:.1f}万行 ({pct}%)"
+                _mark_item(
+                    "delivery_fee",
+                    status="running",
+                    filename=part_name,
+                    elapsed_seconds=el_now,
+                    detail=f"{prefix}{stage_hint}",
+                )
+
+            def _on_deliv_part_done(
+                part_idx: int, total_parts: int, part_name: str, part_rows: int, part_el: float
+            ) -> None:
+                if total_parts > 1:
+                    log(f"配送单归档进度：{part_name}（第 {part_idx}/{total_parts} 份，{part_rows:,} 行）已落盘，耗时 {part_el}s")
 
             if all(p.suffix.lower() == ".csv" for p in deliv_sources):
                 d_stats = _export_cleaned_delivery_bill_from_csv_paths(
-                    deliv_sources, deliv_path, problem_df=problem_df, fraud_df=fraud_df,
+                    deliv_sources,
+                    deliv_path,
+                    problem_df=problem_df,
+                    fraud_df=fraud_df,
                     part_progress_cb=_on_deliv_part,
+                    row_progress_cb=_on_deliv_rows,
+                    part_done_cb=_on_deliv_part_done,
                 )
             else:
                 deliv_df = _load_source_frames({"delivery_fee": deliv_sources}).get("delivery_fee")
@@ -1977,6 +2409,8 @@ def generate_monthly_audit_backups(
 
     def _job_raw_sources() -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
+        raw_specs: list[dict[str, Any]] = []
+        total_raw_bytes = 0
         for src_key, raw_paths in source_files.items():
             if src_key in _CLEANED_DEDUP_KEYS:
                 continue
@@ -1992,60 +2426,144 @@ def generate_monthly_audit_backups(
             else:
                 cn_title = _RAW_SOURCE_LABELS.get(src_key, src_key)
                 base_label = f"{m_short}月{cn_title}{stamp}"
-            t0 = _time.monotonic()
             ext0 = (valid_paths[0].suffix or ".xlsx").lower()
-            _mark_item(src_key, status="running", filename=f"{base_label}{'.xlsx' if ext0 == '.csv' else ext0}", label=cn_title)
-            copied_raw: list[str] = []
-            try:
-                for idx, src_p in enumerate(valid_paths, 1):
-                    ext = (src_p.suffix or ".xlsx").lower()
-                    if ext == ".csv":
-                        dst_name = f"{base_label}.xlsx" if len(valid_paths) == 1 else f"{base_label}_{idx}.xlsx"
-                        dst_p = backup_dir / dst_name
-                        written_ps = _convert_csv_to_styled_xlsx(src_p, dst_p, cn_title)
-                        copied_raw.extend(str(p) for p in written_ps)
+            expected_fn = f"{base_label}{'.xlsx' if ext0 == '.csv' else ext0}"
+            f_bytes = sum(p.stat().st_size for p in valid_paths)
+            total_raw_bytes += f_bytes
+            raw_specs.append({
+                "src_key": src_key,
+                "cn_title": cn_title,
+                "base_label": base_label,
+                "expected_fn": expected_fn,
+                "backup_dir": str(backup_dir),
+                "valid_paths": [str(p) for p in valid_paths],
+                "bytes": f_bytes,
+            })
+
+        if not raw_specs:
+            return out
+
+        # 按文件体积从大到小排程（LPT 调度），最大化多进程并发利用率
+        raw_specs.sort(key=lambda sp: sp["bytes"], reverse=True)
+        use_mp_raw = len(raw_specs) >= 3 and total_raw_bytes >= 512 * 1024 and _can_spawn_child_pool()
+
+        if use_mp_raw:
+            import multiprocessing
+            from concurrent.futures import ProcessPoolExecutor, as_completed
+
+            for sp in raw_specs:
+                _mark_item(sp["src_key"], status="running", filename=sp["expected_fn"], label=sp["cn_title"])
+            ctx = multiprocessing.get_context("spawn")
+            raw_workers = min(4, len(raw_specs), max(2, (os.cpu_count() or 4) // 2))
+            with ProcessPoolExecutor(max_workers=raw_workers, mp_context=ctx) as pool:
+                futs = {pool.submit(_archive_one_raw_source_worker, sp): sp for sp in raw_specs}
+                for fut in as_completed(futs):
+                    sp = futs[fut]
+                    src_key = sp["src_key"]
+                    try:
+                        res = fut.result()
+                    except Exception as exc:
+                        res = {"src_key": src_key, "copied_raw": [], "elapsed": 0.0, "error": str(exc)}
+                    el = float(res.get("elapsed") or 0.0)
+                    err = str(res.get("error") or "")
+                    copied_raw = list(res.get("copied_raw") or [])
+                    if err:
+                        _mark_item(src_key, status="error", elapsed_seconds=el, detail=err[:80])
+                        log(f"资料「{src_key}」归档至核算数据源失败（不影响工资表）：{err}", "WARN")
+                    elif copied_raw:
+                        out.append({
+                            "key": src_key,
+                            "filename": Path(copied_raw[0]).name,
+                            "path": copied_raw[0],
+                            "files": copied_raw,
+                        })
+                        _mark_item(src_key, status="done", filename=Path(copied_raw[0]).name, elapsed_seconds=el)
+                        log(f"已存入「核算数据源」：{', '.join(Path(p).name for p in copied_raw)}（{el}s）")
                     else:
-                        dst_name = f"{base_label}{ext}" if len(valid_paths) == 1 else f"{base_label}_{idx}{ext}"
-                        dst_p = backup_dir / dst_name
-                        if src_p.resolve() != dst_p.resolve():
-                            shutil.copy2(src_p, dst_p)
-                        if dst_p.suffix.lower() == ".xlsx":
-                            _format_archived_source_xlsx(dst_p)
-                        copied_raw.append(str(dst_p))
-                el = round(_time.monotonic() - t0, 1)
-                if copied_raw:
-                    out.append({
-                        "key": src_key,
-                        "filename": Path(copied_raw[0]).name,
-                        "path": copied_raw[0],
-                        "files": copied_raw,
-                    })
-                    _mark_item(src_key, status="done", filename=Path(copied_raw[0]).name, elapsed_seconds=el)
-                    log(f"已存入「核算数据源」：{', '.join(Path(p).name for p in copied_raw)}")
-                else:
-                    _mark_item(src_key, status="done", elapsed_seconds=el, detail="空文件")
-            except Exception as exc:
-                _mark_item(src_key, status="error", elapsed_seconds=round(_time.monotonic() - t0, 1), detail=str(exc)[:80])
-                log(f"资料「{src_key}」归档至核算数据源失败（不影响工资表）：{exc}", "WARN")
+                        _mark_item(src_key, status="done", elapsed_seconds=el, detail="空文件")
+            return out
+
+        for sp in raw_specs:
+            src_key = sp["src_key"]
+            _mark_item(src_key, status="running", filename=sp["expected_fn"], label=sp["cn_title"])
+            res = _archive_one_raw_source_worker(sp)
+            el = float(res.get("elapsed") or 0.0)
+            err = str(res.get("error") or "")
+            copied_raw = list(res.get("copied_raw") or [])
+            if err:
+                _mark_item(src_key, status="error", elapsed_seconds=el, detail=err[:80])
+                log(f"资料「{src_key}」归档至核算数据源失败（不影响工资表）：{err}", "WARN")
+            elif copied_raw:
+                out.append({
+                    "key": src_key,
+                    "filename": Path(copied_raw[0]).name,
+                    "path": copied_raw[0],
+                    "files": copied_raw,
+                })
+                _mark_item(src_key, status="done", filename=Path(copied_raw[0]).name, elapsed_seconds=el)
+                log(f"已存入「核算数据源」：{', '.join(Path(p).name for p in copied_raw)}")
+            else:
+                _mark_item(src_key, status="done", elapsed_seconds=el, detail="空文件")
         return out
 
-    # 第一阶段：优先极速落盘问题单 + 全部中小型原始清单（约 3 秒即全部可见）
+    # 第一阶段：问题单 + 中小表多进程并发落盘
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="ft-src-fast") as fast_pool:
         f_prob = fast_pool.submit(_job_problems)
         f_raw = fast_pool.submit(_job_raw_sources)
         backups.extend(f_prob.result())
         backups.extend(f_raw.result())
 
-    # 第二阶段：再依次写出 3 张大型清洗表（骑手考勤 / 配送单 / 运单详情），避免多路争抢 GIL 与峰值内存叠加
-    for big_job in (_job_attendance, _job_delivery, _job_waybills):
-        backups.extend(big_job())
+    # 第二阶段：骑手考勤（独立进程）与配送单（多进程并行分卷）并发执行，随后写出运单详情
+    att_sources = [Path(p) for p in (source_files.get("attendance_detail") or []) if Path(p).is_file()]
+    deliv_sources_chk = [Path(p) for p in (source_files.get("delivery_fee") or []) if Path(p).is_file()]
+    big_bytes = sum(p.stat().st_size for p in att_sources + deliv_sources_chk)
+    if att_sources and deliv_sources_chk and big_bytes >= 512 * 1024 and _can_spawn_child_pool():
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor
+
+        att_path = backup_dir / f"{m_short}月骑手考勤{stamp}.xlsx"
+        _mark_item("attendance_detail", status="running", filename=att_path.name, detail="独立进程并行清洗中...")
+        log(f"开始并行归档「核算数据源」：{att_path.name} 与 配送单分卷...")
+        ctx = multiprocessing.get_context("spawn")
+        with ProcessPoolExecutor(max_workers=1, mp_context=ctx) as att_pool:
+            att_fut = att_pool.submit(_archive_attendance_worker, {
+                "att_sources": [str(p) for p in att_sources],
+                "att_path": str(att_path),
+            })
+            backups.extend(_job_delivery())
+            try:
+                att_res = att_fut.result()
+            except Exception as exc:
+                att_res = {"att_rows": 0, "att_files": [], "elapsed": 0.0, "error": str(exc)}
+        att_el = float(att_res.get("elapsed") or 0.0)
+        att_err = str(att_res.get("error") or "")
+        att_rows = int(att_res.get("att_rows") or 0)
+        att_files = list(att_res.get("att_files") or [])
+        if att_err:
+            _mark_item("attendance_detail", status="error", elapsed_seconds=att_el, detail=att_err[:80])
+            log(f"骑手考勤备份失败（不影响工资表）：{att_err}", "WARN")
+        elif att_rows > 0:
+            backups.append({
+                "key": "attendance_detail",
+                "filename": att_path.name,
+                "path": att_files[0] if att_files else str(att_path),
+                "files": att_files,
+                "total_rows": att_rows,
+            })
+            _mark_item("attendance_detail", status="done", filename=att_path.name, total_rows=att_rows, elapsed_seconds=att_el)
+            log(f"已存入「核算数据源」：{att_path.name}（全量清洗 {att_rows} 条，耗时 {att_el}s）")
+        else:
+            _mark_item("attendance_detail", status="done", filename=att_path.name, total_rows=0, elapsed_seconds=att_el, detail="无有效数据")
+        backups.extend(_job_waybills())
+    else:
+        for big_job in (_job_attendance, _job_delivery, _job_waybills):
+            backups.extend(big_job())
 
     _emit_progress("")
     return backups
 
 
 def _audit_backup_subprocess_entry(result_q: Any, payload: dict[str, Any]) -> None:
-    logs: list[tuple[str, str]] = []
     try:
         src_files = {
             k: [Path(p) for p in paths]
@@ -2055,6 +2573,12 @@ def _audit_backup_subprocess_entry(result_q: Any, payload: dict[str, Any]) -> No
         def _on_progress(items_snap: list[dict[str, Any]], current_name: str) -> None:
             try:
                 result_q.put(("progress", items_snap, current_name))
+            except Exception:
+                pass
+
+        def _on_log(msg: str, lvl: str = "INFO") -> None:
+            try:
+                result_q.put(("log", lvl, msg))
             except Exception:
                 pass
 
@@ -2068,12 +2592,12 @@ def _audit_backup_subprocess_entry(result_q: Any, payload: dict[str, Any]) -> No
             target_dir=Path(payload["target_dir"]),
             exclude_separation=bool(payload.get("exclude_separation", True)),
             date_suffix=payload.get("date_suffix"),
-            log_cb=lambda msg, lvl="INFO": logs.append((lvl, msg)),
+            log_cb=_on_log,
             progress_cb=_on_progress,
         )
-        result_q.put(("ok", backups, logs))
+        result_q.put(("ok", backups, []))
     except Exception as exc:
-        result_q.put(("error", f"{type(exc).__name__}: {exc}", logs))
+        result_q.put(("error", f"{type(exc).__name__}: {exc}", []))
 
 
 def generate_monthly_audit_backups_isolated(
@@ -2116,9 +2640,26 @@ def generate_monthly_audit_backups_isolated(
         target=_audit_backup_subprocess_entry,
         args=(result_q, payload),
         name=f"ft-audit-{city}",
-        daemon=True,
+        daemon=False,
     )
     proc.start()
+
+    def _terminate_tree() -> None:
+        if not proc.is_alive():
+            return
+        if os.name == "nt" and proc.pid:
+            try:
+                import subprocess
+                subprocess.run(
+                    ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                )
+            except Exception:
+                pass
+        if proc.is_alive():
+            proc.terminate()
     deadline = _time.monotonic() + float(timeout_seconds)
     last_items_snap: list[dict[str, Any]] | None = None
 
@@ -2145,8 +2686,7 @@ def generate_monthly_audit_backups_isolated(
         while True:
             remaining = deadline - _time.monotonic()
             if remaining <= 0:
-                if proc.is_alive():
-                    proc.terminate()
+                _terminate_tree()
                 _emit_aborted_items(f"归档超时（>{int(timeout_seconds)}s）已终止")
                 if log_cb:
                     log_cb(f"核算数据源生成超时（>{int(timeout_seconds)}s），已终止子进程", "WARN")
@@ -2161,6 +2701,13 @@ def generate_monthly_audit_backups_isolated(
                     return []
                 continue
             kind, data, extra = msg
+            if kind == "log":
+                if log_cb:
+                    try:
+                        log_cb(str(extra or ""), str(data or "INFO"))
+                    except Exception:
+                        pass
+                continue
             if kind == "progress":
                 last_items_snap = list(data or [])
                 if progress_cb:
@@ -2180,7 +2727,7 @@ def generate_monthly_audit_backups_isolated(
     finally:
         proc.join(timeout=10)
         if proc.is_alive():
-            proc.terminate()
+            _terminate_tree()
             proc.join(timeout=5)
         try:
             result_q.close()

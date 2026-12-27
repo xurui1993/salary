@@ -106,8 +106,10 @@ function buildFulltimePopoverModel(task: FulltimeTaskItem): StatusPopoverModel {
         value: bkTotal > 0 ? `${bkDone} / ${bkTotal} 处理中` : '归档中...',
         tone: 'accent',
       });
+      const runningBk = bkItems.find(it => it.status === 'running');
+      const bkDetailPart = runningBk?.detail ? `（${runningBk.detail}${runningBk.elapsed_seconds != null ? ` · ${runningBk.elapsed_seconds}s` : ''}）` : '';
       bkCurrentNode = task.audit_backup_current
-        ? `正在归档：${task.audit_backup_current}`
+        ? `正在归档：${task.audit_backup_current}${bkDetailPart}`
         : '正在归档核算数据源...';
     } else if (bkErr > 0) {
       metrics.push({
@@ -2640,11 +2642,19 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                                   ? `核算数据源归档完成（${done} / ${tot}，${errCnt} 项异常）`
                                   : `核算数据源已全部落盘（${done} / ${tot}）`}
                             </span>
-                            {pending && detailTask.audit_backup_current && (
-                              <span className="text-[11px] font-normal text-blue-600">
-                                · 正在处理：{detailTask.audit_backup_current}
-                              </span>
-                            )}
+                            {pending && detailTask.audit_backup_current && (() => {
+                              const runningIt = bkItems.find(it => it.status === 'running');
+                              const extraTip = runningIt?.detail
+                                ? `（${runningIt.detail}${runningIt.elapsed_seconds != null ? ` · ${runningIt.elapsed_seconds}s` : ''}）`
+                                : runningIt?.elapsed_seconds != null
+                                  ? `（已耗时 ${runningIt.elapsed_seconds}s）`
+                                  : '';
+                              return (
+                                <span className="text-[11px] font-normal text-blue-600">
+                                  · 正在处理：{detailTask.audit_backup_current}{extraTip}
+                                </span>
+                              );
+                            })()}
                           </span>
                           <span className="text-[11px] font-normal text-[var(--wbx-text-subtle)]">存放于归类目录/核算数据源</span>
                         </div>
@@ -2693,7 +2703,12 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                                         {it.elapsed_seconds}s
                                       </span>
                                     )}
-                                    {st === 'running' && <span className="text-[11px] text-blue-600">处理中</span>}
+                                    {st === 'running' && (
+                                      <span className="text-[11px] text-blue-600 tabular-nums">
+                                        {it.detail || '处理中'}
+                                        {it.elapsed_seconds != null ? ` · ${it.elapsed_seconds}s` : ''}
+                                      </span>
+                                    )}
                                     {st === 'pending' && <span className="text-[11px] text-slate-400">待处理</span>}
                                     {st === 'error' && (
                                       <span className="text-[11px] text-rose-600 max-w-[160px] truncate">

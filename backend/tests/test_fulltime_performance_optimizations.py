@@ -323,6 +323,43 @@ class TestFulltimePerformanceOptimizations(unittest.TestCase):
             self.assertIn(rows[2][9], (None, ""))
             self.assertAlmostEqual(rows[2][10], 0.0, places=2)
 
+    def test_parallel_polars_xlsx_split_writes_all_parts_and_cleans_temp_parquets(self):
+        import polars as pl
+        from fulltime_audit_backup import _write_xlsx_split_polars
+
+        with tempfile.TemporaryDirectory() as td:
+            out_xlsx = Path(td) / "12月配送单1227.xlsx"
+            pl_df = pl.DataFrame({
+                "日期": [f"2026-12-{i:02d}" for i in range(1, 13)],
+                "骑手ID": [str(1000 + i) for i in range(1, 13)],
+                "运单号": [f"WB{i:06d}" for i in range(1, 13)],
+                "配送单分类": ["完成单" if i % 2 else "完成单-不准时" for i in range(1, 13)],
+            })
+            done_events: list[tuple[int, int, str, int]] = []
+            written = _write_xlsx_split_polars(
+                pl_df,
+                out_xlsx,
+                "整月配送账单",
+                max_rows=5,
+                part_done_cb=lambda idx, tot, name, rcnt, _el: done_events.append((idx, tot, name, rcnt)),
+                parallel_workers=2,
+            )
+            self.assertEqual([p.name for p in written], [
+                "12月配送单1227-1.xlsx",
+                "12月配送单1227-2.xlsx",
+                "12月配送单1227-3.xlsx",
+            ])
+            self.assertEqual(len(done_events), 3)
+            self.assertEqual(sum(ev[3] for ev in done_events), 12)
+            # 确认临时 parquet 已清理
+            self.assertEqual(list(Path(td).glob("*.parquet")), [])
+            wb1 = openpyxl.load_workbook(written[0], data_only=False)
+            ws1 = wb1.active
+            self.assertEqual(ws1.cell(2, 1).number_format, "yyyy/m/d")
+            self.assertEqual(ws1.cell(2, 2).value, 1001)
+            self.assertEqual(ws1.cell(2, 3).font.name, "微软雅黑")
+            wb1.close()
+
 
 if __name__ == "__main__":
     unittest.main()
