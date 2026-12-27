@@ -3369,7 +3369,7 @@ def run_fulltime_calculation(
     bill_total_orders = int(round(sum(bill_orders_map.get(rid, 0.0) for rid in active_rids))) if bill_orders_map else 0
 
     progress(1.0, f"全职工资表已生成：{out_name}")
-    log(f"全职核算完成，已输出：{out_name}", "SUCCESS")
+    log(f"工资表已生成：{out_name}（正在等待核算数据源归档完成后统一释放）", "INFO")
 
     return {
         "out_file": str(out_path),

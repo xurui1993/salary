@@ -1908,32 +1908,6 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                   </dd>
                 </div>
                 <div>
-                  <dt>归档整理</dt>
-                  <dd className="tabular-nums font-semibold">
-                    {(() => {
-                      const items = Array.isArray(detailTask.audit_backup_items) ? detailTask.audit_backup_items : [];
-                      const legacy = Array.isArray(detailTask.audit_backups) ? detailTask.audit_backups : [];
-                      const tot = items.length > 0 ? items.length : legacy.length;
-                      const done = items.length > 0 ? items.filter(it => it.status === 'done').length : legacy.length;
-                      const err = items.filter(it => it.status === 'error').length;
-                      const pending = Boolean(detailTask.audit_backups_pending) || items.some(it => it.status === 'running' || it.status === 'pending');
-                      if (tot === 0 && !pending) return '—';
-                      if (pending) {
-                        return (
-                          <span className="inline-flex items-center gap-1 text-blue-600">
-                            <Loader2 size={11.5} className="animate-spin" />
-                            <span>{tot > 0 ? `${done}/${tot} 处理中` : '处理中'}</span>
-                          </span>
-                        );
-                      }
-                      if (err > 0) {
-                        return <span className="text-amber-600">{done}/{tot}（{err}异常）</span>;
-                      }
-                      return <span className="text-emerald-600">{done}/{tot} 已完成</span>;
-                    })()}
-                  </dd>
-                </div>
-                <div>
                   <dt>任务编号</dt>
                   <dd className="tabular-nums">
                     <span className="font-mono">{shortId}</span>

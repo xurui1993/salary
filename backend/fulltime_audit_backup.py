@@ -45,6 +45,27 @@ def _safe_unlink(path: Path) -> None:
         pass
 
 
+def _atomic_replace_retry(src: Path, dst: Path, retries: int = 8) -> None:
+    """Windows-safe os.replace with short backoff for transient WinError 5/32 antivirus/Explorer locks."""
+    import time as _time
+    last_exc: Exception | None = None
+    for attempt in range(retries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as exc:
+            last_exc = exc
+            _time.sleep(min(0.15 * (attempt + 1), 0.8))
+    # Final fallback: copy content over existing target if replace remained locked
+    try:
+        shutil.copy2(src, dst)
+        _safe_unlink(src)
+    except Exception:
+        if last_exc is not None:
+            raise last_exc
+        raise
+
+
 def _cleanup_split_variants(base_path: Path) -> None:
     stem, suf = base_path.stem, base_path.suffix
     _safe_unlink(base_path)
@@ -371,7 +392,7 @@ def _write_xlsx_split_df(
                             )
             finally:
                 wb.close()
-            os.replace(tmp_path, target_p)
+            _atomic_replace_retry(tmp_path, target_p)
             written.append(target_p)
         finally:
             _safe_unlink(tmp_path)
@@ -513,7 +534,7 @@ def _write_polars_xlsx_part_worker(spec: dict[str, Any]) -> dict[str, Any]:
                             ws_write(r_idx, ci, v, fmt)
         finally:
             wb.close()
-        os.replace(tmp_path, target_p)
+        _atomic_replace_retry(tmp_path, target_p)
         return {
             "part_idx": part_idx,
             "target_p": str(target_p),
@@ -857,7 +878,7 @@ def _write_xlsx_split_polars(
                         pass
             finally:
                 wb.close()
-            os.replace(tmp_path, target_p)
+            _atomic_replace_retry(tmp_path, target_p)
             written.append(target_p)
             if part_done_cb is not None:
                 try:
@@ -879,7 +900,7 @@ def _write_pandas_csv_split(df: pd.DataFrame, out_csv: Path, max_rows: int = EXC
         tmp_path = out_csv.with_name(f".{out_csv.name}.{os.getpid()}.part")
         try:
             df.to_csv(tmp_path, index=False, encoding="utf-8-sig")
-            os.replace(tmp_path, out_csv)
+            _atomic_replace_retry(tmp_path, out_csv)
         finally:
             _safe_unlink(tmp_path)
         return [out_csv]
@@ -891,7 +912,7 @@ def _write_pandas_csv_split(df: pd.DataFrame, out_csv: Path, max_rows: int = EXC
         tmp_path = part_path.with_name(f".{part_path.name}.{os.getpid()}.part")
         try:
             chunk.to_csv(tmp_path, index=False, encoding="utf-8-sig")
-            os.replace(tmp_path, part_path)
+            _atomic_replace_retry(tmp_path, part_path)
         finally:
             _safe_unlink(tmp_path)
         written.append(part_path)
@@ -910,7 +931,7 @@ def _write_polars_csv_split(pl_df, out_csv: Path, max_rows: int = EXCEL_SAFE_SPL
             with open(tmp_path, "wb") as fp:
                 fp.write(b"\xef\xbb\xbf")
                 pl_df.write_csv(fp)
-            os.replace(tmp_path, out_csv)
+            _atomic_replace_retry(tmp_path, out_csv)
         finally:
             _safe_unlink(tmp_path)
         return [out_csv]
@@ -924,7 +945,7 @@ def _write_polars_csv_split(pl_df, out_csv: Path, max_rows: int = EXCEL_SAFE_SPL
             with open(tmp_path, "wb") as fp:
                 fp.write(b"\xef\xbb\xbf")
                 chunk.write_csv(fp)
-            os.replace(tmp_path, part_path)
+            _atomic_replace_retry(tmp_path, part_path)
         finally:
             _safe_unlink(tmp_path)
         written.append(part_path)

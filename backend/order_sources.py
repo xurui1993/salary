@@ -6,6 +6,7 @@ import hashlib
 import math
 import os
 from pathlib import Path
+import re
 import uuid
 
 import pandas as pd

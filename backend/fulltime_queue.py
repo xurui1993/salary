@@ -1677,7 +1677,7 @@ class FulltimePayrollQueue:
                         "matched_rows": len(salary_plan_map),
                         "total_rows": result["stats"].get("roster_rows", 0),
                     }
-                self._save(task)
+                self._append_log(task, f"全职核算完成，已输出：{published_file.name}", "SUCCESS")
         except Exception as exc:
             self._mark_task_failed(task, exc)
 

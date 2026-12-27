@@ -1609,15 +1609,20 @@ function AuthenticatedWorkbench({
 
   const handleDownloadAlertResult = async (alert: TaskStatusAlert) => {
     try {
+      const isFulltime = alert.taskId.startsWith('ft_');
       const payrollBatchId = alert.taskId.startsWith('payroll_')
         ? alert.taskId.slice('payroll_'.length)
         : '';
-      const url = payrollBatchId
-        ? `/api/fengshen-downloads/delivery-download?batch_id=${encodeURIComponent(payrollBatchId)}`
-        : `/api/fengshen-downloads/records/${encodeURIComponent(alert.taskId)}/bundle`;
-      const fallbackName = payrollBatchId
-        ? `${(alert.title || '兼职核算').replace(/[\\/:*?"<>|\r\n]+/g, '_')}_核算结果.xlsx`
-        : `${(alert.title || '任务结果').replace(/[\\/:*?"<>|\r\n]+/g, '_')}.zip`;
+      const url = isFulltime
+        ? `/api/fulltime/queue/${encodeURIComponent(alert.taskId)}/download`
+        : payrollBatchId
+          ? `/api/fengshen-downloads/delivery-download?batch_id=${encodeURIComponent(payrollBatchId)}`
+          : `/api/fengshen-downloads/records/${encodeURIComponent(alert.taskId)}/bundle`;
+      const fallbackName = isFulltime
+        ? `${(alert.title || '全职核算').replace(/[\\/:*?"<>|\r\n]+/g, '_')}_配送所得表.xlsx`
+        : payrollBatchId
+          ? `${(alert.title || '兼职核算').replace(/[\\/:*?"<>|\r\n]+/g, '_')}_核算结果.xlsx`
+          : `${(alert.title || '任务结果').replace(/[\\/:*?"<>|\r\n]+/g, '_')}.zip`;
       const response = await fetchWithAuth(url, {
         cache: 'no-store',
         signal: AbortSignal.timeout(120000),
@@ -1635,6 +1640,31 @@ function AuthenticatedWorkbench({
     if (!recordId) {
       showToast('当前任务暂无可用的本地结果目录', 'error');
       return;
+    }
+    if (recordId.startsWith('ft_')) {
+      try {
+        const res = await fetchWithAuth(`/api/fulltime/queue/${encodeURIComponent(recordId)}/open-dir`, {
+          method: 'POST',
+          signal: AbortSignal.timeout(15000),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+          showToast(`已打开目录：${data.path || ''}`, 'success');
+          return;
+        }
+        if (data?.path) {
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(data.path).catch(() => {});
+            showToast(`已复制结果目录路径：${data.path}`, 'info');
+            return;
+          }
+        }
+        showToast(data?.detail || '打开本地目录失败，请确认结果文件仍存在', 'error');
+        return;
+      } catch {
+        showToast('打开本地目录失败，请确认结果文件仍存在', 'error');
+        return;
+      }
     }
     try {
       const openRes = await fetchWithAuth('/api/workbench/task-center/directory/open', {
