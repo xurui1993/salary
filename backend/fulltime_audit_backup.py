@@ -525,6 +525,34 @@ def _write_polars_xlsx_part_worker(spec: dict[str, Any]) -> dict[str, Any]:
         _safe_unlink(slice_parquet)
 
 
+def _export_cleaned_penalty_xlsx(src_paths: list[Path], out_xlsx: Path) -> list[Path]:
+    """Clean & export penalty (违规扣款) to styled XLSX:
+    - Filters out rows where `业务类型` contains '欺诈单'.
+    - Converts `金额` (and other numeric columns) from text to regular Excel numbers.
+    - Strips leading `'` from ID columns and normalizes station parentheses.
+    """
+    frames = _load_source_frames({"penalty": src_paths})
+    df = frames.get("penalty")
+    if df is None or df.empty:
+        return []
+    df = _normalize_df_station_parens(_dedup_columns(df))
+    df = df.dropna(how="all")
+    if df.empty:
+        return []
+    cols = [str(c) for c in df.columns]
+    biz_col = _find_col(cols, ("业务类型",), ("业务类型",))
+    if biz_col:
+        mask = ~df[biz_col].astype(str).str.contains("欺诈单", na=False)
+        df = df.loc[mask].reset_index(drop=True)
+    if df.empty:
+        return []
+    df = _clean_df_types(df)
+    amt_col = _find_col([str(c) for c in df.columns], ("金额",), ("金额",))
+    if amt_col:
+        df[amt_col] = df[amt_col].map(_parse_clean_number_val)
+    return _write_xlsx_split_df(df, out_xlsx, "违规扣款")
+
+
 def _archive_one_raw_source_worker(spec: dict[str, Any]) -> dict[str, Any]:
     """Top-level picklable worker that archives one raw source item (CSV->XLSX or copy+format XLSX)."""
     import time as _time
@@ -537,6 +565,16 @@ def _archive_one_raw_source_worker(spec: dict[str, Any]) -> dict[str, Any]:
     t0 = _time.monotonic()
     copied_raw: list[str] = []
     try:
+        if src_key == "penalty":
+            dst_p = backup_dir / f"{base_label}.xlsx"
+            written_ps = _export_cleaned_penalty_xlsx(valid_paths, dst_p)
+            copied_raw.extend(str(p) for p in written_ps)
+            return {
+                "src_key": src_key,
+                "copied_raw": copied_raw,
+                "elapsed": round(_time.monotonic() - t0, 1),
+                "error": "",
+            }
         for idx, src_p in enumerate(valid_paths, 1):
             ext = (src_p.suffix or ".xlsx").lower()
             if ext == ".csv":
@@ -573,10 +611,11 @@ def _archive_attendance_worker(spec: dict[str, Any]) -> dict[str, Any]:
 
     att_sources = [Path(p) for p in spec["att_sources"]]
     att_path = Path(spec["att_path"])
+    exclude_separation = bool(spec.get("exclude_separation", True))
     t0 = _time.monotonic()
     try:
         att_df = _load_source_frames({"attendance_detail": att_sources}).get("attendance_detail")
-        att_rows = export_cleaned_attendance_xlsx(att_df, att_path)
+        att_rows = export_cleaned_attendance_xlsx(att_df, att_path, exclude_separation=exclude_separation)
         del att_df
         gc.collect()
         return {
@@ -1138,6 +1177,19 @@ def _export_cleaned_delivery_bill_from_csv_paths(
             part_done_cb=part_done_cb,
         )
     else:
+        # CSV 输出时对 15 位以上长数字 ID 包裹 ="..."，避免 WPS/Excel 科学计数法丢精度且无前导 '
+        csv_id_exprs = []
+        for col in cleaned_pl.columns:
+            if _is_id_col(str(col)):
+                c_str = pl.col(col).cast(pl.Utf8).fill_null("")
+                csv_id_exprs.append(
+                    pl.when(c_str.str.contains(r"^\d{15,}$"))
+                    .then(pl.concat_str([pl.lit('="'), c_str, pl.lit('"')]))
+                    .otherwise(c_str)
+                    .alias(col)
+                )
+        if csv_id_exprs:
+            cleaned_pl = cleaned_pl.with_columns(csv_id_exprs)
         written_files = _write_polars_csv_split(cleaned_pl, out_csv)
     stats["files"] = [str(p) for p in written_files]
     return stats
@@ -1436,10 +1488,16 @@ def build_daily_attendance_summary_df(df: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-def export_cleaned_attendance_xlsx(att_df: pd.DataFrame | None, out_path: Path) -> int:
+def export_cleaned_attendance_xlsx(
+    att_df: pd.DataFrame | None,
+    out_path: Path,
+    *,
+    exclude_separation: bool = True,
+) -> int:
     """Clean & export full-month attendance (retains all non-empty rows, cleans text numbers & text dates).
     Supports both `.csv` (UTF-8-BOM, split at 900k rows) and `.xlsx` depending on `out_path` suffix.
     For `.xlsx`, appends Sheet 2 「日出勤汇总」 (13 formula-ready columns, cross-station same-day deduped).
+    When `exclude_separation=True`, filters out rows whose station/team name contains '取分离'.
     """
     if att_df is None or att_df.empty:
         return 0
@@ -1447,6 +1505,12 @@ def export_cleaned_attendance_xlsx(att_df: pd.DataFrame | None, out_path: Path) 
     df = df.dropna(how="all")
     if df.empty:
         return 0
+    if exclude_separation:
+        team_col = _find_col([str(c) for c in df.columns], ("站点名称", "团队名称", "所属站点"), ("站点", "团队"))
+        if team_col:
+            df = df.loc[~df[team_col].astype(str).str.contains("取分离", na=False)].reset_index(drop=True)
+            if df.empty:
+                return 0
     df = _clean_df_types(df)
 
     if out_path.suffix.lower() == ".csv":
@@ -1949,10 +2013,9 @@ def plan_audit_backup_items(
     if any(Path(p).is_file() for p in (source_files.get("attendance_detail") or [])):
         _add("attendance_detail", "骑手考勤", f"{m_short}月骑手考勤{stamp}.xlsx")
     if any(Path(p).is_file() for p in (source_files.get("delivery_fee") or [])):
-        _add("delivery_fee", "配送单", f"{m_short}月配送单{stamp}.xlsx")
+        _add("delivery_fee", "配送单", f"{m_short}月配送单{stamp}.csv")
     if prob_sources or any(Path(p).is_file() for p in (source_files.get("fraud") or [])):
-        wb_ext = ".csv" if "宁波" in str(city or "") else ".xlsx"
-        _add("waybill_detail", "运单详情", f"{m_short}月运单详情{stamp}{wb_ext}")
+        _add("waybill_detail", "运单详情", f"{m_short}月运单详情{stamp}.csv")
 
     return items
 
@@ -2049,7 +2112,7 @@ def generate_monthly_audit_backups(
 
     def _job_delivery() -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
-        deliv_path = backup_dir / f"{m_short}月配送单{stamp}.xlsx"
+        deliv_path = backup_dir / f"{m_short}月配送单{stamp}.csv"
         deliv_sources = [Path(p) for p in (source_files.get("delivery_fee") or []) if Path(p).is_file()]
         if not deliv_sources:
             return out
@@ -2142,7 +2205,7 @@ def generate_monthly_audit_backups(
         _mark_item("attendance_detail", status="running", filename=att_path.name)
         try:
             att_df = _load_source_frames({"attendance_detail": source_files["attendance_detail"]}).get("attendance_detail")
-            att_rows = export_cleaned_attendance_xlsx(att_df, att_path)
+            att_rows = export_cleaned_attendance_xlsx(att_df, att_path, exclude_separation=exclude_separation)
             del att_df
             gc.collect()
             el = round(_time.monotonic() - t0, 1)
@@ -2166,8 +2229,7 @@ def generate_monthly_audit_backups(
 
     def _job_waybills() -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
-        wb_ext = ".csv" if "宁波" in str(city or "") else ".xlsx"
-        wb_path = backup_dir / f"{m_short}月运单详情{stamp}{wb_ext}"
+        wb_path = backup_dir / f"{m_short}月运单详情{stamp}.csv"
         t0 = _time.monotonic()
         if "waybill_detail" in item_by_key:
             _mark_item("waybill_detail", status="running", filename=wb_path.name)
@@ -2429,6 +2491,7 @@ def generate_monthly_audit_backups(
             att_fut = att_pool.submit(_archive_attendance_worker, {
                 "att_sources": [str(p) for p in att_sources],
                 "att_path": str(att_path),
+                "exclude_separation": bool(exclude_separation),
             })
             backups.extend(_job_delivery())
             try:

@@ -235,7 +235,7 @@ class TestFulltimeProblemAuditBackup(unittest.TestCase):
             )
             bmap = {b["key"]: b for b in backups}
             self.assertIn("waybill_detail", bmap)
-            self.assertEqual(bmap["waybill_detail"]["filename"], "11月运单详情1227.xlsx")
+            self.assertEqual(bmap["waybill_detail"]["filename"], "11月运单详情1227.csv")
             self.assertEqual(bmap["waybill_detail"]["total_rows"], 1)  # 1 excluded by fraud_csv
             self.assertTrue(Path(bmap["waybill_detail"]["files"][0]).is_file())
             self.assertEqual(bmap["rider_monthly"]["filename"], "11月月度UB账单1227.xlsx")

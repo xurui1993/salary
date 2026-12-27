@@ -408,6 +408,66 @@ class TestFulltimePerformanceOptimizations(unittest.TestCase):
             self.assertIn('=""4331243154553253765""', csv_text)
             self.assertIn(",1020001234,", csv_text)
 
+    def test_attendance_excludes_separation_and_penalty_cleans_amount_and_fraud(self):
+        from fulltime_audit_backup import (
+            _export_cleaned_penalty_xlsx,
+            plan_audit_backup_items,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            # 1) 骑手考勤剔除「取分离」站点（两张子表同步剔除）
+            att_df = pd.DataFrame([
+                {"站点名称": "宁波-主站", "骑手姓名": "张三", "骑手ID": "1001", "考勤日期": "2026-12-01",
+                 "时段": "全天", "是否排班": "排班", "是否达成": "达成", "出勤得分": 10, "完单量": 30, "有效在线时长_1": 8.0},
+                {"站点名称": "宁波-取分离站点", "骑手姓名": "李四", "骑手ID": "1002", "考勤日期": "2026-12-01",
+                 "时段": "全天", "是否排班": "排班", "是否达成": "达成", "出勤得分": 10, "完单量": 20, "有效在线时长_1": 6.0},
+            ])
+            att_xlsx = td_p / "12月骑手考勤1228.xlsx"
+            cnt = export_cleaned_attendance_xlsx(att_df, att_xlsx, exclude_separation=True)
+            self.assertEqual(cnt, 1)
+            wb = openpyxl.load_workbook(att_xlsx, data_only=False)
+            self.assertEqual(wb.sheetnames, ["整月骑手考勤", "日出勤汇总"])
+            self.assertEqual(wb["整月骑手考勤"].max_row, 2)
+            self.assertEqual(wb["日出勤汇总"].max_row, 2)
+            self.assertEqual(wb["日出勤汇总"].cell(2, 2).value, "宁波-主站")
+            wb.close()
+
+            # 2) 违规扣款：金额列转常规数值 + 剔除「业务类型=欺诈单」
+            raw_pen = td_p / "penalty.csv"
+            raw_pen.write_text(
+                "账单时间,团队名称,骑手ID,金额,业务类型,运单号\n"
+                "2026-12-01,宁波站（A）,1001,'-39.18,索赔,'4331223675413245189\n"
+                "2026-12-01,宁波站（A）,1002,'-100.00,欺诈单,'4331223675413245190\n"
+                "2026-12-02,宁波站（A）,1003,'-12.5,抽检,'4331223675413245191\n",
+                encoding="utf-8-sig",
+            )
+            out_pen = td_p / "12月违规扣款1228.xlsx"
+            written = _export_cleaned_penalty_xlsx([raw_pen], out_pen)
+            self.assertEqual(len(written), 1)
+            wb_p = openpyxl.load_workbook(out_pen, data_only=False)
+            ws_p = wb_p.active
+            self.assertEqual(ws_p.max_row, 3)  # 欺诈单已剔除
+            self.assertIsInstance(ws_p.cell(2, 4).value, (int, float))
+            self.assertAlmostEqual(ws_p.cell(2, 4).value, -39.18, places=2)
+            self.assertAlmostEqual(ws_p.cell(3, 4).value, -12.5, places=2)
+            self.assertEqual(ws_p.cell(2, 5).value, "索赔")
+            self.assertEqual(ws_p.cell(2, 6).value, "4331223675413245189")
+            wb_p.close()
+
+            # 3) 全城市配送单与运单详情统一规划为 .csv（包括深圳）
+            dummy = td_p / "dummy.csv"
+            dummy.write_text("a\n1\n", encoding="utf-8")
+            planned = plan_audit_backup_items(
+                "2026-12",
+                {"delivery_fee": [dummy], "problem": [dummy]},
+                city="深圳",
+                date_suffix="1228",
+            )
+            by_key = {it["key"]: it["filename"] for it in planned}
+            self.assertEqual(by_key["delivery_fee"], "12月配送单1228.csv")
+            self.assertEqual(by_key["waybill_detail"], "12月运单详情1228.csv")
+
 
 if __name__ == "__main__":
     unittest.main()

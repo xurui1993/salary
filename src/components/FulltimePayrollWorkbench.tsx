@@ -90,41 +90,6 @@ function buildFulltimePopoverModel(task: FulltimeTaskItem): StatusPopoverModel {
   if (task.stats?.riders != null) {
     metrics.push({ label: '发薪人数', value: String(task.stats.riders) });
   }
-  const bkItems = Array.isArray(task.audit_backup_items) ? task.audit_backup_items : [];
-  const bkLegacy = Array.isArray(task.audit_backups) ? task.audit_backups : [];
-  const bkTotal = bkItems.length > 0 ? bkItems.length : bkLegacy.length;
-  const bkDone = bkItems.length > 0
-    ? bkItems.filter(it => it.status === 'done').length
-    : bkLegacy.length;
-  const bkErr = bkItems.filter(it => it.status === 'error').length;
-  const bkPending = Boolean(task.audit_backups_pending) || bkItems.some(it => it.status === 'running' || it.status === 'pending');
-  let bkCurrentNode = '';
-  if (bkTotal > 0 || task.audit_backups_pending) {
-    if (bkPending) {
-      metrics.push({
-        label: '核算数据源',
-        value: bkTotal > 0 ? `${bkDone} / ${bkTotal} 处理中` : '归档中...',
-        tone: 'accent',
-      });
-      const runningBk = bkItems.find(it => it.status === 'running');
-      const bkDetailPart = runningBk?.detail ? `（${runningBk.detail}${runningBk.elapsed_seconds != null ? ` · ${runningBk.elapsed_seconds}s` : ''}）` : '';
-      bkCurrentNode = task.audit_backup_current
-        ? `正在归档：${task.audit_backup_current}${bkDetailPart}`
-        : '正在归档核算数据源...';
-    } else if (bkErr > 0) {
-      metrics.push({
-        label: '核算数据源',
-        value: `${bkDone} / ${bkTotal}（${bkErr}项异常）`,
-        tone: 'warn',
-      });
-    } else if (bkTotal > 0) {
-      metrics.push({
-        label: '核算数据源',
-        value: `${bkDone} / ${bkTotal} 已完成`,
-        tone: 'success',
-      });
-    }
-  }
   if ((task.warnings?.length || 0) > 0) {
     metrics.push({ label: '注意事项', value: `${task.warnings?.length} 项`, tone: 'warn' });
   }
@@ -135,7 +100,7 @@ function buildFulltimePopoverModel(task: FulltimeTaskItem): StatusPopoverModel {
     percent: running && task.status !== 'queued' ? pct : null,
     elapsedLabel: running ? '已用时' : '总耗时',
     elapsedValue: elapsedVal,
-    currentNode: bkCurrentNode,
+    currentNode: '',
     metrics,
   };
 }
@@ -617,7 +582,7 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
     [tasks],
   );
   const hasRunning = useMemo(
-    () => tasks.some(t => isTaskRunning(t) || Boolean(t.audit_backups_pending)) || hasRunningLiveRefresh,
+    () => tasks.some(t => isTaskRunning(t)) || hasRunningLiveRefresh,
     [tasks, hasRunningLiveRefresh],
   );
   useEffect(() => {
@@ -2613,129 +2578,6 @@ export function FulltimePayrollWorkbench({ apiFetch, active = true }: FulltimePa
                       </div>
                     </div>
                   )}
-
-                  {/* 核算数据源逐文件实时进度与已落盘清单 */}
-                  {(() => {
-                    const bkItems = Array.isArray(detailTask.audit_backup_items) ? detailTask.audit_backup_items : [];
-                    const hasItems = bkItems.length > 0;
-                    const tot = hasItems ? bkItems.length : auditList.length;
-                    const done = hasItems ? bkItems.filter(it => it.status === 'done').length : auditList.length;
-                    const errCnt = hasItems ? bkItems.filter(it => it.status === 'error').length : 0;
-                    const pending = Boolean(detailTask.audit_backups_pending) || bkItems.some(it => it.status === 'running' || it.status === 'pending');
-                    if (tot === 0 && !pending) return null;
-                    const pct = tot > 0 ? Math.round(((done + errCnt) / tot) * 100) : 0;
-                    return (
-                      <div className="px-3.5 py-2.5 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/40 space-y-2">
-                        <div className="text-[11.5px] font-semibold text-[var(--wbx-text-secondary)] flex flex-wrap items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5">
-                            {pending ? (
-                              <Loader2 size={12.5} className="text-blue-600 animate-spin shrink-0" />
-                            ) : errCnt > 0 ? (
-                              <AlertCircle size={12.5} className="text-amber-600 shrink-0" />
-                            ) : (
-                              <CheckCircle2 size={12.5} className="text-emerald-600 shrink-0" />
-                            )}
-                            <span>
-                              {pending
-                                ? `核算数据源归档中（${done} / ${tot}）`
-                                : errCnt > 0
-                                  ? `核算数据源归档完成（${done} / ${tot}，${errCnt} 项异常）`
-                                  : `核算数据源已全部落盘（${done} / ${tot}）`}
-                            </span>
-                            {pending && detailTask.audit_backup_current && (() => {
-                              const runningIt = bkItems.find(it => it.status === 'running');
-                              const extraTip = runningIt?.detail
-                                ? `（${runningIt.detail}${runningIt.elapsed_seconds != null ? ` · ${runningIt.elapsed_seconds}s` : ''}）`
-                                : runningIt?.elapsed_seconds != null
-                                  ? `（已耗时 ${runningIt.elapsed_seconds}s）`
-                                  : '';
-                              return (
-                                <span className="text-[11px] font-normal text-blue-600">
-                                  · 正在处理：{detailTask.audit_backup_current}{extraTip}
-                                </span>
-                              );
-                            })()}
-                          </span>
-                          <span className="text-[11px] font-normal text-[var(--wbx-text-subtle)]">存放于归类目录/核算数据源</span>
-                        </div>
-                        {tot > 0 && (
-                          <div className="w-full h-1.5 rounded-full bg-[var(--wbx-border)]/70 overflow-hidden">
-                            <div
-                              className={`h-full transition-all duration-300 ${
-                                pending ? 'bg-blue-500' : errCnt > 0 ? 'bg-amber-500' : 'bg-emerald-500'
-                              }`}
-                              style={{ width: `${Math.min(100, Math.max(pending ? 6 : 0, pct))}%` }}
-                            />
-                          </div>
-                        )}
-                        <div className="flex flex-wrap gap-1.5">
-                          {hasItems
-                            ? bkItems.map((it, idx) => {
-                                const st = it.status || 'pending';
-                                const cls =
-                                  st === 'done'
-                                    ? 'bg-[var(--wbx-surface)] border-emerald-200 text-[var(--wbx-text-secondary)]'
-                                    : st === 'running'
-                                      ? 'bg-blue-50/80 border-blue-300 text-blue-700'
-                                      : st === 'error'
-                                        ? 'bg-rose-50/80 border-rose-300 text-rose-700'
-                                        : 'bg-[var(--wbx-surface)]/60 border-[var(--wbx-border)] text-[var(--wbx-text-subtle)]';
-                                return (
-                                  <span
-                                    key={it.key || idx}
-                                    title={it.detail || it.filename || it.label}
-                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11.5px] ${cls}`}
-                                  >
-                                    {st === 'done' && <CheckCircle2 size={12} className="text-emerald-600 shrink-0" />}
-                                    {st === 'running' && <Loader2 size={12} className="text-blue-600 animate-spin shrink-0" />}
-                                    {st === 'pending' && <Clock3 size={12} className="text-slate-400 shrink-0" />}
-                                    {st === 'error' && <AlertCircle size={12} className="text-rose-600 shrink-0" />}
-                                    <span className={st === 'pending' ? 'font-normal' : 'font-medium text-[var(--wbx-text)]'}>
-                                      {it.filename || it.label || it.key}
-                                    </span>
-                                    {st === 'done' && it.total_rows != null && (
-                                      <span className="text-[var(--wbx-text-subtle)] tabular-nums">
-                                        {it.total_rows.toLocaleString('zh-CN')} 条
-                                      </span>
-                                    )}
-                                    {st === 'done' && it.elapsed_seconds != null && (
-                                      <span className="text-[var(--wbx-text-subtle)] tabular-nums">
-                                        {it.elapsed_seconds}s
-                                      </span>
-                                    )}
-                                    {st === 'running' && (
-                                      <span className="text-[11px] text-blue-600 tabular-nums">
-                                        {it.detail || '处理中'}
-                                        {it.elapsed_seconds != null ? ` · ${it.elapsed_seconds}s` : ''}
-                                      </span>
-                                    )}
-                                    {st === 'pending' && <span className="text-[11px] text-slate-400">待处理</span>}
-                                    {st === 'error' && (
-                                      <span className="text-[11px] text-rose-600 max-w-[160px] truncate">
-                                        失败{it.detail ? `：${it.detail}` : ''}
-                                      </span>
-                                    )}
-                                  </span>
-                                );
-                              })
-                            : auditList.map((bk, idx) => (
-                                <span
-                                  key={bk.key || idx}
-                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--wbx-surface)] border border-[var(--wbx-border)] text-[11.5px] text-[var(--wbx-text-secondary)]"
-                                >
-                                  <CheckCircle2 size={12} className="text-emerald-600 shrink-0" />
-                                  <span className="font-medium text-[var(--wbx-text)]">{bk.filename || bk.key}</span>
-                                  {bk.total_rows != null && (
-                                    <span className="text-[var(--wbx-text-subtle)] tabular-nums">
-                                      {bk.total_rows.toLocaleString('zh-CN')} 条
-                                    </span>
-                                  )}
-                                </span>
-                              ))}
-                        </div>
-                      </div>
-                    );
-                  })()}
 
                   <div className="p-3 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)]/50 flex flex-wrap items-center justify-between gap-2">
                     <div className="text-xs text-[var(--wbx-text-muted)] truncate max-w-[360px]" title={detailTask.output_dir || ''}>

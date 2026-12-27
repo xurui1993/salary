@@ -1518,6 +1518,7 @@ class FulltimePayrollQueue:
             planned_bk_items = plan_audit_backup_items(task["month"], source_files, city=task["city"])
             backup_state: dict[str, Any] = {
                 "done": False,
+                "calc_done": False,
                 "backups": [],
                 "items": planned_bk_items,
                 "current": "",
@@ -1532,14 +1533,16 @@ class FulltimePayrollQueue:
                     backup_state["current"] = current_name
                     task["audit_backup_items"] = items_snap
                     task["audit_backup_current"] = current_name
-                    if task.get("status") == "completed" and not backup_state["done"]:
-                        done_n = sum(1 for it in items_snap if it.get("status") == "done")
-                        tot_n = len(items_snap)
-                        tip = f"（核算数据源归档中 {done_n}/{tot_n}：{current_name}）" if current_name else f"（核算数据源归档中 {done_n}/{tot_n}）"
-                        if task.get("output_filename"):
-                            task["current_action"] = f"全职核算完成：{task['output_filename']}{tip}"
+                    if backup_state["calc_done"] and not backup_state["done"] and task.get("status") == "calculating":
+                        done_n = sum(1 for it in items_snap if it.get("status") in ("done", "error"))
+                        tot_n = max(1, len(items_snap))
+                        pct_bk = 95 + min(4, int((done_n / tot_n) * 4))
+                        tip = f"正在归档核算数据源（{done_n}/{tot_n}）：{current_name}" if current_name else f"正在归档核算数据源（{done_n}/{tot_n}）"
+                        task["progress"] = pct_bk
+                        task["current_action"] = tip
                         self._save(task)
 
+            bg_bk_thread: threading.Thread | None = None
             if use_async_backup:
                 backup_src_snapshot = {k: list(v) for k, v in source_files.items()}
                 target_dir.mkdir(parents=True, exist_ok=True)
@@ -1563,7 +1566,7 @@ class FulltimePayrollQueue:
                             timeout_seconds=2400.0,
                         )
                     except Exception as _bk_exc:
-                        self._append_log(task, f"核算数据源后台归档异常（不影响工资表）：{_bk_exc}", "WARN")
+                        self._append_log(task, f"核算数据源归档异常（不影响工资表）：{_bk_exc}", "WARN")
                     el = round(time.monotonic() - t_backup_start, 1)
                     with backup_lock:
                         # 确保终态收敛：归档结束/超时后，不再残留任何 running 状态项
@@ -1580,17 +1583,9 @@ class FulltimePayrollQueue:
                         backup_state["elapsed"] = el
                         backup_state["done"] = True
                         backup_state["current"] = ""
-                        if task.get("status") == "completed":
-                            task["audit_backups"] = bks
-                            task["audit_backup_items"] = final_items
-                            task["audit_backups_pending"] = False
-                            task["audit_backup_current"] = ""
-                            task["timing"]["backup_seconds"] = el
-                            if task.get("output_filename"):
-                                task["current_action"] = f"全职核算完成：{task['output_filename']}"
-                            self._save(task)
 
-                threading.Thread(target=_bg_archive_worker, name=f"ft-bg-bk-{task['id'][:8]}", daemon=True).start()
+                bg_bk_thread = threading.Thread(target=_bg_archive_worker, name=f"ft-bg-bk-{task['id'][:8]}", daemon=True)
+                bg_bk_thread.start()
 
             if run_fulltime_calculation is _ORIG_RUN_FULLTIME_CALC and process_pool_allowed():
                 result = run_fulltime_calculation_isolated(**calc_kwargs, stop_event=ev)
@@ -1637,23 +1632,36 @@ class FulltimePayrollQueue:
                 backup_state["done"] = True
                 backup_state["current"] = ""
 
+            if bg_bk_thread is not None:
+                with backup_lock:
+                    backup_state["calc_done"] = True
+                    already_done = bool(backup_state["done"])
+                    cur_bk = str(backup_state.get("current") or "")
+                    items_now = list(backup_state.get("items") or [])
+                if not already_done:
+                    done_n = sum(1 for it in items_now if it.get("status") in ("done", "error"))
+                    tot_n = len(items_now)
+                    wait_tip = (
+                        f"正在归档核算数据源（{done_n}/{tot_n}）：{cur_bk}"
+                        if cur_bk and tot_n > 0
+                        else "正在归档核算数据源，完成后释放工资表..."
+                    )
+                    self._update_progress(task, 96, wait_tip)
+                    bg_bk_thread.join()
+
             with backup_lock:
-                bk_done = bool(backup_state["done"])
                 task["status"] = "completed"
                 task["progress"] = 100
                 task["finished_at"] = _now_iso()
                 task["stats"] = result["stats"]
                 task["audit_backups"] = list(backup_state["backups"])
                 task["audit_backup_items"] = list(backup_state["items"])
-                task["audit_backup_current"] = "" if bk_done else str(backup_state["current"] or "")
-                task["audit_backups_pending"] = not bk_done
-                if bk_done and use_async_backup:
+                task["audit_backup_current"] = ""
+                task["audit_backups_pending"] = False
+                if use_async_backup:
                     task["timing"]["backup_seconds"] = backup_state["elapsed"]
-                task["current_action"] = (
-                    f"全职核算完成：{published_file.name}"
-                    if bk_done
-                    else f"全职核算完成：{published_file.name}（核算数据源后台归档中...）"
-                )
+                task["timing"]["total_seconds"] = round(time.monotonic() - t_all, 1)
+                task["current_action"] = f"全职核算完成：{published_file.name}"
                 task["output_dir"] = str(dest_folder)
                 task["output_file"] = str(published_file)
                 task["output_filename"] = published_file.name
