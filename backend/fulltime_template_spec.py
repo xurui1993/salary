@@ -29,7 +29,7 @@ _SPEC_DISK_CACHE = Path(__file__).resolve().parent / ".local_downloads" / "fullt
 ROLE_TO_DATASETS: dict[str, list[str]] = {
     "rider_monthly": ["rider_monthly"],
     "delivery_fee": ["delivery_fee", "fraud"],
-    "all_city_send_orders": ["delivery_fee", "fraud", "delivery_waybill"],
+    "all_city_send_orders": ["delivery_fee", "fraud"],
     "walmart_subsidy": ["delivery_fee", "fraud"],
     "dapeng_merchant_subsidy": ["delivery_fee", "fraud"],
     "dongguan_rtmart_reward": ["delivery_fee", "fraud"],
@@ -283,7 +283,7 @@ def inspect_fulltime_template(path: str | Path, city: str = "") -> FulltimeTempl
         city = p.name.replace("-全职template.xlsx", "").replace("-template.xlsx", "").replace(".xlsx", "").strip()
     stat = p.stat()
     cache_key = (str(p), stat.st_size, stat.st_mtime_ns)
-    disk_key = f"{p}|{stat.st_size}|{stat.st_mtime_ns}|v20"
+    disk_key = f"{p}|{stat.st_size}|{stat.st_mtime_ns}|v22"
 
     with _SPEC_CACHE_LOCK:
         cached = _SPEC_MEM_CACHE.get(cache_key)

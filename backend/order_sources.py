@@ -768,12 +768,17 @@ def _write_exclusion_board_sheet(workbook, details):
 
 
 @measured("xlsx_write_seconds")
-def _write_xlsx_sheets(path, sheets, *, include_exclusion_board=False, yellow_header_cols=()):
+def _write_xlsx_sheets(path, sheets, *, include_exclusion_board=False, yellow_header_cols=(), styled=False):
     import datetime as _dt
     import xlsxwriter
+    from fulltime_analysis import (
+        _display_width as _yahei10_width,
+        compute_yahei10_column_width,
+    )
+    use_constant_memory = not include_exclusion_board
     workbook = xlsxwriter.Workbook(str(path), {
-        "constant_memory": not include_exclusion_board,
-        "default_date_format": "yyyy-mm-dd hh:mm:ss",
+        "constant_memory": use_constant_memory,
+        "default_date_format": "yyyy/m/d",
         "strings_to_numbers": False,
         "strings_to_urls": False,
         "strings_to_formulas": False,
@@ -781,8 +786,8 @@ def _write_xlsx_sheets(path, sheets, *, include_exclusion_board=False, yellow_he
     try:
         if include_exclusion_board and sheets:
             _write_exclusion_board_sheet(workbook, sheets)
-        styled_detail = bool(include_exclusion_board or yellow_header_cols)
-        # 对齐全平台统一 Excel 排版：微软雅黑 10 号、居中对齐、表头底色 RGB(248,203,173) #F8CBAD、冻结首行、自适应列宽
+        styled_detail = bool(styled or include_exclusion_board or yellow_header_cols)
+        # 对齐全平台统一 Excel 排版：微软雅黑 10 号、居中对齐、表头底色 RGB(248,203,173) #F8CBAD、冻结首行、紧凑精准自适应列宽
         header_fmt = workbook.add_format({
             "font_name": "微软雅黑",
             "font_size": 10,
@@ -815,6 +820,18 @@ def _write_xlsx_sheets(path, sheets, *, include_exclusion_board=False, yellow_he
             if styled_detail
             else None
         )
+        int_id_fmt = (
+            workbook.add_format({
+                "font_name": "微软雅黑",
+                "font_size": 10,
+                "font_color": "#000000",
+                "align": "center",
+                "valign": "vcenter",
+                "num_format": "0",
+            })
+            if styled_detail
+            else None
+        )
         date_fmt = (
             workbook.add_format({
                 "font_name": "微软雅黑",
@@ -822,7 +839,7 @@ def _write_xlsx_sheets(path, sheets, *, include_exclusion_board=False, yellow_he
                 "font_color": "#000000",
                 "align": "center",
                 "valign": "vcenter",
-                "num_format": "yyyy-mm-dd",
+                "num_format": "yyyy/m/d",
             })
             if styled_detail
             else None
@@ -839,6 +856,7 @@ def _write_xlsx_sheets(path, sheets, *, include_exclusion_board=False, yellow_he
             if styled_detail
             else None
         )
+        date_only_sheets = {"差评", "差评单", "投诉", "投诉单", "物流责", "物流责取消单", "问题单汇总"}
         for name, frame in sheets:
             worksheet = workbook.add_worksheet(name)
             headers = [str(column) for column in frame.columns]
@@ -854,44 +872,105 @@ def _write_xlsx_sheets(path, sheets, *, include_exclusion_board=False, yellow_he
             if frame.empty or not headers:
                 continue
             columns = [_prepare_xlsx_column(frame[column]) for column in frame.columns]
-            # 检测每列是否为日期/时间列（仅含日期且时分秒全为 0 时用 yyyy-mm-dd，否则用 yyyy-mm-dd hh:mm:ss）
+            # 将 ≤14 位纯数字短 ID 列（骑手id/站点id/团队id/商id/门店id等，排除运单/订单/违规/手机/银行/身份证）转为整型 + 格式 '0'（防 12~14 位 E+ 科学计数法）
+            _long_id_skip = ("运单", "订单", "账单", "违规", "手机", "银行", "身份", "流水")
+            short_id_col_indices = set()
+            for idx_c, (h, col_vals) in enumerate(zip(headers, columns)):
+                h_low = str(h or "").strip().lower()
+                if (h_low.endswith("id") or h_low in ("骑手编号",)) and not any(k in h_low for k in _long_id_skip):
+                    short_id_col_indices.add(idx_c)
+                    coerced = []
+                    for v in col_vals:
+                        if isinstance(v, int) and not isinstance(v, bool):
+                            coerced.append(v)
+                        elif isinstance(v, float) and v.is_integer() and abs(v) < 1e14:
+                            coerced.append(int(v))
+                        elif isinstance(v, str):
+                            s = v.strip().lstrip("'")
+                            if s.endswith(".0") and s[:-2].isdigit():
+                                s = s[:-2]
+                            coerced.append(int(s) if (s.isdigit() and len(s) <= 14) else v)
+                        else:
+                            coerced.append(v)
+                    columns[idx_c] = coerced
+            # 检测每列是否为日期/时间列（差评/投诉/物流责/问题单汇总的「日期」列强制转为真正日期 + yyyy/m/d 无时分秒）
             col_formats = []
             col_is_date = []
-            for col_vals in columns:
+            for idx_c, (h, col_vals) in enumerate(zip(headers, columns)):
                 sample_dt = [v for v in col_vals[:500] if isinstance(v, (_dt.datetime, _dt.date))]
-                if styled_detail and sample_dt:
-                    has_time = any(
-                        isinstance(v, _dt.datetime) and (v.hour or v.minute or v.second)
-                        for v in sample_dt
-                    )
-                    col_formats.append(datetime_fmt if has_time else date_fmt)
-                    col_is_date.append("datetime" if has_time else "date")
+                force_date_only = (h == "日期") and (name in date_only_sheets)
+                if styled_detail and (force_date_only or sample_dt):
+                    if force_date_only:
+                        parsed_dates = []
+                        for v in col_vals:
+                            if isinstance(v, _dt.datetime):
+                                parsed_dates.append(v.date())
+                            elif isinstance(v, _dt.date):
+                                parsed_dates.append(v)
+                            elif isinstance(v, str):
+                                m_d = re.match(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})", v.strip())
+                                if m_d:
+                                    try:
+                                        parsed_dates.append(_dt.date(int(m_d.group(1)), int(m_d.group(2)), int(m_d.group(3))))
+                                        continue
+                                    except ValueError:
+                                        pass
+                                parsed_dates.append(v)
+                            else:
+                                parsed_dates.append(v)
+                        columns[idx_c] = parsed_dates
+                        col_formats.append(date_fmt)
+                        col_is_date.append("date")
+                    else:
+                        has_time = any(
+                            isinstance(v, _dt.datetime) and (v.hour or v.minute or v.second)
+                            for v in sample_dt
+                        )
+                        if not has_time:
+                            columns[idx_c] = [
+                                v.date() if isinstance(v, _dt.datetime) else v
+                                for v in col_vals
+                            ]
+                        col_formats.append(datetime_fmt if has_time else date_fmt)
+                        col_is_date.append("datetime" if has_time else "date")
+                elif styled_detail and idx_c in short_id_col_indices:
+                    col_formats.append(int_id_fmt)
+                    col_is_date.append(None)
                 else:
                     col_formats.append(data_fmt)
                     col_is_date.append(None)
 
-            write_row = worksheet.write_row
             if styled_detail:
-                for col_idx, (h, col_vals, dt_kind) in enumerate(zip(headers, columns, col_is_date)):
+                # 补偿 XlsxWriter set_column 写 XML 时约 0.71 的差值，同时预留首行筛选箭头占位
+                for col_idx, (h, col_vals, dt_kind, col_fmt) in enumerate(zip(headers, columns, col_is_date, col_formats)):
                     if h == "是否剔除":
-                        worksheet.set_column(col_idx, col_idx, 12, data_fmt)
+                        worksheet.set_column(col_idx, col_idx, 13.0, col_fmt)
                     elif h == "剔除原因":
-                        worksheet.set_column(col_idx, col_idx, 24, data_fmt)
+                        worksheet.set_column(col_idx, col_idx, 24.0, col_fmt)
                     elif dt_kind == "datetime":
-                        worksheet.set_column(col_idx, col_idx, 22, datetime_fmt)
+                        worksheet.set_column(col_idx, col_idx, 23.0, col_fmt)
                     elif dt_kind == "date":
-                        worksheet.set_column(col_idx, col_idx, 14, date_fmt)
+                        worksheet.set_column(col_idx, col_idx, 14.5, col_fmt)
                     else:
-                        sample_w = max(
-                            [_display_text_width(h)]
-                            + [_display_text_width(v) for v in col_vals[:500] if v is not None],
-                        ) + 4.0
-                        worksheet.set_column(col_idx, col_idx, round(min(max(sample_w, 10.0), 48.0), 1), data_fmt)
-                # 列级已绑定 data_fmt / date_fmt / datetime_fmt，整行批量 write_row 即可自动继承列格式（比逐格写快 3~5 倍）
-                for row_index, row in enumerate(zip(*columns), 1):
-                    write_row(row_index, 0, row)
+                        sample_ws = [
+                            w for v in col_vals[:500] if v is not None
+                            for w in (_yahei10_width(v),) if w > 0
+                        ]
+                        w = round(compute_yahei10_column_width(h, sample_ws, has_autofilter=True) + 0.7, 1)
+                        worksheet.set_column(col_idx, col_idx, w, col_fmt)
+
+                # 显式传入单元格格式，杜绝 XlsxWriter write_row 无格式时回退 Calibri/宋体 与默认日期时间格式
+                if not use_constant_memory:
+                    for col_idx, (col_vals, col_fmt) in enumerate(zip(columns, col_formats)):
+                        worksheet.write_column(1, col_idx, col_vals, col_fmt)
+                else:
+                    ws_write = worksheet.write
+                    for row_index, row in enumerate(zip(*columns), 1):
+                        for col_idx, (val, col_fmt) in enumerate(zip(row, col_formats)):
+                            ws_write(row_index, col_idx, val, col_fmt)
                 worksheet.autofilter(0, 0, len(frame), len(headers) - 1)
             else:
+                write_row = worksheet.write_row
                 for row_index, row in enumerate(zip(*columns), 1):
                     write_row(row_index, 0, row)
     finally:
@@ -977,12 +1056,13 @@ def _write_problem_deliverables(summary, details, targets, *, csv_only=False):
         write_order_csv(summary, temporary["csv"])
         if not csv_only:
             augmented_details = _append_exclusion_columns(details) if details else []
-            _write_xlsx_sheets(temporary["summary"], [("问题单汇总", summary)])
+            _write_xlsx_sheets(temporary["summary"], [("问题单汇总", summary)], styled=True)
             _write_xlsx_sheets(
                 temporary["detail"],
                 augmented_details if augmented_details else [("Sheet1", pd.DataFrame())],
                 include_exclusion_board=bool(augmented_details),
                 yellow_header_cols=("是否剔除", "剔除原因"),
+                styled=True,
             )
             _verify_workbook(temporary["summary"], [("问题单汇总", summary)])
             _verify_workbook(temporary["detail"], augmented_details)

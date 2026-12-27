@@ -50,7 +50,8 @@ class TestFulltimePayroll(unittest.TestCase):
             self.assertGreaterEqual(len(spec.source_sheets), 5, f"{city} source sheets too few")
             self.assertGreaterEqual(len(spec.summary_sheets), 5, f"{city} summary sheets too few")
             if expect_all_city:
-                self.assertIn("delivery_waybill", spec.required_datasets)
+                # 三亚不再单独生成/拉取 delivery_waybill（全城送）文件，直接从全量运单回填距离
+                self.assertNotIn("delivery_waybill", spec.required_datasets)
 
     def test_full_staff_roster_excludes_zero_bill_orders(self):
         bill_df = pd.DataFrame([
@@ -424,10 +425,16 @@ class TestFulltimePayroll(unittest.TestCase):
                 self.assertIsInstance(ws_an["AW1"].value, int, f"{city} 分析 AW1 month-end serial")
                 self.assertEqual(ws_an.cell(ws_an.max_row, 1).value, "汇总", f"{city} 分析 last row should be 汇总")
 
-                # 配送所得表必须具备 骑手日薪 或 日均 列
+                # 配送所得表必须具备 骑手日薪 或 日均 列，且保留财务原表表头自动换行设置
                 ws_ds = wb["配送所得表"]
                 ds_r2 = [str(ws_ds.cell(2, c).value or "").strip() for c in range(1, ws_ds.max_column + 1)]
                 self.assertTrue(any("骑手日薪" in h or h == "日均" for h in ds_r2), f"{city} missing 骑手日薪/日均")
+                ds_wrap_cnt = sum(
+                    1
+                    for c in range(1, ws_ds.max_column + 1)
+                    if ws_ds.cell(2, c).alignment and ws_ds.cell(2, c).alignment.wrap_text
+                )
+                self.assertGreaterEqual(ds_wrap_cnt, 30, f"{city} 配送所得表 should preserve finance wrap_text headers")
 
                 for sn in wb.sheetnames:
                     ws = wb[sn]
@@ -444,7 +451,7 @@ class TestFulltimePayroll(unittest.TestCase):
                         self.assertEqual(c1.fill.fill_type, "solid", f"{city}:{sn} row1 should have solid fill")
                         self.assertEqual(c1.fill.start_color.rgb, "FFF8CBAD", f"{city}:{sn} row1 fill color")
 
-                    # 字体大小/样式/居中/数据行关闭自动换行校验
+                    # 字体大小/样式/居中校验（完整保留模板原有 wrap_text 不做改动）
                     hr = 2 if sn in TWO_ROW_SUMMARY_SHEETS else 1
                     dr = hr + 1
                     c_hdr = ws.cell(hr, 1)
@@ -459,9 +466,51 @@ class TestFulltimePayroll(unittest.TestCase):
                                 self.assertEqual(dc.font.name, "微软雅黑", f"{city}:{sn} data font")
                                 self.assertEqual(dc.font.size, 10, f"{city}:{sn} data size")
                                 self.assertEqual(dc.alignment.horizontal, "center", f"{city}:{sn} data align h")
-                                self.assertFalse(bool(dc.alignment.wrap_text), f"{city}:{sn} col {col_i} data wrap_text")
             finally:
                 wb.close()
+
+    def test_unify_layout_preserves_heights_wrap_text_and_locks_wrapped_column_widths(self):
+        from openpyxl.styles import Alignment
+        from fulltime_analysis import unify_fulltime_workbook_styles
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "配送所得表"
+        ws.row_dimensions[1].height = 27.0
+        ws.row_dimensions[2].height = 33.0
+        ws.row_dimensions[3].height = None
+
+        # Col A: wrapped header with finance width 11.2 -> must stay locked at 11.2
+        ws.cell(2, 1, "11月线上排班内单量").alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        ws.cell(3, 1, "=SUM(B3:B3)").alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        ws.column_dimensions["A"].width = 11.2
+
+        # Col B: non-wrapped short data col -> compact auto-fit (< 7.5, not bloated to 8.5+)
+        ws.cell(2, 2, "是否").alignment = Alignment(horizontal="center", vertical="center", wrap_text=False)
+        ws.cell(3, 2, "是").alignment = Alignment(horizontal="center", vertical="center", wrap_text=False)
+        ws.column_dimensions["B"].width = 18.0
+
+        # Col C: non-wrapped formula col with template width 14.0 -> max(14.0, compact_hdr)
+        ws.cell(2, 3, "实发").alignment = Alignment(horizontal="center", vertical="center", wrap_text=False)
+        ws.cell(3, 3, "=A3*2").alignment = Alignment(horizontal="center", vertical="center", wrap_text=False)
+        ws.column_dimensions["C"].width = 14.0
+
+        unify_fulltime_workbook_styles(wb)
+
+        # Row heights completely untouched
+        self.assertEqual(ws.row_dimensions[1].height, 27.0)
+        self.assertEqual(ws.row_dimensions[2].height, 33.0)
+        self.assertIsNone(ws.row_dimensions[3].height)
+
+        # Wrap text preserved on both header and data row
+        self.assertTrue(ws.cell(2, 1).alignment.wrap_text)
+        self.assertTrue(ws.cell(3, 1).alignment.wrap_text)
+        self.assertFalse(ws.cell(2, 2).alignment.wrap_text)
+
+        # Wrapped col locked to finance width; non-wrapped short col compacted; formula col >= tpl_w
+        self.assertEqual(ws.column_dimensions["A"].width, 11.2)
+        self.assertLess(ws.column_dimensions["B"].width, 7.0)
+        self.assertEqual(ws.column_dimensions["C"].width, 14.0)
 
     def test_base_unit_price_excludes_fraud_and_uses_amount_for_rtmart(self):
         delivery_df = pd.DataFrame([

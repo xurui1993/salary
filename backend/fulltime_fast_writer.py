@@ -249,41 +249,67 @@ class FulltimeFastSheetWriter:
             parts = compile_formula_fn(clean_f, start_row)
             compiled_formulas[col_idx] = (parts, is_arr)
 
-        # Ensure date/datetime columns have an explicit Excel number_format on the sample row
-        # (matching openpyxl's automatic format assignment when writing date/datetime objects).
+        # Ensure date/datetime columns have explicit Excel number_format on the sample row:
+        # pure-date columns (header == '日期' or all 00:00:00) ALWAYS use 'yyyy/m/d' (no 0:00:00),
+        # and <=14-digit integer ID columns use 'General' instead of text '@'.
         for col_idx, src_col in col_mapping:
             sample_cell = ws.cell(row=start_row, column=col_idx)
-            if sample_cell.number_format in (None, "", "General"):
-                first_val = None
-                for v in df[src_col].iloc[:200].tolist():
-                    if v is not None and not (isinstance(v, float) and math.isnan(v)):
-                        first_val = v
-                        break
-                if isinstance(first_val, dt.datetime):
+            hdr_txt = str(ws.cell(row=max(1, start_row - 1), column=col_idx).value or "").strip()
+            sample_vals = [
+                v for v in df[src_col].iloc[:200].tolist()
+                if v is not None and not (isinstance(v, float) and math.isnan(v)) and not (v is pd.NaT)
+            ]
+            if not sample_vals:
+                continue
+            dt_vals = [v for v in sample_vals if isinstance(v, (dt.date, dt.datetime, pd.Timestamp))]
+            if dt_vals:
+                has_time = any(
+                    isinstance(v, (dt.datetime, pd.Timestamp)) and (v.hour or v.minute or v.second)
+                    for v in dt_vals
+                )
+                if hdr_txt == "日期" or not has_time:
+                    sample_cell.number_format = "yyyy/m/d"
+                elif sample_cell.number_format in (None, "", "General"):
                     sample_cell.number_format = "yyyy-mm-dd hh:mm:ss"
-                elif isinstance(first_val, dt.date):
-                    sample_cell.number_format = "yyyy-mm-dd"
+            elif all(isinstance(v, int) and not isinstance(v, bool) for v in sample_vals[:50]):
+                hdr_low = hdr_txt.lower()
+                if hdr_low.endswith("id") or any(abs(v) >= 10**11 for v in sample_vals[:50]):
+                    sample_cell.number_format = "0"
+                elif sample_cell.number_format == "@":
+                    sample_cell.number_format = "General"
 
-        # Sample column widths from first 500 rows so final workbook still has readable auto-fit widths
+        # Sample calibrated 微软雅黑 10pt column widths from first 500 rows (shared with fulltime_analysis)
+        from fulltime_analysis import (
+            _display_width as _yahei10_width,
+            compute_yahei10_column_width,
+        )
+
         col_widths: dict[str, float] = {}
         sample_n = min(n_rows, 500)
         for col_idx, src_col in col_mapping:
             col_l = get_column_letter(col_idx)
-            best = 10.0
-            header_val = ws.cell(row=max(1, start_row - 1), column=col_idx).value
-            if header_val is not None:
-                best = max(best, _approx_width(header_val) + 3.0)
+            hdr_cell = ws.cell(row=max(1, start_row - 1), column=col_idx)
+            header_val = hdr_cell.value
+            hdr_txt = str(header_val or "").strip()
+            hdr_wrapped = bool(hdr_cell.alignment and hdr_cell.alignment.wrap_text) or ("\n" in hdr_txt)
+            tpl_w = ws.column_dimensions[col_l].width
+            if hdr_wrapped and tpl_w is not None and float(tpl_w) > 0:
+                # 自动换行列严格锁定财务原表列宽
+                continue
+
+            sample_ws: list[float] = []
             series = df[src_col].iloc[:sample_n]
             for val in series.tolist():
                 if val is None or (isinstance(val, float) and math.isnan(val)):
                     continue
-                w = _approx_width(val) + 3.0
-                if w > best:
-                    best = w
-                    if best >= 48.0:
-                        best = 48.0
-                        break
-            col_widths[col_l] = round(min(max(best, 10.0), 48.0), 1)
+                w = _yahei10_width(val)
+                if w > 0:
+                    sample_ws.append(w)
+
+            if sample_ws:
+                col_widths[col_l] = compute_yahei10_column_width(hdr_txt, sample_ws)
+            elif tpl_w is None or float(tpl_w) <= 0:
+                col_widths[col_l] = compute_yahei10_column_width(hdr_txt, [])
 
         self._staged[sheet_name] = {
             "start_row": start_row,
@@ -297,15 +323,13 @@ class FulltimeFastSheetWriter:
         return n_rows
 
     def apply_staged_column_widths(self, wb) -> None:
-        """Restore DataFrame-sampled column widths on staged sheets after layout hygiene."""
+        """Apply DataFrame-sampled compact column widths on non-wrapped staged sheet columns."""
         for sn, meta in self._staged.items():
             if sn not in wb.sheetnames:
                 continue
             ws = wb[sn]
             for col_l, width in meta["col_widths"].items():
-                cur = ws.column_dimensions[col_l].width
-                if cur is None or width > cur:
-                    ws.column_dimensions[col_l].width = width
+                ws.column_dimensions[col_l].width = width
 
     def save_workbook(self, wb, final_save_path: str | Path, *, progress_cb=None) -> None:
         """Save workbook skeleton with compression(1) and splice all staged large sheets."""
@@ -545,13 +569,16 @@ def _approx_width(value: Any) -> float:
     if value is None:
         return 0.0
     if isinstance(value, dt.datetime):
-        return 19.0
+        return 17.5 if (value.hour or value.minute or value.second) else 10.5
     if isinstance(value, dt.date):
-        return 11.0
-    s = str(value)
-    if s.isascii():
-        return float(len(s))
-    return float(sum(2 if ord(ch) > 127 else 1 for ch in s))
+        return 10.5
+    s = str(value).strip()
+    if not s:
+        return 0.0
+    lines = [ln.strip() for ln in s.splitlines() if ln.strip()]
+    if not lines:
+        return 0.0
+    return max(sum(1.75 if ord(ch) > 127 else 0.95 for ch in ln) for ln in lines)
 
 
 def _series_to_python_list(series: pd.Series) -> list[Any]:

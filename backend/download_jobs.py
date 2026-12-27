@@ -437,6 +437,8 @@ class DownloadManager:
         payroll_shared_collection = config.get('_payroll_shared_collection') is True
         payroll_bypass_broker_op = config.get('_payroll_bypass_broker_op') is True
         payroll_export_all_city_send = config.get('_payroll_export_all_city_send') is True
+        payroll_suppress_dated_delivery = config.get('_payroll_suppress_dated_delivery') is True
+        resume_batch_cache = config.get('_resume_batch_cache') is True
         business_intent = {key: config[key] for key in ('task_kind', 'generation_target', 'parent_batch_id', 'parent_workspace') if key in config}
         if config.get('include_separation') is True: business_intent['include_separation'] = True
         if 'exclude_separation' in config: business_intent['exclude_separation'] = config['exclude_separation']
@@ -457,6 +459,8 @@ class DownloadManager:
         if payroll_shared_collection: config['_payroll_shared_collection'] = True
         if payroll_bypass_broker_op: config['_payroll_bypass_broker_op'] = True
         if payroll_export_all_city_send: config['_payroll_export_all_city_send'] = True
+        if payroll_suppress_dated_delivery: config['_payroll_suppress_dated_delivery'] = True
+        if resume_batch_cache: config['_resume_batch_cache'] = True
         if recovery_of is not None:
             config["resume_detail_from"] = recovery_of
             if resume_detail_source_dir is not None:
@@ -1327,7 +1331,17 @@ class DownloadManager:
             pass
         if self.flat_delivery:
             try:
-                self.publish_delivery(owner,run_id)
+                suppress_dated = False
+                with self._lock, self._connection() as _conn:
+                    _row = _conn.execute(
+                        "SELECT config_json FROM download_runs WHERE id = ? AND owner = ?",
+                        (run_id, owner),
+                    ).fetchone()
+                    if _row is not None and _row["config_json"]:
+                        _cfg = json.loads(_row["config_json"])
+                        suppress_dated = bool(_cfg.get("_payroll_suppress_dated_delivery"))
+                if not suppress_dated:
+                    self.publish_delivery(owner,run_id)
             except DownloadSummaryPending:
                 pass
             except Exception:

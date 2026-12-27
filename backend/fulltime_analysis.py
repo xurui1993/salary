@@ -15,9 +15,9 @@ Handles:
      beautify row 1 of all other visible sheets with standard light orange `#F8CBAD` + black text
    - Freeze panes: `B4` on `分析`, `A3` on 2-row summary sheets (`配送所得表`, `所有扣款`, `骑手账单调整明细`),
      `A2` on all other visible sheets
-   - Wrap-text audit: disable redundant `wrap_text` on data rows and single-line headers;
-     preserve `wrap_text=True` only on headers containing explicit `\n` (or `分析` R2/R3);
-     auto-fit column widths and normalize row heights.
+   - Wrap-text & row-height preservation: never modify row heights or `wrap_text` on any sheet
+     (strictly preserve finance template row heights and `wrap_text` settings);
+     lock wrapped columns to finance template width and apply precision compact auto-fit to non-wrapped columns.
 """
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ import datetime as dt
 import math
 import re
 from typing import Any
+import unicodedata
 
 import openpyxl
 from openpyxl.cell.cell import MergedCell
@@ -565,57 +566,57 @@ _ANALYSIS_SECTION_MERGES: list[tuple[int, int, str, str]] = [
 
 _ANALYSIS_COL_HEADERS: list[tuple[str, str, str, float]] = [
     # (title, r3_fill_hex, data_num_fmt, col_width)
-    ("团队名称", "FFFBE4D5", "General", 34.0),
-    ("跑单骑手", "FFFBE4D5", "General", 10.0),
-    ("兼职骑手", "FFFBE4D5", "General", 10.0),
-    ("全职骑手", "FFFBE4D5", "General", 10.0),
-    ("兼职占比", "FFFBE4D5", "0.00%", 10.0),
-    ("总单", "FFFBE4D5", "General", 10.0),
-    ("兼职单量", "FFFBE4D5", "General", 10.0),
-    ("全职单量", "FFFBE4D5", "General", 10.0),
-    ("兼职完\n单占比", "FFFFFF00", "0.00%", 10.0),
-    ("兼职提成\n提成+补贴奖励", "FFFBE4D5", "0.00", 14.0),
-    ("兼职应发\n取应发-服务费", "FFFBE4D5", "0.00", 14.0),
-    ("兼职应发单均\n取应发-服务费", "FFFBE4D5", "0.00", 14.0),
-    ("全职提成\n提成+补贴奖励", "FFFBE4D5", "0.00", 14.0),
-    ("全职应发\n取应发-服务费", "FFFBE4D5", "0.00", 14.0),
-    ("全职应发单均\n取应发-服务费", "FFFBE4D5", "0.00", 14.0),
-    ("骑手提成总额\n兼+全", "FFFBE4D5", "0.00", 14.0),
-    ("骑手提成单均\n兼+全", "FFFBE4D5", "0.00", 12.0),
-    ("骑手应发总额\n兼+全", "FFFBE4D5", "0.00", 14.0),
-    ("兼职薪资占比\n取应发", "FFFBE4D5", "0.00%", 13.0),
-    ("骑手应发单均\n兼+全", "FFFBE4D5", "0.00", 13.0),
-    ("{mon}月基配\n基配不含强度补贴", "FFDFEBF6", "0.00", 15.0),
-    ("兼职单均\n取提成单均", "FFDFEBF6", "0.00", 12.0),
-    ("兼职溢价\n对比基配", "FFDFEBF6", "0.00", 12.0),
-    ("全职单均\n取提成单均", "FFDFEBF6", "0.00", 12.0),
-    ("兼职溢价\n对比全职", "FFFFFF00", "0.00", 12.0),
-    ("补贴总额\n奖励+补贴+队长+特殊区域及商户", "FFFFFF00", "0.00", 16.0),
-    ("补贴单均", "FFFFFF00", "0.00", 10.0),
-    ("兼职已发骑手", "FFE2EFD9", "General", 12.0),
-    ("全职实发骑手", "FFE2EFD9", "General", 12.0),
-    ("离职到期", "FFE2EFD9", "General", 10.0),
-    ("自离骑手", "FFE2EFD9", "General", 10.0),
-    ("优化骑手", "FFE2EFD9", "General", 10.0),
-    ("内推骑手", "FFFFF2CB", "General", 10.0),
-    ("实发内推", "FFFFF2CB", "General", 10.0),
-    ("线上内推", "FFFFF2CB", "General", 10.0),
-    ("实发内推", "FFFFF2CB", "General", 10.0),
-    ("跑单骑手-日均", "FFDFEBF6", "0.0", 13.0),
-    ("人效-日均", "FFDFEBF6", "0.0", 11.0),
-    ("120以内", "FFE2EFD9", "General", 10.0),
-    ("120以内占比", "FFE2EFD9", "0.00%", 12.0),
-    ("120-150", "FFE2EFD9", "General", 10.0),
-    ("120-150占比", "FFE2EFD9", "0.00%", 12.0),
-    ("150-200", "FFE2EFD9", "General", 10.0),
-    ("150-200占比", "FFE2EFD9", "0.00%", 12.0),
-    ("200-300", "FFE2EFD9", "General", 10.0),
-    ("200-300占比", "FFE2EFD9", "0.00%", 12.0),
-    ("300以上", "FFE2EFD9", "General", 10.0),
-    ("300以上占比", "FFE2EFD9", "0.00%", 12.0),
-    ("配送所得自离前", "FFFBE4D5", "0.00", 14.0),
-    ("配送所得自离后", "FFFBE4D5", "0.00", 14.0),
-    ("自离/请假扣除金额", "FFFBE4D5", "0.00", 16.0),
+    ("团队名称", "FFFBE4D5", "General", 30.5),
+    ("跑单骑手", "FFFBE4D5", "General", 8.5),
+    ("兼职骑手", "FFFBE4D5", "General", 8.5),
+    ("全职骑手", "FFFBE4D5", "General", 8.5),
+    ("兼职占比", "FFFBE4D5", "0.00%", 8.5),
+    ("总单", "FFFBE4D5", "General", 8.5),
+    ("兼职单量", "FFFBE4D5", "General", 8.5),
+    ("全职单量", "FFFBE4D5", "General", 8.5),
+    ("兼职完\n单占比", "FFFFFF00", "0.00%", 8.5),
+    ("兼职提成\n提成+补贴奖励", "FFFBE4D5", "0.00", 12.0),
+    ("兼职应发\n取应发-服务费", "FFFBE4D5", "0.00", 12.0),
+    ("兼职应发单均\n取应发-服务费", "FFFBE4D5", "0.00", 12.0),
+    ("全职提成\n提成+补贴奖励", "FFFBE4D5", "0.00", 12.0),
+    ("全职应发\n取应发-服务费", "FFFBE4D5", "0.00", 12.0),
+    ("全职应发单均\n取应发-服务费", "FFFBE4D5", "0.00", 12.0),
+    ("骑手提成总额\n兼+全", "FFFBE4D5", "0.00", 12.0),
+    ("骑手提成单均\n兼+全", "FFFBE4D5", "0.00", 10.5),
+    ("骑手应发总额\n兼+全", "FFFBE4D5", "0.00", 12.0),
+    ("兼职薪资占比\n取应发", "FFFBE4D5", "0.00%", 11.5),
+    ("骑手应发单均\n兼+全", "FFFBE4D5", "0.00", 11.5),
+    ("{mon}月基配\n基配不含强度补贴", "FFDFEBF6", "0.00", 13.5),
+    ("兼职单均\n取提成单均", "FFDFEBF6", "0.00", 10.0),
+    ("兼职溢价\n对比基配", "FFDFEBF6", "0.00", 10.0),
+    ("全职单均\n取提成单均", "FFDFEBF6", "0.00", 10.0),
+    ("兼职溢价\n对比全职", "FFFFFF00", "0.00", 10.0),
+    ("补贴总额\n奖励+补贴+队长+特殊区域及商户", "FFFFFF00", "0.00", 14.0),
+    ("补贴单均", "FFFFFF00", "0.00", 8.5),
+    ("兼职已发骑手", "FFE2EFD9", "General", 10.0),
+    ("全职实发骑手", "FFE2EFD9", "General", 10.0),
+    ("离职到期", "FFE2EFD9", "General", 8.5),
+    ("自离骑手", "FFE2EFD9", "General", 8.5),
+    ("优化骑手", "FFE2EFD9", "General", 8.5),
+    ("内推骑手", "FFFFF2CB", "General", 8.5),
+    ("实发内推", "FFFFF2CB", "General", 8.5),
+    ("线上内推", "FFFFF2CB", "General", 8.5),
+    ("实发内推", "FFFFF2CB", "General", 8.5),
+    ("跑单骑手-日均", "FFDFEBF6", "0.0", 10.5),
+    ("人效-日均", "FFDFEBF6", "0.0", 9.5),
+    ("120以内", "FFE2EFD9", "General", 8.5),
+    ("120以内占比", "FFE2EFD9", "0.00%", 10.0),
+    ("120-150", "FFE2EFD9", "General", 8.5),
+    ("120-150占比", "FFE2EFD9", "0.00%", 10.0),
+    ("150-200", "FFE2EFD9", "General", 8.5),
+    ("150-200占比", "FFE2EFD9", "0.00%", 10.0),
+    ("200-300", "FFE2EFD9", "General", 8.5),
+    ("200-300占比", "FFE2EFD9", "0.00%", 10.0),
+    ("300以上", "FFE2EFD9", "General", 8.5),
+    ("300以上占比", "FFE2EFD9", "0.00%", 10.0),
+    ("配送所得自离前", "FFFBE4D5", "0.00", 12.5),
+    ("配送所得自离后", "FFFBE4D5", "0.00", 12.5),
+    ("自离/请假扣除金额", "FFFBE4D5", "0.00", 13.5),
 ]
 
 
@@ -670,6 +671,17 @@ def build_or_sync_analysis_sheet(
     ensure_daily_pay_column_in_delivery_income(wb)
     cols = resolve_city_analysis_cols(wb)
 
+    # Snapshot existing finance template row heights & column widths before clearing rows
+    tpl_r1_h = ws.row_dimensions[1].height
+    tpl_r2_h = ws.row_dimensions[2].height
+    tpl_r3_h = ws.row_dimensions[3].height
+    tpl_data_h = ws.row_dimensions[4].height if ws.max_row >= 4 else None
+    tpl_col_widths: dict[int, float] = {}
+    for c_i in range(1, 52):
+        w = ws.column_dimensions[get_column_letter(c_i)].width
+        if w is not None and w > 0:
+            tpl_col_widths[c_i] = float(w)
+
     # Clear existing merges and rows cleanly
     for rng in list(ws.merged_cells.ranges):
         ws.unmerge_cells(str(rng))
@@ -699,7 +711,7 @@ def build_or_sync_analysis_sheet(
         cell.fill = r1_fill
         cell.font = Font(name=FONT_NAME, size=10, color="FF808080")
 
-    ws.row_dimensions[1].height = 32.25
+    ws.row_dimensions[1].height = tpl_r1_h if tpl_r1_h is not None else 32.25
 
     # Row 2: Section banners
     r2_font = Font(name=FONT_NAME, size=10, bold=True, color="FF000000")
@@ -716,7 +728,7 @@ def build_or_sync_analysis_sheet(
             cell.border = _AN_BORDER
         if c_end > c_start:
             ws.merge_cells(start_row=2, start_column=c_start, end_row=2, end_column=c_end)
-    ws.row_dimensions[2].height = 36.75
+    ws.row_dimensions[2].height = tpl_r2_h if tpl_r2_h is not None else 36.75
 
     # Row 3: Column headers
     r3_font = Font(name=FONT_NAME, size=10, bold=True, color="FF000000")
@@ -729,8 +741,8 @@ def build_or_sync_analysis_sheet(
         cell.fill = fill
         cell.alignment = r3_align
         cell.border = _AN_BORDER
-        ws.column_dimensions[get_column_letter(c_idx)].width = width
-    ws.row_dimensions[3].height = 49.5
+        ws.column_dimensions[get_column_letter(c_idx)].width = tpl_col_widths.get(c_idx, width)
+    ws.row_dimensions[3].height = tpl_r3_h if tpl_r3_h is not None else 49.5
 
     # Rows 4..4+N-1: Team rows
     data_font = Font(name=FONT_NAME, size=10, bold=False, color="FF000000")
@@ -765,7 +777,7 @@ def build_or_sync_analysis_sheet(
             cell.alignment = data_align
             cell.border = _AN_BORDER
             cell.number_format = _ANALYSIS_COL_HEADERS[c_idx - 1][2]
-        ws.row_dimensions[r].height = 22.5
+        ws.row_dimensions[r].height = tpl_data_h if tpl_data_h is not None else 22.5
 
     last_r = first_r + len(final_teams) - 1
     tot_r = last_r + 1
@@ -781,11 +793,12 @@ def build_or_sync_analysis_sheet(
         cell.alignment = data_align
         cell.border = _AN_BORDER
         cell.number_format = _ANALYSIS_COL_HEADERS[c_idx - 1][2]
-    ws.row_dimensions[tot_r].height = 22.5
+    ws.row_dimensions[tot_r].height = tpl_data_h if tpl_data_h is not None else 22.5
 
-    # Ensure column A fits longest team name
-    max_team_w = max((sum(2.0 if ord(ch) > 127 else 1.05 for ch in t) for t in final_teams), default=24.0)
-    ws.column_dimensions["A"].width = round(min(max(max_team_w + 3.0, 28.0), 46.0), 1)
+    # Column A fits longest team name snugly without shrinking below finance template width
+    max_team_w = max((_display_width(t) for t in final_teams), default=18.0)
+    tpl_a_w = tpl_col_widths.get(1)
+    ws.column_dimensions["A"].width = round(min(max(max_team_w + 1.0, tpl_a_w or 22.0), 32.0), 1)
 
     _set_freeze_panes(ws, "B4")
     ws.auto_filter.ref = None
@@ -796,29 +809,97 @@ def build_or_sync_analysis_sheet(
     return {"teams": len(final_teams), "total_row": tot_r, "daily_pay_col": cols.ds_daily_pay}
 
 
+_SLIM_ASCII = frozenset("ilIjtfr.,:;-/()| !'`[]")
+_WIDE_ASCII = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ%&+@#WMQ")
+_DIGIT_ASCII = frozenset("0123456789")
+
+COMPACT_COL_PADDING = 1.4
+AUTOFILTER_HEADER_EXTRA = 2.2
+COMPACT_MIN_COL_WIDTH = 6.5
+ID_COL_KEYWORDS = ("运单", "订单", "账单id", "手机", "身份证", "银行卡", "骑手id", "团队id", "站点id", "门店id")
+ENTITY_COL_KEYWORDS = ("团队", "站点", "门店", "方案", "在职时间", "地址")
+FREE_TEXT_COL_KEYWORDS = ("事件原因", "详情", "备注", "剔除原因", "违规原因", "投诉内容", "原因")
+LONG_TEXT_COL_KEYWORDS = ENTITY_COL_KEYWORDS + FREE_TEXT_COL_KEYWORDS
+
+
+def _char_width_yahei10(ch: str) -> float:
+    o = ord(ch)
+    if o > 127:
+        return 2.05 if unicodedata.east_asian_width(ch) in ("F", "W") else 1.55
+    if ch in _SLIM_ASCII:
+        return 0.68
+    if ch in _DIGIT_ASCII:
+        return 1.12
+    if ch in _WIDE_ASCII:
+        return 1.30
+    return 1.05
+
+
+def _text_width_yahei10(text: str) -> float:
+    return sum(_char_width_yahei10(ch) for ch in text)
+
+
 def _display_width(value: Any) -> float:
+    """Estimate accurate Excel visual column width for 微软雅黑 10pt (zero clipping)."""
     if value is None:
         return 0.0
     if isinstance(value, ArrayFormula):
-        return 12.0
-    if isinstance(value, dt.datetime):
-        return 18.5 if (value.hour or value.minute or value.second) else 11.5
-    if isinstance(value, dt.date):
-        return 11.5
-    if isinstance(value, (int, float)):
-        if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
-            return 0.0
-        txt = f"{value:,.2f}" if isinstance(value, float) else str(value)
-        return max(len(txt) * 1.08, 8.0)
-    text = str(value).strip()
-    if not text:
         return 0.0
-    if text.startswith("="):
-        return 12.0
+    if isinstance(value, dt.datetime):
+        return 20.8 if (value.hour or value.minute or value.second) else 11.8
+    if isinstance(value, dt.date):
+        return 11.8
+    if isinstance(value, bool):
+        return 5.5
+    if isinstance(value, int):
+        return _text_width_yahei10(str(value))
+    if isinstance(value, float):
+        if math.isnan(value) or math.isinf(value):
+            return 0.0
+        txt = str(int(value)) if value.is_integer() else f"{value:,.2f}"
+        return _text_width_yahei10(txt)
+    text = str(value).strip()
+    if not text or text.startswith("="):
+        return 0.0
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     if not lines:
         return 0.0
-    return max(sum(1.95 if ord(ch) > 127 else 1.05 for ch in ln) for ln in lines)
+    return max(_text_width_yahei10(ln) for ln in lines)
+
+
+def compute_yahei10_column_width(
+    hdr_text: str,
+    sample_ws: list[float],
+    *,
+    has_autofilter: bool = False,
+) -> float:
+    """Compute calibrated 微软雅黑 10pt column width from header text and sampled cell widths."""
+    hdr_w = _display_width(hdr_text)
+    hdr_need = hdr_w + COMPACT_COL_PADDING + (AUTOFILTER_HEADER_EXTRA if has_autofilter else 0.0)
+    hdr_low = hdr_text.lower()
+    is_id_col = any(k in hdr_low for k in ID_COL_KEYWORDS)
+    is_entity_col = any(k in hdr_text for k in ENTITY_COL_KEYWORDS)
+    is_free_text = any(k in hdr_text for k in FREE_TEXT_COL_KEYWORDS)
+
+    if is_free_text:
+        cap = 40.0
+        data_w = (
+            sorted(sample_ws)[min(len(sample_ws) - 1, int(len(sample_ws) * 0.98))]
+            if sample_ws
+            else 0.0
+        )
+    elif is_entity_col:
+        cap = 36.0
+        data_w = max(sample_ws) if sample_ws else 0.0
+    elif is_id_col:
+        cap = 28.0
+        data_w = max(sample_ws) if sample_ws else 0.0
+    else:
+        cap = 24.0
+        data_w = max(sample_ws) if sample_ws else 0.0
+
+    data_need = (data_w + COMPACT_COL_PADDING) if data_w > 0 else 0.0
+    return round(min(max(hdr_need, data_need, COMPACT_MIN_COL_WIDTH), cap), 1)
 
 
 def _has_any_border(border: Border | None) -> bool:
@@ -921,7 +1002,9 @@ def unify_fulltime_workbook_styles(wb, sheet_specs: list[Any] | None = None) -> 
                 is_notice_row = has_notice and r_i < hr
                 f = cell.font
                 hdr_txt = str(cell.value or "")
-                keep_wrap = is_notice_row or ("\n" in hdr_txt)
+                al = cell.alignment
+                # 严格保留模板表头原有的自动换行设置（含显式 \n 或原表已开启 wrap_text），绝不擅自关闭表头换行
+                keep_wrap = is_notice_row or ("\n" in hdr_txt) or bool(al and al.wrap_text)
                 font_color = "FF000000" if (not is_protected_hdr and r_i == 1) else (f.color if f else None)
                 cell.font = Font(
                     name=FONT_NAME,
@@ -932,7 +1015,6 @@ def unify_fulltime_workbook_styles(wb, sheet_specs: list[Any] | None = None) -> 
                     strike=bool(f.strike) if f else False,
                     color=font_color,
                 )
-                al = cell.alignment
                 cell.alignment = Alignment(
                     horizontal="left" if is_notice_row else "center",
                     vertical="center",
@@ -944,7 +1026,7 @@ def unify_fulltime_workbook_styles(wb, sheet_specs: list[Any] | None = None) -> 
                 elif not is_protected_hdr and r_i == 1 and not _has_any_border(cell.border):
                     cell.border = copy(_GRID_BORDER)
 
-        # 2. 数据区（dr..max_row）：统一微软雅黑 10pt + 水平/垂直居中 + 关闭冗余自动换行 (wrap_text=False)
+        # 2. 数据区（dr..max_row）：统一微软雅黑 10pt + 水平/垂直居中，完整保留模板原有 wrap_text 不做改动
         if ws.max_row >= dr:
             dr_styles: list[Any] = []
             dr_changed = False
@@ -964,16 +1046,24 @@ def unify_fulltime_workbook_styles(wb, sheet_specs: list[Any] | None = None) -> 
                         )
                         dr_changed = True
                     al = cell.alignment
-                    if not al or al.horizontal != "center" or al.vertical != "center" or bool(al.wrap_text):
+                    if not al or al.horizontal != "center" or al.vertical != "center":
                         cell.alignment = Alignment(
                             horizontal="center",
                             vertical="center",
-                            wrap_text=False,
+                            wrap_text=bool(al.wrap_text) if al else False,
                             shrink_to_fit=bool(al.shrink_to_fit) if al else False,
                         )
                         dr_changed = True
                     if use_grid_border and not _has_any_border(cell.border):
                         cell.border = copy(sample_border)
+                        dr_changed = True
+                    # 防止 12~14 位整数 ID（如 900003... 骑手ID）在 General 格式下显示为 E+13 科学计数法
+                    hdr_low_c = str(ws.cell(hr, c_i).value or "").strip().lower()
+                    if (
+                        (isinstance(cell.value, int) and not isinstance(cell.value, bool) and abs(cell.value) >= 10**11)
+                        or (hdr_low_c.endswith("id") and isinstance(cell.value, int) and not isinstance(cell.value, bool))
+                    ) and cell.number_format in (None, "", "General"):
+                        cell.number_format = "0"
                         dr_changed = True
                 dr_styles.append(cell._style)
 
@@ -993,35 +1083,35 @@ def unify_fulltime_workbook_styles(wb, sheet_specs: list[Any] | None = None) -> 
                         if dst._style != src_s:
                             dst._style = style_cls(src_s)
 
-        # 3. 标准化行高（多行表头 34pt，单行表头 28pt，数据行 21pt）
-        has_multiline_hdr = any(
-            "\n" in str(ws.cell(hr, c_i).value or "")
-            for c_i in range(1, min(max_col, 60) + 1)
-        )
-        if not has_notice:
-            ws.row_dimensions[hr].height = 34 if has_multiline_hdr else 28
-            if hr == 2:
-                ws.row_dimensions[1].height = 24
-        if ws.max_row >= dr:
-            for r_i in range(dr, min(ws.max_row, dr + 500) + 1):
-                cur_h = ws.row_dimensions[r_i].height
-                if cur_h is None or cur_h < 18 or cur_h > 30:
-                    ws.row_dimensions[r_i].height = 21
+        # 3. 行高完全保持财务原表/模板设置，不做任何改写
 
-        # 4. 列宽自适应（排除公式字符串干扰，按表头与样本数据精确撑开）
-        sample_end = min(ws.max_row, dr + 199)
-        long_text_kw = ("团队", "站点", "事件原因", "详情", "备注", "剔除原因", "门店", "方案", "在职时间", "违规原因", "地址")
-        id_kw = ("运单", "订单", "账单id", "手机", "身份证", "银行卡")
+        # 4. 精准紧凑自适应列宽：
+        #    - 自动换行列：严格锁定财务原表列宽（仅模板无列宽时按紧凑双行兜底）
+        #    - 非换行公式列：取「紧凑表头宽」与「财务原表列宽」的较大值，防 ### 溢出
+        #    - 非换行普通数据列：按微软雅黑 10pt 精细字符测宽 + 0.9 安全边距，不截断且不过宽
+        sample_end = min(ws.max_row, dr + 299)
         for c_i in range(1, max_col + 1):
             col_l = get_column_letter(c_i)
+            tpl_w = ws.column_dimensions[col_l].width
+            has_tpl_w = tpl_w is not None and float(tpl_w) > 0
             hdr_cell = ws.cell(hr, c_i)
             hdr_text = str(hdr_cell.value or "").strip()
             if hdr_text.startswith("="):
                 hdr_text = _header_match_text(hdr_text)
+            hdr_wrapped = bool(hdr_cell.alignment and hdr_cell.alignment.wrap_text) or ("\n" in hdr_text)
+
+            if hdr_wrapped:
+                if has_tpl_w:
+                    continue
+                raw_hdr_w = _display_width(hdr_text)
+                if "\n" not in hdr_text and raw_hdr_w > 10.0:
+                    fallback_w = max(raw_hdr_w / 2.0 + 0.9, 7.5)
+                else:
+                    fallback_w = max(raw_hdr_w + COMPACT_COL_PADDING, 7.5)
+                ws.column_dimensions[col_l].width = round(min(fallback_w, 16.0), 1)
+                continue
+
             hdr_w = _display_width(hdr_text)
-            hdr_low = hdr_text.lower()
-            is_long_col = any(k in hdr_text for k in long_text_kw)
-            is_id_col = any(k in hdr_low for k in id_kw)
 
             sample_ws: list[float] = []
             is_formula_col = False
@@ -1037,21 +1127,15 @@ def unify_fulltime_workbook_styles(wb, sheet_specs: list[Any] | None = None) -> 
                     sample_ws.append(w)
 
             if is_formula_col:
-                best_w = min(max(hdr_w + 3.0, 12.0), 22.0)
+                hdr_fit = min(max(hdr_w + COMPACT_COL_PADDING, COMPACT_MIN_COL_WIDTH), 22.0)
+                best_w = max(float(tpl_w), hdr_fit) if has_tpl_w else hdr_fit
             elif sample_ws:
-                sample_ws.sort()
-                if is_id_col:
-                    data_w = sample_ws[-1]
-                    max_cap = 26.0
-                elif is_long_col:
-                    data_w = sample_ws[min(len(sample_ws) - 1, int(len(sample_ws) * 0.9))]
-                    max_cap = 34.0
-                else:
-                    data_w = sample_ws[min(len(sample_ws) - 1, int(len(sample_ws) * 0.95))]
-                    max_cap = 24.0
-                best_w = min(max(hdr_w + 2.6, data_w + 2.6, 11.0), max_cap)
+                has_af = bool(ws.auto_filter and ws.auto_filter.ref)
+                best_w = compute_yahei10_column_width(hdr_text, sample_ws, has_autofilter=has_af)
             else:
-                best_w = min(max(hdr_w + 2.8, 12.0), 24.0)
+                if has_tpl_w:
+                    continue
+                best_w = compute_yahei10_column_width(hdr_text, [])
 
             ws.column_dimensions[col_l].width = round(best_w, 1)
 

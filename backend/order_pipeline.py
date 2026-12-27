@@ -457,11 +457,11 @@ def _worker_generate_deliverables(references, downloads, raw, generated, plan_da
 
 
 class OrderPipeline:
-    def __init__(self, raw, plan, selected, cache_path, cancelled, progress=lambda _: None, *, refresh=True):
+    def __init__(self, raw, plan, selected, cache_path, cancelled, progress=lambda _: None, *, refresh=False):
         self.raw, self.plan, self.selected = Path(raw), plan, selected
         self.include_violations, self.cancelled, self.progress = "problem" in selected, cancelled, progress
-        self.cache = None
-        self.refresh = True
+        self.cache = OrderCache(cache_path) if cache_path is not None else None
+        self.refresh = True if self.cache is None else bool(refresh)
         self.spool = self.raw / "order_processed" / "prepared"
         self.spool.mkdir(parents=True, exist_ok=True)
         self.cancel_path = self.spool / ".cancelled"
@@ -544,10 +544,15 @@ class OrderPipeline:
     def segments(self):
         segments = []
         for day in _days(self.plan.start, self.plan.end):
-            if segments and len(_days(segments[-1][0], day)) <= ORDER_BATCH_SPAN:
-                segments[-1] = (segments[-1][0], day, False)
+            cached = (
+                not self.refresh
+                and self.cache is not None
+                and self.cache.available(self.plan.agency_id, day, self.include_violations)
+            )
+            if segments and segments[-1][2] == cached and len(_days(segments[-1][0], day)) <= ORDER_BATCH_SPAN:
+                segments[-1] = (segments[-1][0], day, cached)
             else:
-                segments.append((day, day, False))
+                segments.append((day, day, cached))
         return segments
 
     def _wait(self, future):
@@ -731,7 +736,9 @@ class OrderPipeline:
         self.metrics["obtained"] += 1
         plan = SimpleNamespace(**{**vars(self.plan), "start": manifest["start"], "end": manifest["end"]})
         args = (manifest, str(self.raw), vars(plan), self.include_violations, str(self.spool),
-                None, None, str(self.cancel_path))
+                str(self.cache.path) if self.cache is not None else None,
+                self.cache.today if self.cache is not None else None,
+                str(self.cancel_path))
         label = manifest["start"] + " 至 " + manifest["end"]
         try:
             future = executor.submit(_worker_prepare, *args)

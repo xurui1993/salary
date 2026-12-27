@@ -483,11 +483,20 @@ def validate_request(payload, today=None):
             **({"waybill_all_city_send": True} if payload.get("waybill_all_city_send") else {})}
 
 
+def _order_batch_cache_path(owner):
+    owner_text = str(owner or "").strip()
+    if not owner_text:
+        return None
+    owner_key = hashlib.sha256(owner_text.encode("utf-8")).hexdigest()[:24]
+    return Path(__file__).resolve().parent / ".local_downloads" / "order_cache" / owner_key / "sources.sqlite3"
+
+
 def _log_order_business_summary(city, plan, result, pipeline, staged_files, log):
     """输出问题单/欺诈单采集、缓存命中、分类统计与成品生成的高价值业务日志。"""
     batches = result.get("order_batches") or []
     waybills_total = sum(int((b or {}).get("waybills") or 0) for b in batches if isinstance(b, dict))
-    cache_note = "（实时平台采集）"
+    cached_days = int((getattr(pipeline, "metrics", None) or {}).get("cached_days") or 0)
+    cache_note = f"（断点续传复用 {cached_days} 天已下批次）" if cached_days > 0 else "（实时平台采集）"
     prob = result.get("问题单") if isinstance(result.get("问题单"), dict) else None
     svc_note = f"，服务奖惩 {int(prob.get('service_rows') or 0):,} 条" if prob and prob.get("service_rows") is not None else ""
     log(f"【{city}】运单与奖惩数据就绪（{plan.start} 至 {plan.end}）：运单 {waybills_total:,} 条{svc_note}{cache_note}")
@@ -2541,8 +2550,10 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                             def progress(value):
                                 update_item({"status": "running", "phase": current_phase, "_run_event": True,
                                              "order_progress": value})
-                            pipeline = OrderPipeline(raw, plan, set(order_selected), None, cancelled, progress,
-                                                     refresh=True)
+                            order_cache_path = _order_batch_cache_path(config.get("owner"))
+                            resume_batch_cache = bool(config.get("_resume_batch_cache"))
+                            pipeline = OrderPipeline(raw, plan, set(order_selected), order_cache_path, cancelled, progress,
+                                                     refresh=not resume_batch_cache)
                             pipeline.collect_platform(runner)
                             generated = raw / "order_processed"
                             generated.mkdir(exist_ok=True)
@@ -2582,8 +2593,10 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                 def progress(value):
                                     update_item({"status": "running", "phase": current_phase, "_run_event": True,
                                                  "order_progress": value})
-                                pipeline = OrderPipeline(raw, plan, set(order_selected), None, cancelled, progress,
-                                                         refresh=True)
+                                order_cache_path = _order_batch_cache_path(config.get("owner"))
+                                resume_batch_cache = bool(config.get("_resume_batch_cache"))
+                                pipeline = OrderPipeline(raw, plan, set(order_selected), order_cache_path, cancelled, progress,
+                                                         refresh=not resume_batch_cache)
                                 downloads, prepared, batches = pipeline.collect(runner)
                             else:
                                 downloads = runner.orders(plan, raw / "issue_orders", set(order_selected))

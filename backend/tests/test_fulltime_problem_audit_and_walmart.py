@@ -85,17 +85,18 @@ class TestFulltimeProblemAuditBackup(unittest.TestCase):
                 source_files={"problem": [csv_src, detail_src, summary_src]},
                 target_dir=out_dir,
                 exclude_separation=True,
+                date_suffix="1227",
             )
 
             keys = {b["key"]: b for b in backups}
             self.assertIn("problem_detail", keys)
             self.assertIn("problem_summary", keys)
-            self.assertEqual(keys["problem_detail"]["filename"], "2026-11_宁波_问题单明细.xlsx")
-            self.assertEqual(keys["problem_summary"]["filename"], "2026-11_宁波_问题单(汇总).xlsx")
+            self.assertEqual(keys["problem_detail"]["filename"], "11月问题单明细1227.xlsx")
+            self.assertEqual(keys["problem_summary"]["filename"], "11月问题单汇总1227.xlsx")
 
-            backup_dir = out_dir / "查账底表"
-            detail_out = backup_dir / "2026-11_宁波_问题单明细.xlsx"
-            summary_out = backup_dir / "2026-11_宁波_问题单(汇总).xlsx"
+            backup_dir = out_dir / "核算数据源"
+            detail_out = backup_dir / "11月问题单明细1227.xlsx"
+            summary_out = backup_dir / "11月问题单汇总1227.xlsx"
             self.assertTrue(detail_out.is_file())
             self.assertTrue(summary_out.is_file())
 
@@ -126,13 +127,166 @@ class TestFulltimeProblemAuditBackup(unittest.TestCase):
                 source_files={"problem": [csv_src]},
                 target_dir=tmp_dir / "out",
                 exclude_separation=True,
+                date_suffix="1227",
             )
             keys = {b["key"]: b for b in backups}
             self.assertIn("problem_summary", keys)
-            self.assertEqual(keys["problem_summary"]["filename"], "2026-11_深圳_问题单(汇总).xlsx")
-            wb_s = openpyxl.load_workbook(Path(keys["problem_summary"]["path"]), read_only=True)
+            self.assertEqual(keys["problem_summary"]["filename"], "11月问题单汇总1227.xlsx")
+            wb_s = openpyxl.load_workbook(Path(keys["problem_summary"]["path"]))
             self.assertEqual(wb_s.sheetnames, ["问题单汇总"])
+            ws_s = wb_s["问题单汇总"]
+            self.assertEqual(ws_s.freeze_panes, "A2")
+            self.assertEqual(ws_s.cell(1, 1).fill.start_color.rgb, "FFF8CBAD")
+            self.assertEqual(ws_s.cell(2, 1).font.name, "微软雅黑")
             wb_s.close()
+
+    def test_problem_detail_and_summary_formatting_and_prepared_waybills(self) -> None:
+        import datetime as dt
+        import polars as pl
+        from order_sources import _write_problem_deliverables
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            # 1. Verify problem detail & summary formatting (yyyy/m/d dates, 微软雅黑 everywhere, summary header/freeze/width)
+            summary_df = pd.DataFrame([
+                {"日期": dt.datetime(2026, 11, 3, 0, 0), "团队名称": "三亚站", "骑手id": "1001", "类型": "差评", "运单号": "WB1"},
+            ])
+            detail_bad = pd.DataFrame([
+                {"日期": dt.datetime(2026, 11, 3, 14, 30, 0), "站点名称": "三亚站", "骑手id": "1001", "内容": "差评"},
+            ])
+            detail_late = pd.DataFrame([
+                {"运单id": "WB1", "站点名称": "三亚站", "索赔原因": "", "用户下单时间": "2026-11-03 22:44:39"},
+            ])
+            targets = {
+                "csv": tmp_dir / "三亚_问题单.csv",
+                "summary": tmp_dir / "三亚_问题单汇总.xlsx",
+                "detail": tmp_dir / "三亚_问题单明细.xlsx",
+            }
+            _write_problem_deliverables(summary_df, [("差评", detail_bad), ("不准时单", detail_late)], targets, csv_only=False)
+
+            wb_d = openpyxl.load_workbook(targets["detail"])
+            ws_bad = wb_d["差评"]
+            self.assertEqual(ws_bad.cell(2, 1).number_format, "yyyy/m/d")
+            self.assertEqual(ws_bad.cell(2, 1).font.name, "微软雅黑")
+            self.assertIsInstance(ws_bad.cell(2, 3).value, int)
+            ws_late = wb_d["不准时单"]
+            for c_i in range(1, ws_late.max_column + 1):
+                self.assertEqual(ws_late.cell(2, c_i).font.name, "微软雅黑")
+            wb_d.close()
+
+            wb_s = openpyxl.load_workbook(targets["summary"])
+            ws_s = wb_s["问题单汇总"]
+            self.assertEqual(ws_s.freeze_panes, "A2")
+            self.assertEqual(ws_s.cell(1, 1).fill.start_color.rgb, "FFF8CBAD")
+            self.assertEqual(ws_s.cell(2, 1).number_format, "yyyy/m/d")
+            self.assertEqual(ws_s.cell(2, 1).font.name, "微软雅黑")
+            self.assertIsInstance(ws_s.cell(2, 3).value, int)
+            self.assertIsNotNone(ws_s.column_dimensions["A"].width)
+            wb_s.close()
+
+            # 2. Verify 核算数据源 outputs styled .xlsx for waybills & raw CSVs, and converts short IDs to int General
+            prep_dir = tmp_dir / "原始资料" / "三亚" / "order_processed" / "prepared"
+            prep_dir.mkdir(parents=True, exist_ok=True)
+            pl.DataFrame({
+                "运单id": ["5483905378136402383", "5483904749923838718"],
+                "骑手id": ["1168721536", "1011950342"],
+                "站点id": ["917559482", "917559458"],
+                "站点名称": ["三亚湾站", "海棠湾站"],
+                "配送标品": ["饿了么-蜂鸟专送", "全城送"],
+                "订单距离(km)": ["1.5", "3.2"],
+            }).write_parquet(prep_dir / "01_waybills.parquet")
+            ub_src = tmp_dir / "三亚_月度UB账单.xlsx"
+            wb_ub = openpyxl.Workbook()
+            ws_ub = wb_ub.active
+            ws_ub.title = "批量离职明细"
+            ws_ub.cell(1, 1, "骑手ID")
+            ws_ub.cell(1, 2, "团队名称")
+            ws_ub.cell(2, 1, "1168721536")
+            ws_ub.cell(2, 2, "三亚麻豆人-商品街站_新专送")
+            wb_ub.save(ub_src)
+            wb_ub.close()
+            inv_src = tmp_dir / "inv.xlsx"
+            batch_src = tmp_dir / "batch.xlsx"
+            part_src = tmp_dir / "part.xlsx"
+            for p_copy in (inv_src, batch_src, part_src):
+                p_copy.write_bytes(ub_src.read_bytes())
+            fraud_csv = tmp_dir / "fraud.csv"
+            pd.DataFrame([{"日期": "2026-11-03", "骑手id": "1168721536", "运单号": "5483905378136402383"}]).to_csv(
+                fraud_csv, index=False, encoding="utf-8-sig"
+            )
+
+            backups = generate_monthly_audit_backups(
+                owner="tester",
+                city="三亚",
+                month="2026-11",
+                start="2026-11-01",
+                end="2026-11-30",
+                source_files={
+                    "problem": [targets["csv"], targets["detail"], targets["summary"]],
+                    "rider_monthly": [ub_src],
+                    "invitation_records": [inv_src],
+                    "lcmdr_batch_exit": [batch_src],
+                    "lcmdr_part_price": [part_src],
+                    "fraud": [fraud_csv],
+                },
+                target_dir=tmp_dir / "out2",
+                exclude_separation=True,
+                date_suffix="1227",
+            )
+            bmap = {b["key"]: b for b in backups}
+            self.assertIn("waybill_detail", bmap)
+            self.assertEqual(bmap["waybill_detail"]["filename"], "11月运单详情1227.xlsx")
+            self.assertEqual(bmap["waybill_detail"]["total_rows"], 1)  # 1 excluded by fraud_csv
+            self.assertTrue(Path(bmap["waybill_detail"]["files"][0]).is_file())
+            self.assertEqual(bmap["rider_monthly"]["filename"], "11月月度UB账单1227.xlsx")
+            self.assertEqual(bmap["invitation_records"]["filename"], "11月线上拉新1227.xlsx")
+            self.assertEqual(bmap["lcmdr_batch_exit"]["filename"], "11月蓝橙批量离职1227.xlsx")
+            self.assertEqual(bmap["lcmdr_part_price"]["filename"], "11月蓝橙兼职价格档案1227.xlsx")
+            self.assertEqual(bmap["fraud"]["filename"], "11月欺诈单1227.xlsx")
+
+            # Verify converted CSV -> styled xlsx has 微软雅黑 10pt, yyyy/m/d date, int rider_id, and text 19-digit waybill
+            wb_f = openpyxl.load_workbook(tmp_dir / "out2" / "核算数据源" / "11月欺诈单1227.xlsx")
+            ws_f = wb_f.active
+            self.assertEqual(ws_f.freeze_panes, "A2")
+            self.assertEqual(ws_f.cell(1, 1).fill.start_color.rgb, "FFF8CBAD")
+            self.assertEqual(ws_f.cell(2, 1).number_format, "yyyy/m/d")
+            self.assertIsInstance(ws_f.cell(2, 2).value, int)
+            self.assertIsInstance(ws_f.cell(2, 3).value, str)
+            wb_f.close()
+
+            # Verify archived raw xlsx got unified formatting, int rider_id with format '0' (no E+13), and calibrated widths
+            wb_b = openpyxl.load_workbook(tmp_dir / "out2" / "核算数据源" / "11月蓝橙批量离职1227.xlsx")
+            ws_b = wb_b["批量离职明细"]
+            self.assertEqual(ws_b.freeze_panes, "A2")
+            self.assertEqual(ws_b.cell(1, 1).fill.start_color.rgb, "FFF8CBAD")
+            self.assertEqual(ws_b.cell(1, 1).font.name, "微软雅黑")
+            self.assertEqual(ws_b.cell(2, 1).font.name, "微软雅黑")
+            self.assertIsInstance(ws_b.cell(2, 1).value, int)
+            self.assertEqual(ws_b.cell(2, 1).number_format, "0")
+            self.assertGreaterEqual(ws_b.column_dimensions["A"].width, 11.5)
+            self.assertGreaterEqual(ws_b.column_dimensions["B"].width, 26.0)
+            wb_b.close()
+
+            # Verify 骑手考勤 converts 考勤日期 -> date(yyyy/m/d) and 14-digit 骑手ID -> int('0'), and 宁波 waybill -> .csv
+            from fulltime_audit_backup import export_cleaned_attendance_xlsx, plan_audit_backup_items
+            att_df = pd.DataFrame([
+                {"站点ID": "917577575", "骑手ID": "90000300012345", "考勤日期": "2026-11-01"},
+            ])
+            att_xlsx = tmp_dir / "11月骑手考勤1227.xlsx"
+            export_cleaned_attendance_xlsx(att_df, att_xlsx)
+            wb_att = openpyxl.load_workbook(att_xlsx)
+            ws_att = wb_att.active
+            self.assertIsInstance(ws_att.cell(2, 1).value, int)
+            self.assertEqual(ws_att.cell(2, 1).number_format, "0")
+            self.assertEqual(ws_att.cell(2, 2).value, 90000300012345)
+            self.assertEqual(ws_att.cell(2, 2).number_format, "0")
+            self.assertEqual(ws_att.cell(2, 3).number_format, "yyyy/m/d")
+            self.assertIsInstance(ws_att.cell(2, 3).value, (dt.date, dt.datetime))
+            wb_att.close()
+
+            nb_plan = plan_audit_backup_items("2026-11", {"problem": [targets["csv"]]}, city="宁波", date_suffix="1227")
+            nb_wb = next(it for it in nb_plan if it["key"] == "waybill_detail")
+            self.assertEqual(nb_wb["filename"], "11月运单详情1227.csv")
 
     def test_split_problem_xlsx_sources(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

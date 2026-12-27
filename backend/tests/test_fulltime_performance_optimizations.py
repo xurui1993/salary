@@ -263,6 +263,66 @@ class TestFulltimePerformanceOptimizations(unittest.TestCase):
             self.assertEqual(len(rows), 3)  # header + 2 full rows (not truncated!)
             self.assertEqual(rows[1][0], "测试站(A)")
 
+    def test_daily_attendance_summary_sheet_headers_and_cross_station_dedup(self):
+        with tempfile.TemporaryDirectory() as td:
+            out_xlsx = Path(td) / "11月骑手考勤1227.xlsx"
+            att_df = pd.DataFrame([
+                # 11-01: 骑手1001 仅在副站B有记录（非重复日，保留副站B）
+                {"站点ID": "200", "站点名称": "副站（B）", "骑手姓名": "张三", "骑手ID": "1001", "考勤日期": "2026-11-01",
+                 "时段": "全天", "是否排班": "排班", "是否达成": "达成", "出勤得分": 8, "完单量": 20, "有效在线时长": "08小时30分钟", "有效在线时长_1": 8.5},
+                {"站点ID": "200", "站点名称": "副站（B）", "骑手姓名": "张三", "骑手ID": "1001", "考勤日期": "2026-11-01",
+                 "时段": "午高峰", "是否排班": "排班", "是否达成": "达成", "出勤得分": 3, "完单量": 8, "有效在线时长": "02小时30分钟", "有效在线时长_1": 2.5},
+                # 11-02: 骑手1001 同时在主站A（月全天总单100）和副站B（月全天总单30）出现 -> 仅保留主站A
+                {"站点ID": "100", "站点名称": "主站（A）", "骑手姓名": "张三", "骑手ID": "1001", "考勤日期": "2026-11-02",
+                 "时段": "全天", "是否排班": "排班", "是否达成": "达成", "出勤得分": 10, "完单量": 60, "有效在线时长": "09小时00分钟", "有效在线时长_1": 9.0},
+                {"站点ID": "100", "站点名称": "主站（A）", "骑手姓名": "张三", "骑手ID": "1001", "考勤日期": "2026-11-02",
+                 "时段": "晚高峰", "是否排班": "排班", "是否达成": "未达成", "出勤得分": 0, "完单量": 5, "有效在线时长": "01小时15分钟", "有效在线时长_1": 1.25},
+                {"站点ID": "200", "站点名称": "副站（B）", "骑手姓名": "张三", "骑手ID": "1001", "考勤日期": "2026-11-02",
+                 "时段": "全天", "是否排班": "排班", "是否达成": "达成", "出勤得分": 5, "完单量": 10, "有效在线时长": "03小时00分钟", "有效在线时长_1": 3.0},
+                # 11-03: 骑手1001 在主站A休息（无午/晚高峰记录）-> 达成留空、时长填0
+                {"站点ID": "100", "站点名称": "主站（A）", "骑手姓名": "张三", "骑手ID": "1001", "考勤日期": "2026-11-03",
+                 "时段": "全天", "是否排班": "休息", "是否达成": None, "出勤得分": 0, "完单量": 40, "有效在线时长": "00小时00分钟", "有效在线时长_1": 0.0},
+            ])
+            cnt = export_cleaned_attendance_xlsx(att_df, out_xlsx)
+            self.assertEqual(cnt, 6)
+            wb = openpyxl.load_workbook(out_xlsx, data_only=False)
+            self.assertEqual(wb.sheetnames, ["整月骑手考勤", "日出勤汇总"])
+            ws = wb["日出勤汇总"]
+            headers = [ws.cell(1, c).value for c in range(1, ws.max_column + 1)]
+            self.assertEqual(headers, [
+                "考勤日期", "站点名称", "骑手ID", "骑手姓名",
+                "全天排班", "全天出勤得分", "全天完单量",
+                "全天达成", "全天有效在线时长",
+                "午高峰达成", "午高峰有效在线时长",
+                "晚高峰达成", "晚高峰有效在线时长",
+            ])
+            rows = [tuple(ws.cell(r, c).value for c in range(1, 14)) for r in range(2, ws.max_row + 1)]
+            wb.close()
+            self.assertEqual(len(rows), 3)
+            # 11-01 保留原副站B
+            self.assertEqual(rows[0][1], "副站(B)")
+            self.assertEqual(rows[0][2], 1001)
+            self.assertEqual(rows[0][7], "达成")
+            self.assertAlmostEqual(rows[0][8], 8.5, places=2)
+            self.assertEqual(rows[0][9], "达成")
+            self.assertAlmostEqual(rows[0][10], 2.5, places=2)
+            self.assertIn(rows[0][11], (None, ""))
+            self.assertAlmostEqual(rows[0][12], 0.0, places=2)
+            # 11-02 同日跨站去重，保留主站A
+            self.assertEqual(rows[1][1], "主站(A)")
+            self.assertEqual(rows[1][6], 60)
+            self.assertEqual(rows[1][7], "达成")
+            self.assertAlmostEqual(rows[1][8], 9.0, places=2)
+            self.assertIn(rows[1][9], (None, ""))
+            self.assertAlmostEqual(rows[1][10], 0.0, places=2)
+            self.assertEqual(rows[1][11], "未达成")
+            self.assertAlmostEqual(rows[1][12], 1.25, places=2)
+            # 11-03 休息日保留，无高峰达成留空、时长0
+            self.assertEqual(rows[2][1], "主站(A)")
+            self.assertEqual(rows[2][4], "休息")
+            self.assertIn(rows[2][9], (None, ""))
+            self.assertAlmostEqual(rows[2][10], 0.0, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

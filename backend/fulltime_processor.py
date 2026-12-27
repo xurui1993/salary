@@ -52,10 +52,10 @@ _KEEP_TEXT_HEADERS = frozenset({
     "收款人手机号码", "身份证", "骑手身份证", "收款人身份证号码", "违规编号",
     "新人礼活动id", "新人礼实例id", "活动id", "代理商id",
 })
-# 需要转成整型数字的短 ID 列（确保与模板 SUMIFS/MATCH/XLOOKUP 类型一致）
+# 需要转成整型数字的短 ID 列（≤14位纯数字，确保与模板 SUMIFS/MATCH/XLOOKUP 类型一致且无文本绿三角）
 _INT_ID_HEADERS = frozenset({
     "骑手id", "人员id", "站点id", "团队id", "骑手所属站点id", "邀请人id", "新人id",
-    "邀请团队id", "入职团队id",
+    "邀请团队id", "入职团队id", "代理商id", "门店id", "商id", "商圈id", "平台商家id",
 })
 # 必须转成数值的金额/计数/时长小时列
 _NUMERIC_HEADERS = frozenset({
@@ -398,6 +398,25 @@ def _repair_ns0_workbook_xlsx_bytes(path: Path) -> bytes:
 
 def _read_tabular_file(path: Path) -> pd.DataFrame:
     suffix = path.suffix.lower()
+    if suffix == ".parquet":
+        try:
+            import polars as pl
+            schema_names = pl.read_parquet_schema(path)
+            want = [
+                c for c in (
+                    "运单id", "运单ID", "运单号", "配送单号", "配送标品", "标品",
+                    "订单距离(km)", "配送距离(km)", "配送距离", "骑手配送距离", "骑手送单距离", "订单距离",
+                    "欺诈是否成立", "站点名称", "团队名称", "运单状态", "详情",
+                )
+                if c in schema_names
+            ]
+            pl_df = pl.read_parquet(path, columns=want) if want else pl.read_parquet(path)
+            return pd.DataFrame(pl_df.to_dict(as_series=False))
+        except Exception:
+            try:
+                return pd.read_parquet(path)
+            except Exception:
+                return pd.DataFrame()
     if suffix == ".csv":
         try:
             if path.stat().st_size >= 256 * 1024:
@@ -2323,6 +2342,31 @@ def _write_dataframe_to_sheet(
             df=df,
             compile_formula_fn=_compile_formula_template,
         )
+
+    # 统一纯日期列格式为 yyyy/m/d（防 0:00:00），短整型 ID 列格式为 General
+    for col_idx, src_col in col_mapping:
+        sc = ws.cell(row=start_row, column=col_idx)
+        hdr_txt = str(ws.cell(row=max(1, start_row - 1), column=col_idx).value or "").strip()
+        sample_vals = [
+            v for v in df[src_col].iloc[:100].tolist()
+            if v is not None and not (isinstance(v, float) and math.isnan(v))
+        ]
+        dt_vals = [v for v in sample_vals if isinstance(v, (dt.date, dt.datetime, pd.Timestamp))]
+        if dt_vals:
+            has_time = any(
+                isinstance(v, (dt.datetime, pd.Timestamp)) and (v.hour or v.minute or v.second)
+                for v in dt_vals
+            )
+            if hdr_txt == "日期" or not has_time:
+                sc.number_format = "yyyy/m/d"
+            elif sc.number_format in (None, "", "General"):
+                sc.number_format = "yyyy-mm-dd hh:mm:ss"
+        elif sample_vals and all(isinstance(v, int) and not isinstance(v, bool) for v in sample_vals[:50]):
+            hdr_low = hdr_txt.lower()
+            if hdr_low.endswith("id") or any(abs(v) >= 10**11 for v in sample_vals[:50]):
+                sc.number_format = "0"
+            elif sc.number_format == "@":
+                sc.number_format = "General"
 
     sample_styles = [ws.cell(row=start_row, column=c)._style for c in range(1, max_col + 1)]
     col_letters = {c_idx: get_column_letter(c_idx) for c_idx in sample_formulas}
