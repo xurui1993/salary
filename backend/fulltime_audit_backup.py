@@ -158,6 +158,24 @@ def _normalize_date_series(series: pd.Series, *, date_only: bool) -> pd.Series:
     return cleaned.map(lambda v: mapping.get(v, v))
 
 
+def _parse_clean_number_val(val: Any) -> Any:
+    if val is None or (isinstance(val, float) and math.isnan(val)):
+        return None
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        f = float(val)
+        return int(f) if f.is_integer() and abs(f) < 1e14 else round(f, 6)
+    s = str(val).strip().lstrip("'").strip()
+    if not s or s.lower() in ("nan", "none", "null", "nat"):
+        return None
+    if _NUM_STR_RE.match(s):
+        try:
+            f = float(s)
+            return int(f) if f.is_integer() and abs(f) < 1e14 else round(f, 6)
+        except ValueError:
+            return s
+    return s
+
+
 def _clean_df_types(df: pd.DataFrame) -> pd.DataFrame:
     """Clean ID columns (strip leading apostrophe and .0), text dates -> standard YYYY-MM-DD / YYYY-MM-DD HH:MM:SS,
     and text numeric columns -> clean numeric values.
@@ -180,7 +198,7 @@ def _clean_df_types(df: pd.DataFrame) -> pd.DataFrame:
             continue
         # Detect text-numeric columns by sampling non-empty values
         if pd.api.types.is_numeric_dtype(out[col]):
-            out[col] = out[col].map(_format_clean_number_str)
+            out[col] = out[col].map(_parse_clean_number_val)
             continue
         non_empty = [
             str(v).strip().lstrip("'").strip()
@@ -188,7 +206,7 @@ def _clean_df_types(df: pd.DataFrame) -> pd.DataFrame:
             if str(v).strip().lstrip("'").strip() not in ("", "nan", "None", "null", "NaT")
         ]
         if non_empty and all(_NUM_STR_RE.match(v) for v in non_empty):
-            out[col] = out[col].map(_format_clean_number_str)
+            out[col] = out[col].map(_parse_clean_number_val)
     return out
 
 
@@ -281,54 +299,6 @@ def _write_xlsx_split_df(
     if total == 0:
         return []
     parts = max(1, math.ceil(total / max_rows))
-    # 多分卷时通过独立进程池真正多核并行写 XLSX（绕开 Python GIL 与单核 ZIP 压缩瓶颈）
-    if parts >= 2 and parallel_workers >= 2 and _can_spawn_child_pool():
-        import multiprocessing
-        from concurrent.futures import ProcessPoolExecutor, as_completed
-
-        specs: list[dict[str, Any]] = []
-        tmp_parquets: list[Path] = []
-        try:
-            for p_idx in range(parts):
-                chunk = pl_df.slice(p_idx * max_rows, max_rows)
-                target_p = out_xlsx.with_name(f"{out_xlsx.stem}-{p_idx + 1}{out_xlsx.suffix}")
-                slice_pq = out_xlsx.parent / f".{target_p.name}.{os.getpid()}.slice.parquet"
-                chunk.write_parquet(slice_pq, compression="lz4")
-                tmp_parquets.append(slice_pq)
-                specs.append({
-                    "slice_parquet": str(slice_pq),
-                    "target_p": str(target_p),
-                    "sheet_name": sheet_name,
-                    "headers": headers,
-                    "col_widths": col_widths,
-                    "short_id_cols": sorted(short_id_cols),
-                    "pure_date_cols": sorted(pure_date_cols),
-                    "part_idx": p_idx + 1,
-                })
-            if part_progress_cb is not None:
-                try:
-                    part_progress_cb(1, parts, f"{out_xlsx.stem}-1~{parts}{out_xlsx.suffix}")
-                except Exception:
-                    pass
-            results_by_idx: dict[int, Path] = {}
-            ctx = multiprocessing.get_context("spawn")
-            with ProcessPoolExecutor(max_workers=min(parts, parallel_workers), mp_context=ctx) as pool:
-                futs = {pool.submit(_write_polars_xlsx_part_worker, sp): sp for sp in specs}
-                for fut in as_completed(futs):
-                    res = fut.result()
-                    p_num = int(res["part_idx"])
-                    p_path = Path(res["target_p"])
-                    results_by_idx[p_num] = p_path
-                    if part_done_cb is not None:
-                        try:
-                            part_done_cb(p_num, parts, p_path.name, int(res["part_rows"]), float(res["elapsed"]))
-                        except Exception:
-                            pass
-            return [results_by_idx[i] for i in sorted(results_by_idx)]
-        finally:
-            for pq in tmp_parquets:
-                _safe_unlink(pq)
-
     written: list[Path] = []
     for p_idx in range(parts):
         chunk = df if parts == 1 else df.iloc[p_idx * max_rows : (p_idx + 1) * max_rows]
@@ -875,54 +845,6 @@ def _write_pandas_csv_split(df: pd.DataFrame, out_csv: Path, max_rows: int = EXC
             _safe_unlink(tmp_path)
         return [out_csv]
     parts = math.ceil(total / max_rows)
-    # 多分卷时通过独立进程池真正多核并行写 XLSX（绕开 Python GIL 与单核 ZIP 压缩瓶颈）
-    if parts >= 2 and parallel_workers >= 2 and _can_spawn_child_pool():
-        import multiprocessing
-        from concurrent.futures import ProcessPoolExecutor, as_completed
-
-        specs: list[dict[str, Any]] = []
-        tmp_parquets: list[Path] = []
-        try:
-            for p_idx in range(parts):
-                chunk = pl_df.slice(p_idx * max_rows, max_rows)
-                target_p = out_xlsx.with_name(f"{out_xlsx.stem}-{p_idx + 1}{out_xlsx.suffix}")
-                slice_pq = out_xlsx.parent / f".{target_p.name}.{os.getpid()}.slice.parquet"
-                chunk.write_parquet(slice_pq, compression="lz4")
-                tmp_parquets.append(slice_pq)
-                specs.append({
-                    "slice_parquet": str(slice_pq),
-                    "target_p": str(target_p),
-                    "sheet_name": sheet_name,
-                    "headers": headers,
-                    "col_widths": col_widths,
-                    "short_id_cols": sorted(short_id_cols),
-                    "pure_date_cols": sorted(pure_date_cols),
-                    "part_idx": p_idx + 1,
-                })
-            if part_progress_cb is not None:
-                try:
-                    part_progress_cb(1, parts, f"{out_xlsx.stem}-1~{parts}{out_xlsx.suffix}")
-                except Exception:
-                    pass
-            results_by_idx: dict[int, Path] = {}
-            ctx = multiprocessing.get_context("spawn")
-            with ProcessPoolExecutor(max_workers=min(parts, parallel_workers), mp_context=ctx) as pool:
-                futs = {pool.submit(_write_polars_xlsx_part_worker, sp): sp for sp in specs}
-                for fut in as_completed(futs):
-                    res = fut.result()
-                    p_num = int(res["part_idx"])
-                    p_path = Path(res["target_p"])
-                    results_by_idx[p_num] = p_path
-                    if part_done_cb is not None:
-                        try:
-                            part_done_cb(p_num, parts, p_path.name, int(res["part_rows"]), float(res["elapsed"]))
-                        except Exception:
-                            pass
-            return [results_by_idx[i] for i in sorted(results_by_idx)]
-        finally:
-            for pq in tmp_parquets:
-                _safe_unlink(pq)
-
     written: list[Path] = []
     for idx in range(parts):
         chunk = df.iloc[idx * max_rows : (idx + 1) * max_rows]
@@ -954,54 +876,6 @@ def _write_polars_csv_split(pl_df, out_csv: Path, max_rows: int = EXCEL_SAFE_SPL
             _safe_unlink(tmp_path)
         return [out_csv]
     parts = math.ceil(total / max_rows)
-    # 多分卷时通过独立进程池真正多核并行写 XLSX（绕开 Python GIL 与单核 ZIP 压缩瓶颈）
-    if parts >= 2 and parallel_workers >= 2 and _can_spawn_child_pool():
-        import multiprocessing
-        from concurrent.futures import ProcessPoolExecutor, as_completed
-
-        specs: list[dict[str, Any]] = []
-        tmp_parquets: list[Path] = []
-        try:
-            for p_idx in range(parts):
-                chunk = pl_df.slice(p_idx * max_rows, max_rows)
-                target_p = out_xlsx.with_name(f"{out_xlsx.stem}-{p_idx + 1}{out_xlsx.suffix}")
-                slice_pq = out_xlsx.parent / f".{target_p.name}.{os.getpid()}.slice.parquet"
-                chunk.write_parquet(slice_pq, compression="lz4")
-                tmp_parquets.append(slice_pq)
-                specs.append({
-                    "slice_parquet": str(slice_pq),
-                    "target_p": str(target_p),
-                    "sheet_name": sheet_name,
-                    "headers": headers,
-                    "col_widths": col_widths,
-                    "short_id_cols": sorted(short_id_cols),
-                    "pure_date_cols": sorted(pure_date_cols),
-                    "part_idx": p_idx + 1,
-                })
-            if part_progress_cb is not None:
-                try:
-                    part_progress_cb(1, parts, f"{out_xlsx.stem}-1~{parts}{out_xlsx.suffix}")
-                except Exception:
-                    pass
-            results_by_idx: dict[int, Path] = {}
-            ctx = multiprocessing.get_context("spawn")
-            with ProcessPoolExecutor(max_workers=min(parts, parallel_workers), mp_context=ctx) as pool:
-                futs = {pool.submit(_write_polars_xlsx_part_worker, sp): sp for sp in specs}
-                for fut in as_completed(futs):
-                    res = fut.result()
-                    p_num = int(res["part_idx"])
-                    p_path = Path(res["target_p"])
-                    results_by_idx[p_num] = p_path
-                    if part_done_cb is not None:
-                        try:
-                            part_done_cb(p_num, parts, p_path.name, int(res["part_rows"]), float(res["elapsed"]))
-                        except Exception:
-                            pass
-            return [results_by_idx[i] for i in sorted(results_by_idx)]
-        finally:
-            for pq in tmp_parquets:
-                _safe_unlink(pq)
-
     written: list[Path] = []
     for idx in range(parts):
         chunk = pl_df.slice(idx * max_rows, max_rows)
@@ -1163,13 +1037,16 @@ def _clean_polars_delivery_frame(pl_df, *, fraud_wbs: set[str], late_wbs: set[st
                 .alias(c)
             )
             continue
-        # Numeric text columns
+        # Numeric text columns (keep as real Float64 numeric so Excel stores regular numbers, not text!)
         sample_vals = [
             str(v).strip().lstrip("'").strip()
             for v in sample_df[c].to_list()
             if v is not None and str(v).strip().lstrip("'").strip() not in ("", "nan", "None", "null")
         ]
-        if sample_vals and all(_NUM_STR_RE.match(v) for v in sample_vals):
+        is_money_hint = any(k in c for k in ("金额", "费用", "补贴", "奖励", "扣款", "收入", "单价", "提成", "配送费"))
+        if (sample_vals and all(_NUM_STR_RE.match(v) for v in sample_vals)) or (
+            is_money_hint and sample_vals and any(_NUM_STR_RE.match(v) for v in sample_vals)
+        ):
             num_expr = (
                 pl.col(c)
                 .cast(pl.Utf8)
@@ -1177,13 +1054,10 @@ def _clean_polars_delivery_frame(pl_df, *, fraud_wbs: set[str], late_wbs: set[st
                 .str.strip_chars(" \t\r\n'\"")
                 .cast(pl.Float64, strict=False)
             )
-            # Emit clean integer when fractional part is 0, else clean float
             clean_exprs.append(
                 pl.when(num_expr.is_null() | num_expr.is_nan())
-                .then(pl.lit(""))
-                .when((num_expr % 1) == 0)
-                .then(num_expr.cast(pl.Int64).cast(pl.Utf8))
-                .otherwise(num_expr.round(6).cast(pl.Utf8))
+                .then(None)
+                .otherwise(num_expr.round(6))
                 .alias(c)
             )
 
@@ -1724,6 +1598,32 @@ def export_cleaned_waybills_csv(
         if fraud_wbs:
             pl_df = pl_df.filter(~pl.col("__wb_norm").is_in(list(fraud_wbs)))
         pl_df = pl_df.unique(subset=["__wb_norm"], keep="first", maintain_order=True).drop("__wb_norm")
+
+    # Clean ID columns: remove leading `'` / quotes / trailing `.0`.
+    # For CSV output (Option A), wrap 15+ digit IDs as `="..."` so Excel/WPS opens them
+    # as pure text without `'` and without scientific-notation precision loss.
+    is_csv_out = out_csv.suffix.lower() != ".xlsx"
+    id_clean_exprs = []
+    for col in pl_df.columns:
+        if _is_id_col(str(col)):
+            clean_id = (
+                pl.col(col)
+                .cast(pl.Utf8)
+                .fill_null("")
+                .str.strip_chars(" \t\r\n'\"")
+                .str.replace(r"\.0+$", "")
+            )
+            if is_csv_out:
+                id_clean_exprs.append(
+                    pl.when(clean_id.str.contains(r"^\d{15,}$"))
+                    .then(pl.concat_str([pl.lit('="'), clean_id, pl.lit('"')]))
+                    .otherwise(clean_id)
+                    .alias(col)
+                )
+            else:
+                id_clean_exprs.append(clean_id.alias(col))
+    if id_clean_exprs:
+        pl_df = pl_df.with_columns(id_clean_exprs)
 
     if out_csv.suffix.lower() == ".xlsx":
         _write_xlsx_split_polars(pl_df, out_csv, "整月运单详情")

@@ -360,6 +360,54 @@ class TestFulltimePerformanceOptimizations(unittest.TestCase):
             self.assertEqual(ws1.cell(2, 3).font.name, "微软雅黑")
             wb1.close()
 
+    def test_delivery_amount_is_numeric_and_waybill_csv_wraps_long_ids(self):
+        from fulltime_audit_backup import (
+            _export_cleaned_delivery_bill_from_csv_paths,
+            export_cleaned_waybills_csv,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            # 1) 配送单 CSV -> XLSX：金额列必须是常规数值（float/int），不是文本
+            raw_deliv_csv = td_p / "raw_deliv.csv"
+            raw_deliv_csv.write_text(
+                "运单号,骑手ID,团队名称,详情,金额,基础配送费\n"
+                "'4331243154553253765,1001,测试站（A）,完成单,'12.50,8\n"
+                "'4331243154553253766,1002,测试站（A）,完成单,6.00,'5.25\n",
+                encoding="utf-8-sig",
+            )
+            out_deliv_xlsx = td_p / "12月配送单1227.xlsx"
+            stats = _export_cleaned_delivery_bill_from_csv_paths([raw_deliv_csv], out_deliv_xlsx)
+            self.assertEqual(stats["total_rows"], 2)
+            wb = openpyxl.load_workbook(out_deliv_xlsx, data_only=False)
+            ws = wb.active
+            self.assertEqual(ws.cell(2, 1).value, "4331243154553253765")
+            self.assertIsInstance(ws.cell(2, 5).value, (int, float))
+            self.assertAlmostEqual(ws.cell(2, 5).value, 12.5, places=2)
+            self.assertIsInstance(ws.cell(2, 6).value, (int, float))
+            self.assertAlmostEqual(ws.cell(2, 6).value, 8.0, places=2)
+            self.assertAlmostEqual(ws.cell(3, 6).value, 5.25, places=2)
+            wb.close()
+
+            # 2) 运单详情 CSV（方案A）：移除前导 '，15位以上长ID写为 ="..."，短ID保持纯数字无 '
+            wb_df = pd.DataFrame([
+                {"运单id": "'4331243154553253765", "订单号": "'8023756238123456789", "骑手id": "'1020001234", "站点名称": "测试站（A）"},
+            ])
+            out_wb_csv = td_p / "12月运单详情1227.csv"
+            cnt = export_cleaned_waybills_csv(
+                owner="super",
+                city="宁波",
+                start="2026-12-01",
+                end="2026-12-31",
+                out_csv=out_wb_csv,
+                waybill_df=wb_df,
+            )
+            self.assertEqual(cnt, 1)
+            csv_text = out_wb_csv.read_text(encoding="utf-8-sig")
+            self.assertNotIn("'4331243154553253765", csv_text)
+            self.assertIn('=""4331243154553253765""', csv_text)
+            self.assertIn(",1020001234,", csv_text)
+
 
 if __name__ == "__main__":
     unittest.main()
