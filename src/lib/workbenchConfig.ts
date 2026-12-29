@@ -190,6 +190,7 @@ export const DATASET_CONFIG_CATALOG: DatasetCatalogItem[] = [
   { id: 'detail_reviews', category: 'xiaoxiang', categoryLabel: '小象灯塔', scopeTag: '全城·日期', defaultTitle: '配送评价明细', defaultDesc: '订单客户星级评价与好差评标签表' },
   { id: 'rider_order_detail', category: 'xiaoxiang', categoryLabel: '小象灯塔', scopeTag: '全城·日期', defaultTitle: '骑手订单明细', defaultDesc: '灯塔周通知【商配送】骑手订单明细附件按数据日期区间合并' },
   { id: 'xiaoxiang_attendance_detail', category: 'xiaoxiang', categoryLabel: '小象灯塔', scopeTag: '全城·日期', defaultTitle: '骑手出勤明细', defaultDesc: '灯塔「合作商数据下发」通知骑手出勤明细附件按数据日期区间合并' },
+  { id: 'xiaoxiang_penalty_detail', category: 'xiaoxiang', categoryLabel: '小象灯塔', scopeTag: '全城·日期', defaultTitle: '扣罚明细', defaultDesc: '灯塔违规扣罚明细按违规日期区间导出并按专送样式统一排版' },
 
   // 风神/蓝橙专项成品生成项
   { id: 'payment_binding', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '生成·按月', defaultTitle: '支付绑定', defaultDesc: '自动关联风神收薪绑定与新蓝橙、发薪档案，输出支付绑定及多城汇总' },

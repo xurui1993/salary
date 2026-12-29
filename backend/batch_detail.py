@@ -13,6 +13,12 @@ from openpyxl import Workbook, load_workbook
 
 import workbook_policy  # noqa: F401  安装统一 ZIP 压缩策略
 from download_archive import archive_component
+from delivery_fee_detail import (
+    SINGLE_TEAM_EXPORT_CAP,
+    find_truncated_teams,
+    merge_detail_csvs,
+    split_date_range,
+)
 from fengshen_bill import AuthenticationRequired, BillCollectionError, atomic_json
 from fengshen_http import HttpTransportError
 from fengshen_http_riders import DETAIL_DIRECT_EXPORT, detail_coverage_gap
@@ -343,6 +349,30 @@ def _split(combined, scopes, root):
         raise
 
 
+def _download_detail_period(client, target, body, start, end, batch_dir, suffix):
+    """Download rider_detail via XTOP direct export, bisecting date range if any team hits 2000-row cap."""
+    req_body = {**body, "startAt": start, "endAt": end}
+    client.download_request("POST", DETAIL_DIRECT_EXPORT, target, body={"params": {"param": req_body}})
+    truncated = find_truncated_teams(target, SINGLE_TEAM_EXPORT_CAP)
+    if not truncated:
+        return target
+    halves = split_date_range(start, end)
+    if halves is None:
+        raise BillCollectionError(
+            f"骑手数据明细单日（{start}）仍有站点达到 {SINGLE_TEAM_EXPORT_CAP} 行截断上限，已停止发布"
+        )
+    _cleanup([target])
+    (left_start, left_end), (right_start, right_end) = halves
+    left_target = batch_dir / f"骑手数据明细_分段_{left_start}_{left_end}_{suffix}_L.csv"
+    right_target = batch_dir / f"骑手数据明细_分段_{right_start}_{right_end}_{suffix}_R.csv"
+    try:
+        _download_detail_period(client, left_target, body, left_start, left_end, batch_dir, suffix + "_L")
+        _download_detail_period(client, right_target, body, right_start, right_end, batch_dir, suffix + "_R")
+        return merge_detail_csvs([left_target, right_target], target)
+    finally:
+        _cleanup([left_target, right_target])
+
+
 def _export_group(client, collector, group, scopes, root, suffix, fields=None):
     primary = group[0]
     combined = {}
@@ -356,7 +386,7 @@ def _export_group(client, collector, group, scopes, root, suffix, fields=None):
     target = batch_dir / f"骑手数据明细_全城市_{primary.start}_{primary.end}_{suffix}.csv"
     client.select_city(primary.agency_id)
     try:
-        client.download_request("POST", DETAIL_DIRECT_EXPORT, target, body=body)
+        _download_detail_period(client, target, body, primary.start, primary.end, batch_dir, suffix)
         info = validate_document(target, "rider_detail", primary, combined)
         gap = detail_coverage_gap(info, primary)
         if gap is not None and gap > 3:
@@ -366,8 +396,10 @@ def _export_group(client, collector, group, scopes, root, suffix, fields=None):
             raise BillCollectionError(f"平台在 {primary.start} 至 {primary.end} 没有骑手明细数据；未生成批量文件")
         subset = {plan.city: scopes[plan.city] for plan in group}
         return _split(target, subset, root), target, info
-    except HttpTransportError as exc:
-        if "HTTP 400" in str(exc) and len(group) > 1:
+    except (HttpTransportError, BillCollectionError) as exc:
+        if (not isinstance(exc, AuthenticationRequired)
+                and ("HTTP 400" in str(exc) or "平台拒绝导出" in str(exc))
+                and len(group) > 1):
             middle = len(group) // 2
             left_paths, left_target, left_info = _export_group(
                 client, collector, group[:middle], scopes, root, suffix + "_1", fields)
@@ -382,7 +414,7 @@ def _export_group(client, collector, group, scopes, root, suffix, fields=None):
 
 
 def collect_batch_detail(client, collector, plans, root, log, cancelled, account_paths=None,
-                         rider_info_paths=None, failed_cities=None):
+                         rider_info_paths=None, failed_cities=None, skip_detail=False):
     """Return {(city, month): split path}; isolate single-city failures when failed_cities is provided."""
     if not plans:
         return {}
@@ -441,6 +473,12 @@ def collect_batch_detail(client, collector, plans, root, log, cancelled, account
             return {}
         infos = _collect_rider_info(client, collector, active_plans, scopes, root, log)
         info_written = list(infos.values())
+        if skip_detail:
+            if account_paths is not None:
+                account_paths.update({(city, month): path for city, path in accounts.items()})
+            if rider_info_paths is not None:
+                rider_info_paths.update({(city, month): path for city, path in infos.items()})
+            return {}
         groups = _groups(active_plans, scopes)
         fields = collector._fields()
         for index, group in enumerate(groups, 1):

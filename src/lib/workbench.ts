@@ -332,7 +332,7 @@ export const BUILTIN_DOWNLOAD_SCENARIOS: BuiltinScenarioPreset[] = [
 export function inferDatasetSystemTag(datasetId: string, mode?: string): '风神' | '新蓝橙' | '商翼' | '小象灯塔' | '灯塔' {
   if (mode === 'xiaoxiang') return '灯塔';
   const normalized = (datasetId || '').toLowerCase();
-  if (normalized === 'rider_daily' || normalized === 'rider_archive' || normalized === 'detail_orders' || normalized === 'detail_kesu' || normalized === 'detail_reviews' || normalized === 'rider_order_detail' || normalized === 'xiaoxiang_attendance_detail' || normalized === 'xiaoxiang_activity_site' || normalized === 'xiaoxiang_activity_person') return '灯塔';
+  if (normalized === 'rider_daily' || normalized === 'rider_archive' || normalized === 'detail_orders' || normalized === 'detail_kesu' || normalized === 'detail_reviews' || normalized === 'rider_order_detail' || normalized === 'xiaoxiang_attendance_detail' || normalized === 'xiaoxiang_penalty_detail' || normalized === 'xiaoxiang_activity_site' || normalized === 'xiaoxiang_activity_person') return '灯塔';
   if (normalized.includes('shangyi') || normalized.includes('baize')) return '商翼';
   if (normalized.startsWith('lcmdr_') || normalized === 'abnormal_riders' || normalized === 'part_price' || normalized === 'rider_profile') {
     return '新蓝橙';
@@ -1216,6 +1216,12 @@ const DATASET_CARD_META_MAP: Record<string, Omit<DatasetCardMeta, 'id'>> = {
     scopeTag: '全城·日期',
     tone: 'lighthouse',
     desc: '灯塔「合作商数据下发」通知骑手出勤明细附件按数据日期区间合并',
+  },
+  xiaoxiang_penalty_detail: {
+    title: '扣罚明细',
+    scopeTag: '全城·日期',
+    tone: 'lighthouse',
+    desc: '灯塔违规扣罚明细按违规日期区间导出并按专送样式统一排版',
   },
   xiaoxiang_activity_site: {
     title: '平台活动站维度',

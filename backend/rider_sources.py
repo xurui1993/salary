@@ -27,11 +27,11 @@ PAGES = {
 NAMES = {'rider_info':'骑手信息', 'rider_detail':'骑手数据明细', 'receive_account':'收薪账户'}
 QUERIES = {
     'rider_info':'https://app2-edu.ele.me/kunkka-svr/ehr/staff/knight/list',
-    'rider_detail':'https://httpizza.ele.me/lpd_soc.dashboard/apollo/carrier_driver/analysis/index',
+    'rider_detail':'https://httpizza.ele.me/xtop/xtop.metrics.owl.carrierDriver.analysis.index/1.0',
     'receive_account':'https://httpizza.ele.me/lpd.meepo.mgmt/payment/queryReceiveAccount',
 }
-DETAIL_EXPORT = 'https://httpizza.ele.me/lpd_soc.dashboard/apollo/carrier_driver/analysis/asyncExport'
-DETAIL_LIST_QUERY = 'https://httpizza.ele.me/lpd_soc.dashboard/apollo/v1.0/export/list/page'
+DETAIL_EXPORT = 'https://httpizza.ele.me/xtop/xtop.metrics.owl.carrierDriver.analysis.asyncExport/1.0'
+DETAIL_LIST_QUERY = 'https://httpizza.ele.me/xtop/xtop.metrics.owl.export.list.page/1.0'
 TEAMS_URL = 'https://httpizza.ele.me/xtop/xtop.lpd.intelligentConfig.getTeamsAll/1.0'
 EXPORT_VERIFICATION_CHECK = 'https://app2-edu.ele.me/kunkka-svr/exportStaff/needCheck'
 HEADERS = {
@@ -44,7 +44,11 @@ DOWNLOAD_ORDER = ('rider_detail', 'receive_account', 'rider_info')
 
 def detail_task_id(payload):
     check_response_payload(payload)
-    data = payload.get('data', payload.get('result'))
+    result = payload.get('result') if isinstance(payload, dict) else None
+    if isinstance(result, dict) and 'data' in result:
+        data = result.get('data')
+    else:
+        data = payload.get('data', result) if isinstance(payload, dict) else None
     if isinstance(data, dict):
         if set(data) == {'code', 'message'} and type(data['code']) is int and data['code'] == 1 and isinstance(data['message'], str):
             return None

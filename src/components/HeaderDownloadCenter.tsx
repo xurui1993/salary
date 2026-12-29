@@ -100,6 +100,7 @@ const DATASET_NAMES: Record<string, string> = {
   rider_daily: '骑手日数据',
   rider_order_detail: '配送单明细',
   xiaoxiang_attendance_detail: '考勤明细',
+  xiaoxiang_penalty_detail: '扣罚明细',
   xiaoxiang_activity_site: '活动站维度',
   xiaoxiang_activity_person: '活动人维度',
 };

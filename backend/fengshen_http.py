@@ -4,6 +4,7 @@ Only observed endpoints are allowed. Export requests are sent once and have a
 durable local receipt before transmission. Authentication is restored from the
 existing user-bound encrypted vault; SMS authentication is a separate adapter.
 """
+import base64
 import json
 import re
 import threading
@@ -30,12 +31,12 @@ AGENCIES_URL = SESSION_ROOT + "switchableAgency"
 SWITCH_URL = SESSION_ROOT + "switchAgency"
 RECEIVE_QUERY = "https://httpizza.ele.me/lpd.meepo.mgmt/payment/queryReceiveAccount"
 RECEIVE_EXPORT = "https://httpizza.ele.me/lpd.meepo.mgmt/payment/exportReceiveAccount"
-DETAIL_QUERY = "https://httpizza.ele.me/lpd_soc.dashboard/apollo/carrier_driver/analysis/index"
-DETAIL_LIST = "https://httpizza.ele.me/lpd_soc.dashboard/apollo/v1.0/export/list/page"
-DETAIL_EXPORT = "https://httpizza.ele.me/lpd_soc.dashboard/apollo/carrier_driver/analysis/asyncExport"
-DETAIL_OSS = "https://httpizza.ele.me/lpd_soc.dashboard/apollo/v1.0/export/list/oss"
-DETAIL_SWITCH = "https://httpizza.ele.me/lpd_soc.dashboard/apollo/v1.0/front/rollBack/switch"
-INDICATORS = "https://httpizza.ele.me/lpd_soc.dashboard/apollo/indicator/aeolus/indicators"
+DETAIL_QUERY = "https://httpizza.ele.me/xtop/xtop.metrics.owl.carrierDriver.analysis.index/1.0"
+DETAIL_LIST = "https://httpizza.ele.me/xtop/xtop.metrics.owl.export.list.page/1.0"
+DETAIL_EXPORT = "https://httpizza.ele.me/xtop/xtop.metrics.owl.carrierDriver.analysis.asyncExport/1.0"
+DETAIL_OSS = "https://httpizza.ele.me/xtop/xtop.metrics.owl.export.list.oss/1.0"
+DETAIL_SWITCH = "https://httpizza.ele.me/xtop/xtop.metrics.owl.front.rollBack.switch/1.0"
+INDICATORS = "https://httpizza.ele.me/xtop/xtop.metrics.owl.indicator.aeolus.getIndicators/1.0"
 TEAMS_URL = "https://httpizza.ele.me/xtop/xtop.lpd.intelligentConfig.getTeamsAll/1.0"
 INFO_QUERY = "https://app2-edu.ele.me/kunkka-svr/ehr/staff/knight/list"
 INFO_EXPORT = "https://app2-edu.ele.me/kunkka-svr/ehr/staff/download"
@@ -48,8 +49,8 @@ API_METHODS = {
     MONTHLY_QUERY_URL: "POST", MONTHLY_EXPORT_URL: "POST",
     QUERY_URL: "POST", TASKS_URL: "POST", TASK_URL: "POST",
     EXPORT_URL: "POST", VIOLATIONS_URL: "POST", ENUMERATE_URL: "POST",
-    RECEIVE_QUERY: "GET", DETAIL_QUERY: "GET", DETAIL_LIST: "GET", DETAIL_EXPORT: "POST",
-    DETAIL_OSS: "POST", DETAIL_SWITCH: "GET", INDICATORS: "POST", TEAMS_URL: "POST",
+    RECEIVE_QUERY: "GET", DETAIL_QUERY: "POST", DETAIL_LIST: "POST", DETAIL_EXPORT: "POST",
+    DETAIL_OSS: "POST", DETAIL_SWITCH: "POST", INDICATORS: "POST", TEAMS_URL: "POST",
     INFO_QUERY: "GET", INFO_CHECK: "GET", INFO_SEND: "POST",
     GOODS_RENT_URL: "POST",
     INVITE_AUTH:'GET',INVITE_TEAMS:'GET',INVITE_QUERY:'GET',GRAY_URL:'POST',ATTENDANCE_EXPORT:'POST',
@@ -60,7 +61,7 @@ READ_ONLY_URLS = frozenset({AGENCIES_URL, DAILY_QUERY_URL, MONTHLY_QUERY_URL, QU
                           RECEIVE_QUERY, DETAIL_QUERY, DETAIL_LIST, DETAIL_OSS, DETAIL_SWITCH, INDICATORS,
                           TEAMS_URL, INFO_QUERY, INFO_CHECK, GOODS_RENT_URL, ENUMERATE_URL,
                           INVITE_AUTH,INVITE_TEAMS,INVITE_QUERY,GRAY_URL})
-DETAIL_DIRECT_EXPORT = "https://httpizza.ele.me/lpd_soc.dashboard/apollo/carrier_driver/analysis/pizza/export"
+DETAIL_DIRECT_EXPORT = "https://httpizza.ele.me/xtop/xtop.metrics.owl.carrierDriver.analysis.pizza.export/1.0"
 FILE_METHODS = {DAILY_DOWNLOAD_URL: "GET", RECEIVE_EXPORT: "GET", INFO_EXPORT: "POST",
                 DETAIL_DIRECT_EXPORT: "POST"}
 MAX_JSON = 4 * 1024 * 1024
@@ -441,6 +442,39 @@ class FengshenHttpClient:
                             raise HttpTransportRetryable(message, "downloading", "unknown")
                         raise HttpTransportError(message, "downloading", "submitted")
                     if "json" in response.headers.get("Content-Type", "").lower():
+                        if authenticated and (parsed.scheme + "://" + parsed.netloc + parsed.path) == DETAIL_DIRECT_EXPORT:
+                            try:
+                                payload = json.loads(self._bounded_body(response, MAX_FILE))
+                            except (ValueError, UnicodeError):
+                                raise HttpTransportError("平台同步导出返回格式异常", "downloading", "submitted") from None
+                            check_response_payload(payload)
+                            result_obj = payload.get("result") if isinstance(payload, dict) else None
+                            data_obj = result_obj.get("data") if isinstance(result_obj, dict) and "data" in result_obj else (
+                                payload.get("data") if isinstance(payload, dict) else None
+                            )
+                            raw_bytes = data_obj.get("bytes") if isinstance(data_obj, dict) else None
+                            if isinstance(raw_bytes, str):
+                                text = raw_bytes.strip()
+                                if "base64," in text:
+                                    text = text.split("base64,", 1)[1]
+                                text = re.sub(r"\s+", "", text).replace("-", "+").replace("_", "/")
+                                text += "=" * (-len(text) % 4)
+                                try:
+                                    decoded = base64.b64decode(text)
+                                except ValueError:
+                                    raise HttpTransportError("平台同步导出文件内容解码失败", "downloading", "submitted") from None
+                            elif isinstance(raw_bytes, list) and all(isinstance(b, int) and 0 <= b <= 255 for b in raw_bytes):
+                                decoded = bytes(raw_bytes)
+                            else:
+                                raise HttpTransportRetryable("平台同步导出未返回有效文件内容", "downloading", "unknown")
+                            if not decoded:
+                                raise HttpTransportError("平台返回了空文件", "downloading", "submitted")
+                            if len(decoded) > MAX_FILE:
+                                raise HttpTransportError("平台文件超过大小限制", "downloading", "submitted")
+                            with temporary.open("xb") as output:
+                                output.write(decoded)
+                            temporary.rename(target)
+                            return target
                         raise HttpTransportRetryable("平台未返回文件，请检查导出权限或验证码",
                                                      "downloading", "unknown")
                     size = 0

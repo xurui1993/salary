@@ -546,28 +546,19 @@ def start_xiaoxiang_download(folder, state, manager):
                 'files': [],
             }
     else:
-        from baize_accounts import snapshot as baize_snapshot
-        account = baize_snapshot(force=True)
+        from baize_accounts import snapshot_for_type as baize_snapshot_for_type
+        account = baize_snapshot_for_type('xiaoxiang', force=True)
         state['baize_account'] = account
-        if account.get('state') not in (None, 'ready') or account.get('account_type') != 'xiaoxiang':
-            def account_log(text):
-                entries = state.setdefault('execution_logs', [])
-                if not entries or entries[-1].get('text') != text:
-                    entries.append({'text': text, 'level': 'INFO'})
-            from account_autoswitch import AccountSwitchError, ensure_account
-            try:
-                account = ensure_account('baize', 'xiaoxiang', log=account_log)
-            except AccountSwitchError as exc:
-                state['status'] = 'waiting_materials'
-                state['pause_reason'] = str(exc)
-                state['auth_required'] = {'source': 'baize', 'account_type': 'xiaoxiang',
-                                          'message': str(exc)}
-                state['baize_account'] = account
-                save(folder, state)
-                return
-            state['baize_account'] = account
-            state.pop('auth_required', None)
+        if account.get('state') != 'ready' or account.get('account_type') != 'xiaoxiang':
+            reason = account.get('message') or '商翼（小象超市）尚未登录或会话已失效，请在系统连接中登录后重试'
+            state['status'] = 'waiting_materials'
+            state['pause_reason'] = reason
+            state['auth_required'] = {'source': 'baize', 'account_type': 'xiaoxiang',
+                                      'message': reason}
             save(folder, state)
+            return
+        state.pop('auth_required', None)
+        save(folder, state)
     try:
         first, last = date.fromisoformat(plan['start']), date.fromisoformat(plan['end'])
     except (KeyError, TypeError, ValueError):
@@ -596,6 +587,7 @@ def start_xiaoxiang_download(folder, state, manager):
                                       'task_kind': 'payroll_source'}))
     if not state.get('skip_baize'):
         configs.append(('baize_employees', {'cities': [ALL_CITIES], 'datasets': ['baize_employees'],
+                                            'baize_account_type': 'xiaoxiang',
                                             'start': datetime.now(SHANGHAI).date().isoformat(),
                                             'end': datetime.now(SHANGHAI).date().isoformat()}))
     for index, (dataset, payload) in enumerate(configs):
@@ -641,29 +633,19 @@ def start_download(folder, state, manager):
         save(folder, state)
         return
     if 'payment_binding' in config['datasets']:
-        from baize_accounts import snapshot as baize_snapshot
-        account = baize_snapshot(force=True)
+        from baize_accounts import snapshot_for_type as baize_snapshot_for_type
+        account = baize_snapshot_for_type('shanggou', force=True)
         state['baize_account'] = account
         state.pop('auth_required', None)
-        if account.get('state') not in (None, 'ready') or account.get('account_type') != 'shanggou':
-            def account_log(text):
-                entries = state.setdefault('execution_logs', [])
-                if not entries or entries[-1].get('text') != text:
-                    entries.append({'text': text, 'level': 'INFO'})
-            from account_autoswitch import AccountSwitchError, ensure_account
-            try:
-                account = ensure_account('baize', 'shanggou', log=account_log)
-            except AccountSwitchError as exc:
-                state['status'] = 'waiting_materials'
-                state['pause_reason'] = str(exc)
-                state['auth_required'] = {'source': 'baize', 'account_type': 'shanggou',
-                                          'message': str(exc)}
-                state['baize_account'] = account
-                save(folder, state)
-                return
-            state['baize_account'] = account
-            state.pop('auth_required', None)
+        if account.get('state') != 'ready' or account.get('account_type') != 'shanggou':
+            reason = account.get('message') or '商翼（闪购）尚未登录或会话已失效，请在系统连接中登录后重试'
+            state['status'] = 'waiting_materials'
+            state['pause_reason'] = reason
+            state['auth_required'] = {'source': 'baize', 'account_type': 'shanggou',
+                                      'message': reason}
             save(folder, state)
+            return
+        save(folder, state)
     # Payroll needs this city; standalone Blue Orange retains its full export policy.
     config.pop('lanorange_full_delivery', None)
     config['lanorange_by_city'] = True
@@ -1615,7 +1597,8 @@ def retry_preparation(key: str, request: Request):
         for run_id, kinds in selected.items():
             run = manager.get_run(owner, run_id)
             from auth_preflight import gate_datasets
-            gate_datasets(run['datasets'])
+            baize_type = 'xiaoxiang' if state.get('mode') == 'xiaoxiang' and 'baize_employees' in run['datasets'] else run.get('baize_account_type')
+            gate_datasets(run['datasets'], baize_account_type=baize_type)
             # Include failed prerequisites of binding generation as well as the public target.
             items = [{k: item[k] for k in ('city', 'dataset', 'start', 'end')} for item in run['items'] if item['status'] != 'success']
             retry = _call(lambda: manager.retry(owner, run_id, items, 'payroll_retry_' + uuid.uuid4().hex))

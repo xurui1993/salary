@@ -308,21 +308,17 @@ class BindingSources:
 
     def employees(self):
         if 'baize' in self.results: return self.results['baize']
-        if self.required_account_type:
-            from account_autoswitch import AccountSwitchError, ensure_account
-            try:
-                ensure_account(
-                    'baize',
-                    self.required_account_type,
-                    log=self.log,
-                    cancelled=self.cancelled,
-                    ignore_run_id=self.ignore_run_id,
-                )
-            except AccountSwitchError as exc:
-                raise BillCollectionError(str(exc)) from None
         is_xiaoxiang_account = self.required_account_type == 'xiaoxiang'
         region = '小象超市' if is_xiaoxiang_account else None
-        with authenticated('baize', self.log, self.cancelled) as session:
+        if self.required_account_type in ('xiaoxiang', 'shanggou'):
+            import baize_accounts
+            session, slot_info = baize_accounts.open_session_for_type(self.required_account_type)
+            account_label = slot_info.get('account_label') or slot_info.get('organization') or self.required_account_type
+            type_label = baize_accounts.TYPE_LABELS.get(self.required_account_type, self.required_account_type)
+            self.log(f'[账号] 已独立直连{type_label}「{account_label}」')
+        else:
+            session = authenticated('baize', self.log, self.cancelled)
+        with session:
             user = identity('baize', session).get('user', {})
             merchant = user.get('userRelateId')
             if not isinstance(merchant, (str, int)) or not str(merchant).isdigit():
@@ -337,19 +333,19 @@ class BindingSources:
                     raise BillCollectionError('白泽区域目录未确认，未提交导出')
                 matches = [row for row in groups
                            if isinstance(row, dict) and str(row.get('groupName') or '').strip() == region]
-                if len(matches) == 1:
-                    group_id = str(matches[0].get('id') or '').strip()
-                    if not group_id.isdigit():
-                        raise BillCollectionError('白泽小象超市区域编号无效，未提交导出')
-                    params = {**params, 'groupId': group_id}
-                    scope = region
-                    label = f'区域“{region}”员工资料，其他筛选为空'
-                elif matches:
-                    self.log(f'[提示] 白泽有 {len(matches)} 个“{region}”区域，无法唯一确定范围，按全量员工导出')
-                else:
-                    self.log(f'[提示] 当前白泽账号无“{region}”区域，按全量员工导出')
+                if len(matches) != 1:
+                    raise BillCollectionError(
+                        f'商翼（小象超市）账号下未匹配到唯一的“{region}”区域（当前匹配 {len(matches)} 个），已停止导出，未回退全量'
+                    )
+                group_id = str(matches[0].get('id') or '').strip()
+                if not group_id.isdigit():
+                    raise BillCollectionError('白泽小象超市区域编号无效，未提交导出')
+                params = {**params, 'groupId': group_id}
+                scope = region
+                label = f'区域“{region}”员工资料，其他筛选为空'
             file = self.root / 'baize' / 'merchantFreelancer_白泽全量.xlsx'
-            cache_dir = SHARED_CACHE_ROOT / 'baize' / f'{merchant}_{group_id or "all"}'
+            cache_type = self.required_account_type or 'default'
+            cache_dir = SHARED_CACHE_ROOT / 'baize' / f'{cache_type}_{merchant}_{group_id or "all"}'
             cached = (
                 _load_shared_cache(cache_dir, 'merchantFreelancer_白泽全量.xlsx', params, SHARED_CACHE_TTL_SECONDS)
                 if (self.use_shared_cache and not self.force_refresh)
@@ -372,6 +368,8 @@ class BindingSources:
             if cached is None:
                 _save_shared_cache(cache_dir, 'merchantFreelancer_白泽全量.xlsx', file, params)
             manifest = {**proof, 'status': 'success', 'scope': scope, 'transport': 'http'}
+            if self.required_account_type:
+                manifest['account_type'] = self.required_account_type
             if group_id:
                 manifest.update(region=region, group_id=group_id)
             atomic_json(file.parent / 'manifest.json', manifest)

@@ -201,7 +201,7 @@ async def create(request: Request):
             raise HTTPException(400, "下载参数无效，请检查城市、资料类型和日期") from None
         raise HTTPException(500, "下载参数校验未完成，请稍后重试") from None
     from auth_preflight import gate_datasets
-    gate_datasets(config['datasets'])
+    gate_datasets(config['datasets'], baize_account_type=config.get('baize_account_type'))
     result = _call(lambda: get_manager().create(owner, config, request_id=request_id))
     _invalidate_task_center_cache()
     audit_event(user, "download.create", result["id"])
@@ -258,7 +258,7 @@ async def retry(run_id: str, request: Request):
     request_id = _request_id(payload)
     original = _call(lambda: get_manager().get_run(owner, run_id))
     from auth_preflight import gate_datasets
-    gate_datasets(original['datasets'])
+    gate_datasets(original['datasets'], baize_account_type=original.get('baize_account_type'))
     result = _call(lambda: get_manager().retry(owner, run_id, payload["items"], request_id, actor_owner=user["owner"],
                                               allow_shared_result=user["role"] == "admin"))
     _invalidate_task_center_cache()

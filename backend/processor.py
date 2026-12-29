@@ -1703,6 +1703,13 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                             df_source['运单状态'] = waybill_status_series
 
                         df_source["状态"] = status_series
+                    else:
+                        if '日期' in df_source.columns:
+                            dates_parsed = safe_parse_date(df_source['日期'])
+                            is_weekend_series = dates_parsed.dt.dayofweek.isin([5, 6])
+                        else:
+                            is_weekend_series = pd.Series([False] * len(df_source), index=df_source.index)
+                        df_source["是否周末"] = np.where(is_weekend_series, "是", "否")
 
                     wb_col_name = find_wb_col(df_source.columns)
                     if wb_col_name:

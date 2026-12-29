@@ -9,6 +9,18 @@ from fastapi import HTTPException
 
 LABELS = {'fengshen': '风神', 'lanorange_mdr': '新蓝橙', 'baize': '商翼',
           'xiaoxiang': '灯塔'}
+BAIZE_TYPE_LABELS = {'xiaoxiang': '商翼（小象超市）', 'shanggou': '商翼（闪购）'}
+
+
+def baize_account_type_for_datasets(datasets, explicit=None):
+    if explicit in ('xiaoxiang', 'shanggou'):
+        return explicit
+    items = set(datasets or ())
+    if 'xiaoxiang_abnormal_followup' in items:
+        return 'xiaoxiang'
+    if 'payment_binding' in items or 'abnormal_followup' in items:
+        return 'shanggou'
+    return None
 
 
 def platforms_for_datasets(datasets):
@@ -32,11 +44,24 @@ def platforms_for_datasets(datasets):
     return platforms
 
 
-def probe(platforms, deep_xiaoxiang=False):
+def probe(platforms, deep_xiaoxiang=False, baize_account_type=None):
     from platform_auth_control import check
 
     def inspect(source):
         try:
+            if source == 'baize' and baize_account_type in ('xiaoxiang', 'shanggou'):
+                import baize_accounts
+                state = baize_accounts.snapshot_for_type(baize_account_type, force=False)
+                status = state.get('state')
+                ready = status == 'ready' and state.get('account_type') == baize_account_type
+                return {
+                    'source': source,
+                    'account_type': baize_account_type,
+                    'label': BAIZE_TYPE_LABELS[baize_account_type],
+                    'state': status,
+                    'ready': ready,
+                    'message': state.get('message', ''),
+                }
             state = check(source, deep=source == 'xiaoxiang' and deep_xiaoxiang)
             status = state.get('state')
             ready = status == 'ready' or (status == 'partial' and source == 'xiaoxiang' and not deep_xiaoxiang)
@@ -55,8 +80,8 @@ def probe(platforms, deep_xiaoxiang=False):
         return [f.result() for f in futures]
 
 
-def ensure_ready(platforms, deep_xiaoxiang=False):
-    entries = probe(platforms, deep_xiaoxiang)
+def ensure_ready(platforms, deep_xiaoxiang=False, baize_account_type=None):
+    entries = probe(platforms, deep_xiaoxiang, baize_account_type=baize_account_type)
     if any(not entry['ready'] for entry in entries):
         raise HTTPException(409, {'code': 'AUTH_PREFLIGHT_REQUIRED',
                                   'message': '请先完成涉及平台的登录认证，认证齐备后任务将自动继续',
@@ -64,7 +89,10 @@ def ensure_ready(platforms, deep_xiaoxiang=False):
     return entries
 
 
-def gate_datasets(datasets):
+def gate_datasets(datasets, baize_account_type=None):
     datasets = list(datasets or ())
     from download_service import RIDER_DAILY_DATASET
-    ensure_ready(platforms_for_datasets(datasets), deep_xiaoxiang=RIDER_DAILY_DATASET in datasets)
+    resolved_type = baize_account_type_for_datasets(datasets, explicit=baize_account_type)
+    ensure_ready(platforms_for_datasets(datasets),
+                 deep_xiaoxiang=RIDER_DAILY_DATASET in datasets,
+                 baize_account_type=resolved_type)

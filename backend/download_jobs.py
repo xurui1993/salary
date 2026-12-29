@@ -2160,6 +2160,7 @@ class DownloadManager:
             elif ds in (
                 'detail_orders',
                 'detail_kesu', 'detail_reviews', 'xiaoxiang_attendance_detail',
+                'xiaoxiang_penalty_detail',
                 'xiaoxiang_activity_site', 'xiaoxiang_activity_person',
             ):
                 lanes.add('xiaoxiang_lighthouse')
@@ -2169,8 +2170,11 @@ class DownloadManager:
                 lanes.add('lanorange_mdr_archive')
             elif ds.startswith('lcmdr_'):
                 lanes.add('lanorange_mdr')
+            elif ds == 'xiaoxiang_abnormal_followup':
+                lanes.add('xiaoxiang_abnormal_followup')
             elif ds == 'baize_employees':
-                lanes.add('baize')
+                baize_type = config.get('baize_account_type')
+                lanes.add(f'baize:{baize_type}' if baize_type in ('xiaoxiang', 'shanggou') else 'baize')
             elif ds in ('problem', 'fraud', 'delivery_waybill'):
                 lanes.add('fengshen_orders')
             elif ds == 'rider_detail':

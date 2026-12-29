@@ -51,6 +51,7 @@ DETAIL_DATASETS = (DETAIL_ORDERS_DATASET, DETAIL_KESU_DATASET, DETAIL_REVIEWS_DA
 RIDER_ARCHIVE_DATASET = "rider_archive"
 RIDER_ORDER_DETAIL_DATASET = "rider_order_detail"
 XIAOXIANG_ATTENDANCE_DATASET = "xiaoxiang_attendance_detail"
+XIAOXIANG_PENALTY_DATASET = "xiaoxiang_penalty_detail"
 ACTIVITY_SITE_DATASET = "xiaoxiang_activity_site"
 ACTIVITY_PERSON_DATASET = "xiaoxiang_activity_person"
 XIAOXIANG_ACTIVITY_DATASETS = (ACTIVITY_SITE_DATASET, ACTIVITY_PERSON_DATASET)
@@ -58,6 +59,7 @@ XIAOXIANG_SNAPSHOT = frozenset((RIDER_ARCHIVE_DATASET, *XIAOXIANG_ACTIVITY_DATAS
 XIAOXIANG_DATASETS = (RIDER_DAILY_DATASET,) + DETAIL_DATASETS
 XIAOXIANG_SELECTION = XIAOXIANG_DATASETS + (RIDER_ARCHIVE_DATASET,
                                             RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET,
+                                            XIAOXIANG_PENALTY_DATASET,
                                             *XIAOXIANG_ACTIVITY_DATASETS)
 XIAOXIANG_ALL_DATES_DAYS = 365
 DATASETS = {
@@ -67,6 +69,7 @@ DATASETS = {
     RIDER_ARCHIVE_DATASET: "骑手档案（小象灯塔）",
     RIDER_ORDER_DETAIL_DATASET: "骑手订单明细（小象灯塔）",
     XIAOXIANG_ATTENDANCE_DATASET: "骑手出勤明细（小象灯塔）",
+    XIAOXIANG_PENALTY_DATASET: "扣罚明细（小象灯塔）",
     ACTIVITY_SITE_DATASET: "平台活动站维度（小象灯塔）",
     ACTIVITY_PERSON_DATASET: "平台活动人维度（小象灯塔）",
     DETAIL_ORDERS_DATASET: "配送订单明细（小象灯塔）",
@@ -112,6 +115,7 @@ NATIVE_FORMATTED_DATASETS = frozenset({
     'delivery_waybill',
     'attendance_detail',
     'xiaoxiang_attendance_detail',
+    'xiaoxiang_penalty_detail',
     'rider_order_detail',
     'rider_daily',
     'rider_archive',
@@ -290,6 +294,23 @@ def validate_request(payload, today=None):
             return {**task_intent, 'cities': [ALL_CITIES], 'datasets': keys,
                     'start': today.isoformat(), 'end': today.isoformat(),
                     'months': [today.strftime('%Y-%m')]}
+        if dated == [XIAOXIANG_PENALTY_DATASET]:
+            try:
+                if any(not isinstance(payload.get(field), str)
+                       or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', payload[field]) for field in ('start', 'end')):
+                    raise ValueError()
+                first, last = dt.date.fromisoformat(payload['start']), dt.date.fromisoformat(payload['end'])
+            except ValueError:
+                raise ValidationError('请选择有效的开始和结束日期') from None
+            if first > last:
+                raise ValidationError('开始日期不能晚于结束日期')
+            if last > today:
+                raise ValidationError('扣罚明细不能选择未来日期')
+            if (last - first).days + 1 > 92:
+                raise ValidationError('扣罚明细日期区间最长92天')
+            return {**task_intent, 'cities': [ALL_CITIES], 'datasets': keys,
+                    'start': first.isoformat(), 'end': last.isoformat(),
+                    'months': covered_months(first, last)}
         label = DATASETS[dated[0]] if len(dated) == 1 else '小象灯塔资料'
         all_dates = payload.get('xiaoxiang_all_dates') is True
         last = today - dt.timedelta(days=1)
@@ -318,9 +339,13 @@ def validate_request(payload, today=None):
     if isinstance(selected, list) and BAIZE_DATASET in selected:
         if len(selected) != 1 or selected[0] != BAIZE_DATASET or task_intent.get('task_kind', 'download') != 'download':
             raise ValidationError('全量员工资料仅支持独立下载，请单独选择白泽商翼资料')
+        raw_account_type = payload.get('baize_account_type')
+        if raw_account_type is not None and raw_account_type not in ('xiaoxiang', 'shanggou'):
+            raise ValidationError('商翼账号类型无效，仅支持 xiaoxiang 或 shanggou')
         today = today or dt.datetime.now(SHANGHAI).date()
         return {**task_intent, 'cities': [ALL_CITIES], 'datasets': [selected[0]],
-                'start': today.isoformat(), 'end': today.isoformat(), 'months': [today.strftime('%Y-%m')]}
+                'start': today.isoformat(), 'end': today.isoformat(), 'months': [today.strftime('%Y-%m')],
+                **({'baize_account_type': raw_account_type} if raw_account_type else {})}
     mdr_only = isinstance(selected, list) and bool(selected) and all(
         isinstance(key, str) and key in MDR_DATASETS for key in selected)
     if mdr_only:
@@ -744,10 +769,12 @@ def _open_runner(config, log, cancelled, notify):
                         finally:
                             lane_local.buffer = previous
 
-                    def batch_detail(self, plans, root, account_paths=None, rider_info_paths=None, failed_cities=None):
+                    def batch_detail(self, plans, root, account_paths=None, rider_info_paths=None,
+                                     failed_cities=None, skip_detail=False):
                         from batch_detail import collect_batch_detail
                         return collect_batch_detail(self.client, self._riders, plans, root, lane_log, cancelled,
-                                                    account_paths, rider_info_paths, failed_cities=failed_cities)
+                                                    account_paths, rider_info_paths, failed_cities=failed_cities,
+                                                    skip_detail=skip_detail)
 
                     def merchant_source(self,kind,raw,start,end,resume=None,**scope):return self._merchant.collect(kind,raw,start,end,resume,**scope)
                     def daily(self, plan, raw, selected):
@@ -1486,7 +1513,12 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                 return directory, wb_path
             if ds_key == BAIZE_DATASET:
                 raw = root / 'baize_source'
-                wb_path = BindingSources(raw, progress_log, cancelled, use_shared_cache=True).employees()
+                wb_path = BindingSources(
+                    raw, progress_log, cancelled,
+                    required_account_type='xiaoxiang',
+                    ignore_run_id=config.get('_run_id'),
+                    use_shared_cache=True,
+                ).employees()
                 return raw / 'baize', wb_path
             raise BillCollectionError(f"不支持的依赖来源：{ds_key}")
 
@@ -1552,18 +1584,25 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             def baize_download(description=description):
                 raw = root / 'baize_source'
                 context.update(raw=raw / 'baize', kind=BAIZE_DATASET)
-                source = BindingSources(raw, progress_log, cancelled, use_shared_cache=False, force_refresh=True).employees()
+                source = BindingSources(
+                    raw, progress_log, cancelled,
+                    required_account_type=config.get('baize_account_type'),
+                    ignore_run_id=config.get('_run_id'),
+                    use_shared_cache=False, force_refresh=True,
+                ).employees()
                 return [publish(source, root, description)]
             run_step([description], baize_download)
         return files
 
     if selected and selected <= {RIDER_DAILY_DATASET, *DETAIL_DATASETS, RIDER_ARCHIVE_DATASET,
                                  RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET,
+                                 XIAOXIANG_PENALTY_DATASET,
                                  *XIAOXIANG_ACTIVITY_DATASETS}:
-        # 小象看板（知了）、灯塔通知附件与灯塔骑手档案均为独立只读 HTTP 接口，已按各自平台通道锁隔离，无需抢全局 COLLECTION_LOCK。
+        # 小象看板（知了）、灯塔通知附件、灯塔骑手档案与扣罚明细均为独立只读 HTTP 接口，已按各自平台通道锁隔离，无需抢全局 COLLECTION_LOCK。
         needs_collection_lock = not (selected <= {
             RIDER_DAILY_DATASET, RIDER_ARCHIVE_DATASET,
             RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET,
+            XIAOXIANG_PENALTY_DATASET,
         })
         if needs_collection_lock:
             while not COLLECTION_LOCK.acquire(timeout=0.25):
@@ -1611,6 +1650,12 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                             warn_parts.append('有 {} 个通知附件因缺少关键列被跳过'.format(invalid_att_count))
                         if warn_parts:
                             description['warning'] = '；'.join(warn_parts)
+                    elif description['dataset'] == XIAOXIANG_PENALTY_DATASET:
+                        from xiaoxiang_penalty import generate_penalty_detail
+                        workbook = generate_penalty_detail(
+                            description['start'], description['end'], directory,
+                            log=progress_log, cancelled=cancelled,
+                        )
                     elif description['dataset'] in XIAOXIANG_ACTIVITY_DATASETS:
                         from xiaoxiang_activity import generate_activity_export
                         workbook = generate_activity_export(description['dataset'], directory,
@@ -1622,6 +1667,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                     if description['dataset'] != RIDER_ARCHIVE_DATASET and (
                             all_dates or description['dataset'] in (
                                 RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET,
+                                XIAOXIANG_PENALTY_DATASET,
                                 *XIAOXIANG_ACTIVITY_DATASETS)):
                         # 通知附件与平台活动导出允许带“缺日期”标记，直接沿用生成文件名。
                         description['filename'] = workbook.name
@@ -1681,19 +1727,11 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
         for value in requested
     )
     if early_fresh_binding and runner_factory is None:
-        # 必须在 managed_runner() 获取 COLLECTION_LOCK 之前完成闪购商翼账号切换，
-        # 否则后台预拉取线程调用 idle_guard('baize') 会与当前任务主线程形成 COLLECTION_LOCK 自死锁。
-        from account_autoswitch import AccountSwitchError, ensure_account
-        try:
-            ensure_account(
-                'baize',
-                'shanggou',
-                log=progress_log,
-                cancelled=cancelled,
-                ignore_run_id=config.get('_run_id'),
-            )
-        except AccountSwitchError as exc:
-            raise BillCollectionError(str(exc)) from None
+        # 双槽位独立直连：直接核验闪购商翼槽位，不切换全局 active_slot_id，避免与小象任务互斥或串号。
+        import baize_accounts
+        snap = baize_accounts.snapshot_for_type('shanggou', force=False)
+        if snap.get('state') != 'ready' or snap.get('account_type') != 'shanggou':
+            raise BillCollectionError(snap.get('message') or '商翼（闪购）尚未登录或会话已失效，请在系统连接中登录后重试')
     if early_fresh_binding and runner_factory is None and (mdr_items or config.get('task_kind') == 'payroll_source'):
         from concurrent.futures import ThreadPoolExecutor
         import contextvars
@@ -2050,12 +2088,15 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                         groups.setdefault(value['start'][:7], []).append(value)
                     batch_failed_cities = {}
                     try:
+                        skip_batch_detail = ('abnormal_followup' in selected and 'rider_detail' not in selected)
                         for month, values in sorted(groups.items()):
                             plans = [SimpleNamespace(city=value['city'], agency_id=mapping[value['city']],
                                                      start=value['start'], end=value['end'],
                                                      month=month) for value in values]
                             batch_details.update(runner.batch_detail(
-                                plans, root, batch_accounts, batch_infos, failed_cities=batch_failed_cities))
+                                plans, root, batch_accounts, batch_infos,
+                                failed_cities=batch_failed_cities,
+                                skip_detail=skip_batch_detail))
                     except Exception as exc:
                         message = str(_failure(exc, 'collect', 'rider_detail'))
                         log(message)
@@ -2283,6 +2324,29 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                                                       start=calendar.start, end=calendar.end)
                                     else:
                                         plans[kind] = binding_plan
+                                def _collect_delivery_fee_detail(lane_runner, target_plan, target_dir):
+                                    from delivery_fee_detail import aggregate_delivery_fee_to_rider_detail
+                                    daily_dir = target_dir / 'agency_daily'
+                                    daily_manifest = lane_runner.daily(target_plan, daily_dir, {'delivery_fee'})
+                                    daily_archive = _download_file(daily_manifest, daily_dir, 'agency_daily', target_plan)
+                                    unpacked_daily = unpack_daily(
+                                        daily_archive, target_dir / 'daily_unpacked',
+                                        expected_kinds={DATASETS['delivery_fee']},
+                                    )
+                                    delivery_csv = unpacked_daily[DATASETS['delivery_fee']]
+                                    validate_daily(delivery_csv, target_plan)
+                                    aggregated_csv = target_dir / f'骑手数据明细_{target_plan.start}_{target_plan.end}.csv'
+                                    stats = aggregate_delivery_fee_to_rider_detail(
+                                        delivery_csv, aggregated_csv, target_plan.start, target_plan.end
+                                    )
+                                    progress_log(
+                                        f"[配送费聚合] {target_plan.city} · {target_plan.start}~{target_plan.end}："
+                                        f"扫描 {stats['total_delivery_rows']} 条，保留完成单 {stats['completed_order_rows']} 条"
+                                        f"（剔除非完成单 {stats['excluded_non_completed_rows']} 条），"
+                                        f"聚合骑手日明细 {stats['aggregated_rows']} 行 / {stats['riders']} 人"
+                                    )
+                                    return aggregated_csv
+
                                 if source_pool is not None and len(kinds) > 1:
                                     def fetch(kind):
                                         index = source_slots.get()
@@ -2291,6 +2355,9 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                             with lane.capture() as messages:
                                                 try:
                                                     source_raw = directory / kind
+                                                    if kind == 'rider_detail' and followup_item_present:
+                                                        path = _collect_delivery_fee_detail(lane, plans[kind], source_raw)
+                                                        return {'path': path, 'logs': list(messages)}
                                                     if kind == 'receive_account' and (city, month) in batch_accounts:
                                                         return {'path': batch_accounts[(city, month)],
                                                                 'logs': list(messages)}
@@ -2381,6 +2448,11 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                 else:
                                     for kind in kinds:
                                         _checkpoint(cancelled)
+                                        if kind == 'rider_detail' and followup_item_present:
+                                            source_paths[kind] = _collect_delivery_fee_detail(
+                                                runner, plans[kind], directory / kind
+                                            )
+                                            continue
                                         if kind == 'rider_detail' and (city, month) in batch_details:
                                             source_paths[kind] = batch_details[(city, month)]
                                             progress_log(f"[批量] {city} · {month} 骑手数据明细：使用全城市批量拆分结果")

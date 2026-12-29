@@ -29,7 +29,37 @@ class DetailCoverageTests(unittest.TestCase):
     def test_platform_no_data_payload_is_recognized(self):
         self.assertEqual(detail_no_data_message(
             {"code": 200, "data": {"code": 2, "message": "没有搜索到任何数据"}}), "没有搜索到任何数据")
+        self.assertEqual(detail_no_data_message(
+            {"code": 200, "result": {"code": 200, "data": {"code": 2, "message": "没有搜索到任何数据"}}}), "没有搜索到任何数据")
         self.assertIsNone(detail_no_data_message({"code": 200, "data": {"code": 4, "message": "使用同步导出"}}))
+
+    def test_xtop_direct_export_decodes_base64_json_payload(self):
+        import base64
+        csv_bytes = "日期,骑手ID,团队ID,团队名称,有效完成单\n2026-12-01,1,2,测试站,10\n".encode("utf-8-sig")
+        body = json.dumps({
+            "code": 200,
+            "result": {"code": 200, "msg": "success", "data": {
+                "bytes": base64.b64encode(csv_bytes).decode("ascii"),
+                "name": "骑手数据明细.csv",
+            }},
+        }).encode("utf-8")
+
+        class FakeResponse:
+            status_code = 200
+            headers = {"Content-Type": "application/json;charset=UTF-8"}
+            def __enter__(self): return self
+            def __exit__(self, *_): pass
+            def iter_content(self, _): yield body
+
+        session = Mock()
+        session.post.return_value = FakeResponse()
+        session.prepare_request.return_value = SimpleNamespace(headers={})
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as temporary:
+            target = Path(temporary) / "rider_detail.csv"
+            client = FengshenHttpClient(session=session)
+            result = client.download_request("POST", DETAIL_DIRECT_EXPORT, target, body={"params": {"param": {}}})
+            self.assertEqual(result, target)
+            self.assertEqual(target.read_bytes(), csv_bytes)
 
     def test_zero_total_range_fails_before_export(self):
         from types import SimpleNamespace

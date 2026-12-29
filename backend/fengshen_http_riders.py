@@ -24,14 +24,14 @@ from rider_sources import (DETAIL_EXPORT, DETAIL_LIST_QUERY, EXPORT_VERIFICATION
                            unpack_detail_archive, validate_document)
 from separation_filter import kept
 
-APOLLO = "https://httpizza.ele.me/lpd_soc.dashboard/apollo"
+XTOP_OWL = "https://httpizza.ele.me/xtop/xtop.metrics.owl."
 RECEIVE_EXPORT = "https://httpizza.ele.me/lpd.meepo.mgmt/payment/exportReceiveAccount"
 INFO_EXPORT = "https://app2-edu.ele.me/kunkka-svr/ehr/staff/download"
 INFO_SEND_CODE = "https://app2-edu.ele.me/kunkka-svr/exportStaff/sendVerifyCode"
-DETAIL_INDICATORS = APOLLO + "/indicator/aeolus/indicators"
-DETAIL_SWITCH = APOLLO + "/v1.0/front/rollBack/switch"
-DETAIL_DIRECT_EXPORT = APOLLO + "/carrier_driver/analysis/pizza/export"
-DETAIL_OSS = APOLLO + "/v1.0/export/list/oss"
+DETAIL_INDICATORS = XTOP_OWL + "indicator.aeolus.getIndicators/1.0"
+DETAIL_SWITCH = XTOP_OWL + "front.rollBack.switch/1.0"
+DETAIL_DIRECT_EXPORT = XTOP_OWL + "carrierDriver.analysis.pizza.export/1.0"
+DETAIL_OSS = XTOP_OWL + "export.list.oss/1.0"
 INDICATOR_GROUPS = ["windgod_carrier_analyse_detail_" + suffix for suffix in
                     ("base", "hr", "work", "tracking", "delivery", "quality")]
 _TZ = dt.timezone(dt.timedelta(hours=8))
@@ -43,6 +43,15 @@ GOODS_RENT_HEADERS = ('站点名称', '站点id', '骑手姓名', '骑手id', '�
                       '物资大类', '物资类型', '租用数量', '租用时间', '登记人', '备注', '状态')
 
 
+def _xtop_data(payload):
+    if not isinstance(payload, dict):
+        return None
+    result = payload.get("result")
+    if isinstance(result, dict) and "data" in result:
+        return result.get("data")
+    return payload.get("data")
+
+
 def detail_coverage_gap(info, plan):
     if not info.get("rows") or not info.get("date_max"):
         return None
@@ -50,7 +59,7 @@ def detail_coverage_gap(info, plan):
 
 
 def detail_no_data_message(payload):
-    data = payload.get("data") if isinstance(payload, dict) else None
+    data = _xtop_data(payload)
     if isinstance(data, dict) and data.get("code") == 2:
         message = data.get("message")
         return message if isinstance(message, str) and message else "没有搜索到任何数据"
@@ -192,8 +201,9 @@ class RiderHttpCollector:
         return teams, {key: agencies[key] for key in teams}
 
     def _fields(self):
-        payload = self.client.request_json("POST", DETAIL_INDICATORS, body={"groupCodes": INDICATOR_GROUPS})
-        rows = payload.get("data") if isinstance(payload, dict) else None
+        payload = self.client.request_json("POST", DETAIL_INDICATORS,
+                                           body={"params": {"param": {"groupCodes": INDICATOR_GROUPS}}})
+        rows = _xtop_data(payload)
         if (not isinstance(rows, list) or not rows or any(not isinstance(row, dict) for row in rows)):
             raise _fail("骑手明细导出字段接口结构变化，未提交导出")
         fields = []
@@ -212,8 +222,9 @@ class RiderHttpCollector:
         result, total = {}, None
         for page in range(1, 201):
             self._checkpoint()
-            payload = self.client.request_json("GET", DETAIL_LIST_QUERY, params={"pageIndex": page, "pageSize": 10})
-            data = payload.get("data") if isinstance(payload, dict) else None
+            payload = self.client.request_json("POST", DETAIL_LIST_QUERY,
+                                               body={"params": {"param": {"pageIndex": page, "pageSize": 10}}})
+            data = _xtop_data(payload)
             if (not isinstance(data, dict) or not isinstance(data.get("list"), list)
                     or type(data.get("totalCount")) is not int or not 0 <= data["totalCount"] <= 2000
                     or data.get("pageNum") != page or data.get("pageSize") != 10):
@@ -284,17 +295,53 @@ class RiderHttpCollector:
                        receipt_path=None, cross_city=False):
         self.client.assert_city(plan.agency_id)
         method, url, params, extension = "POST", INFO_EXPORT, None, ".xlsx"
+        request_body = body
         if kind == "receive_account":
             method, url, params = "GET", RECEIVE_EXPORT, {"month": plan.month}
         elif kind == "rider_detail":
             url, extension = DETAIL_DIRECT_EXPORT, ".csv"
+            request_body = {"params": {"param": body}}
         target = output / f"{NAMES[kind]}_{plan.start}_{plan.end}{extension}"
         # scope never contains the one-use export verification code.
         scope = {"kind": kind, "city": plan.city, "agency_id": plan.agency_id,
                  "start": plan.start, "end": plan.end, "month": plan.month,
                  "selected_team_ids": sorted(teams or {})}
         self.client.download_once(method, url, target, receipt_path or output / "source_http_submission.json", scope,
-                                  params=params, body=body)
+                                  params=params, body=request_body)
+        if kind == "rider_detail" and isinstance(body, dict):
+            from delivery_fee_detail import (
+                SINGLE_TEAM_EXPORT_CAP,
+                find_truncated_teams,
+                merge_detail_csvs,
+                split_date_range,
+            )
+            if find_truncated_teams(target, SINGLE_TEAM_EXPORT_CAP):
+                def _bisect_download(dst, start, end, tag):
+                    halves = split_date_range(start, end)
+                    if halves is None:
+                        raise _fail(
+                            f"骑手数据明细单日（{start}）仍有站点达到 {SINGLE_TEAM_EXPORT_CAP} 行截断上限，已停止发布",
+                            "validating", "submitted",
+                        )
+                    (l_start, l_end), (r_start, r_end) = halves
+                    l_path = output / f".rider_detail_{l_start}_{l_end}_{tag}_L.csv"
+                    r_path = output / f".rider_detail_{r_start}_{r_end}_{tag}_R.csv"
+                    try:
+                        for sub_path, s_d, e_d, sub_tag in ((l_path, l_start, l_end, tag + "L"),
+                                                            (r_path, r_start, r_end, tag + "R")):
+                            sub_body = {"params": {"param": {**body, "startAt": s_d, "endAt": e_d}}}
+                            self.client.download_request("POST", DETAIL_DIRECT_EXPORT, sub_path, body=sub_body)
+                            if find_truncated_teams(sub_path, SINGLE_TEAM_EXPORT_CAP):
+                                sub_path.unlink(missing_ok=True)
+                                _bisect_download(sub_path, s_d, e_d, sub_tag)
+                        merge_detail_csvs([l_path, r_path], dst)
+                    finally:
+                        l_path.unlink(missing_ok=True)
+                        r_path.unlink(missing_ok=True)
+
+                self.log(f"[分段] {plan.city} 骑手数据明细触发单站 {SINGLE_TEAM_EXPORT_CAP} 行截断上限，自动按日期二分重拉并合并")
+                target.unlink(missing_ok=True)
+                _bisect_download(target, plan.start, plan.end, "s")
         return self._finish(target, kind, plan, teams or {}, agencies or {}, total=total, cross_city=cross_city)
 
     def goods_rent(self, plan, raw):
@@ -558,10 +605,10 @@ class RiderHttpCollector:
                     save_rider_detail_cache(plan.agency_id, plan.start, plan.end, saved_file, res)
             return res
 
-        query = self.client.request_json("GET", QUERIES["rider_detail"],
-                                         params={"teamId": "", "startAt": plan.start, "endAt": plan.end,
-                                                 "pageNum": 1, "pageSize": 1})
-        query_data = query.get("data") if isinstance(query, dict) else None
+        query = self.client.request_json("POST", QUERIES["rider_detail"],
+                                         body={"params": {"param": {"teamId": "", "startAt": plan.start,
+                                                                    "endAt": plan.end, "pageNum": 1, "pageSize": 1}}})
+        query_data = _xtop_data(query)
         total = query_data.get("totalCount") if isinstance(query_data, dict) else None
         if type(total) is int and total == 0:
             raise _fail(f"平台在 {plan.start} 至 {plan.end} 没有骑手明细数据；"
@@ -571,10 +618,12 @@ class RiderHttpCollector:
                 "endAt": plan.end, "exportType": 2, "fields": fields}
         if not detail_export_scope(body, plan, teams):
             raise _fail("骑手明细导出范围核对失败，未提交导出")
-        switch = self.client.request_json("GET", DETAIL_SWITCH, params={"name": "windgod_export_roll_back_switch"})
-        if not isinstance(switch, dict) or type(switch.get("data")) is not int or switch["data"] not in (0, 1):
+        switch = self.client.request_json("POST", DETAIL_SWITCH,
+                                          body={"params": {"name": "windgod_export_roll_back_switch"}})
+        switch_value = _xtop_data(switch)
+        if type(switch_value) is not int or switch_value not in (0, 1):
             raise _fail("平台骑手明细导出方式未知，未提交导出")
-        if switch["data"] == 0:
+        if switch_value == 0:
             if not getattr(self, "direct_warned", False):
                 self.direct_warned = True
                 self.log("[导出] 平台当前为同步直出模式；将校验整段日期覆盖，残缺文件不会生成成品")
@@ -587,9 +636,9 @@ class RiderHttpCollector:
                    "selected_team_ids": sorted(teams), "existing_task_ids": sorted(baseline), "fields": fields,
                    "submitted_at": dt.datetime.fromtimestamp(started, _TZ).isoformat(), "request_observed": True}
         atomic_json(output / "detail_submission.json", receipt)
-        payload, _ = self.client.submit_once(DETAIL_EXPORT, body, output / "detail_http_submission.json",
+        payload, _ = self.client.submit_once(DETAIL_EXPORT, {"params": {"param": body}}, output / "detail_http_submission.json",
                                              {"kind": "rider_detail", "agency_id": plan.agency_id, "request": body})
-        data = payload.get("data") if isinstance(payload, dict) else None
+        data = _xtop_data(payload)
         code = data.get("code") if isinstance(data, dict) else None
         no_data = detail_no_data_message(payload)
         if no_data:
@@ -654,8 +703,8 @@ class RiderHttpCollector:
             raise _fail("原导出文件存储位置无法核实", "downloading", "submitted")
         shard = _id(shard)
         payload = self.client.request_json("POST", DETAIL_OSS,
-                                           body={"bucketName": bucket, "objectName": row["fileName"]}, shard_id=shard)
-        url = payload.get("data") if isinstance(payload, dict) else None
+                                           body={"params": {"param": {"bucketName": bucket, "key": row["fileName"]}}}, shard_id=shard)
+        url = _xtop_data(payload)
         if not isinstance(url, str) or not url:
             raise _fail("原导出任务未返回有效文件地址", "downloading", "submitted")
         extension = Path(row["fileName"]).suffix.lower()
