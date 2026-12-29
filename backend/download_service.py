@@ -1651,11 +1651,23 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                         if warn_parts:
                             description['warning'] = '；'.join(warn_parts)
                     elif description['dataset'] == XIAOXIANG_PENALTY_DATASET:
-                        from xiaoxiang_penalty import generate_penalty_detail
-                        workbook = generate_penalty_detail(
+                        from xiaoxiang_penalty import generate_penalty_workbooks
+                        summary_path, detail_path = generate_penalty_workbooks(
                             description['start'], description['end'], directory,
                             log=progress_log, cancelled=cancelled,
+                            stamp=config.get('archive_created_at'),
                         )
+                        summary_desc = {
+                            **description,
+                            'filename': summary_path.name,
+                            'artifact_role': 'penalty_summary',
+                        }
+                        detail_desc = {
+                            **description,
+                            'filename': detail_path.name,
+                            'artifact_role': 'penalty_detail',
+                        }
+                        return [publish(summary_path, root, summary_desc), publish(detail_path, root, detail_desc)]
                     elif description['dataset'] in XIAOXIANG_ACTIVITY_DATASETS:
                         from xiaoxiang_activity import generate_activity_export
                         workbook = generate_activity_export(description['dataset'], directory,
