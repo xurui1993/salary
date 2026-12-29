@@ -21,6 +21,7 @@ from fengshen_bill import AuthenticationRequired, atomic_json
 
 
 LOGIN_ORIGIN = "https://mozi-login.alibaba-inc.com"
+PRELOGIN_URL = LOGIN_ORIGIN + "/preLogin2.htm"
 LOGIN_URL = LOGIN_ORIGIN + "/?" + urlencode({
     "APP_NAME": "LOGISTICS_COMPANY",
     "BACK_URL": "https://aeolus.ele.me/?_tplCode=mknnjrtsvw9cj96u&moziAppType=LOGISTICS_COMPANY",
@@ -146,31 +147,59 @@ def encrypt_phone(phone, config):
     return " ".join(output)
 
 
+def parse_prelogin_form(document):
+    """Extract hidden inputs from Mozi's PreLoginAction interstitial form."""
+    cleaned = re.sub(r"<!--.*?-->", "", document, flags=re.S)
+    form_match = re.search(r"<form\b[^>]*>(.*?)</form>", cleaned, flags=re.I | re.S)
+    if form_match is None:
+        return None
+    fields = {}
+    for tag in re.findall(r"<input\b[^>]*>", form_match.group(1), flags=re.I):
+        if not re.search(r"""\btype\s*=\s*(?:['"]hidden['"]|hidden\b)""", tag, flags=re.I):
+            continue
+        name_match = re.search(r"""\bname\s*=\s*['"]([^'"]+)['"]""", tag, flags=re.I)
+        if not name_match:
+            continue
+        value_match = re.search(r"""\bvalue\s*=\s*['"]([^'"]*)['"]""", tag, flags=re.I)
+        fields[name_match.group(1)] = html.unescape(value_match.group(1)) if value_match else ""
+    if fields.get("action") != "PreLoginAction":
+        return None
+    return fields
+
+
 class MoziSmsProtocol:
     def __init__(self, client):
         self.client = client
         self.config = None
         self.phone = ""
+        self.login_page_url = LOGIN_URL
 
-    def _request(self, method, url, *, form=None, redirects=False):
-        """Only GET redirects are followed; POST bodies never leave Mozi."""
-        if method == "POST" and urlsplit(url)._replace(query="").geturl() not in (SEND_URL, VERIFY_URL):
+    def _request(self, method, url, *, form=None, redirects=False, referer=None, accept=None):
+        """Only GET redirects (and PreLoginAction POST->GET) are followed; POST bodies never leave Mozi."""
+        base_url = urlsplit(url)._replace(query="").geturl()
+        if method == "POST" and base_url not in (PRELOGIN_URL, SEND_URL, VERIFY_URL):
             raise AuthError("未核实的短信接口，已停止调用")
         for _ in range(8):
             self.client.checkpoint()
             official_login_url(url)
-            headers = {"Accept": "application/json" if form is not None else "text/html"}
+            headers = {"Accept": accept or ("application/json" if form is not None else "text/html")}
             if form is not None:
-                headers.update({"Origin": LOGIN_ORIGIN, "Referer": LOGIN_URL,
+                headers.update({"Origin": LOGIN_ORIGIN, "Referer": referer or self.login_page_url or LOGIN_URL,
                                 "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"})
             try:
                 response = self.client.session.request(method, url, data=form, headers=headers,
                                                        timeout=(10, 30), allow_redirects=False, stream=True)
                 with response:
                     if 300 <= response.status_code < 400:
-                        if not redirects or method != "GET" or not response.headers.get("Location"):
+                        allow_post_redirect = (
+                            redirects and method == "POST"
+                            and urlsplit(url)._replace(query="").geturl() == PRELOGIN_URL
+                        )
+                        if not redirects or (method != "GET" and not allow_post_redirect) or not response.headers.get("Location"):
                             raise ExtraVerificationRequired(EXTRA_MESSAGE)
                         url = official_login_url(urljoin(url, response.headers["Location"]))
+                        if allow_post_redirect:
+                            method, form, accept = "GET", None, "text/html"
                         continue
                     if response.status_code != 200:
                         if response.status_code in (401, 403):
@@ -203,7 +232,15 @@ class MoziSmsProtocol:
                     jar.clear(cookie.domain, cookie.path, cookie.name)
                 except (KeyError, AttributeError):
                     pass
-        body, _ = self._request("GET", LOGIN_URL, redirects=True)
+        body, final_url = self._request("GET", LOGIN_URL, redirects=True)
+        if urlsplit(final_url)._replace(query="").geturl() == PRELOGIN_URL:
+            prelogin_form = parse_prelogin_form(body)
+            if prelogin_form is not None:
+                body, final_url = self._request(
+                    "POST", final_url, form=prelogin_form, redirects=True,
+                    referer=final_url, accept="text/html",
+                )
+        self.login_page_url = final_url
         self.config = parse_login_config(body)
 
     def _post(self, url, form):
@@ -416,12 +453,17 @@ class HTTPAuth:
             except LoginRequestUncertain as exc:
                 self.broker.update("sms_sent", str(exc))
                 self.log("[登录] " + str(exc))
-            except Exception:
+            except Exception as exc:
                 with self.broker.lock:
                     self.broker.send_count = 0
                     self.broker.cooldown = 0
-                self.broker.update("login_required", "风神会话已失效，自动发送验证码未成功，请确认手机号后手动获取")
-                self.log("[登录] 风神会话已失效，请在弹窗中确认手机号获取短信验证码")
+                detail = str(exc) if isinstance(exc, AuthError) else ""
+                message = (
+                    f"风神会话已失效，自动发送验证码未成功（{detail}），请确认手机号后手动获取"
+                    if detail else "风神会话已失效，自动发送验证码未成功，请确认手机号后手动获取"
+                )
+                self.broker.update("login_required", message)
+                self.log(f"[登录] 风神会话已失效，自动发送验证码未成功（{detail or type(exc).__name__}）")
         else:
             self.broker.update("login_required", "风神会话已失效，请输入绑定手机号获取短信验证码")
             self.log("[登录] 风神会话已失效，等待输入绑定手机号获取短信验证码")

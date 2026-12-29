@@ -161,6 +161,41 @@ class ProtocolTests(unittest.TestCase):
             self.protocol.send("13800138000")
         self.assertEqual(self.client.session.request.call_count, 1)
 
+    def test_prelogin_interstitial_submits_hidden_form_and_loads_sso_config(self):
+        prelogin_url = auth.PRELOGIN_URL + "?APP_NAME=LOGISTICS_COMPANY&BACK_URL=https%3A%2F%2Faeolus.ele.me%2F"
+        sso_url = auth.LOGIN_ORIGIN + "/ssoLogin.htm?APP_NAME=LOGISTICS_COMPANY&preLoginKey=synthetic"
+        prelogin_html = (
+            '<form method="post" id="form" action="">'
+            '<input type="hidden" name="action" value="PreLoginAction" />'
+            '<input type="hidden" name="event_submit_do_PreLogin" value="false" />'
+            '<input type="hidden" name="umidTokenId" value="synthetic-umid" >'
+            '<input type="hidden" name="disableCert" value="true" >'
+            '<!-- <input type="hidden" name="domain" value="" > -->'
+            '</form>'
+            '<script>window.ssoConfig = {"_sso_csrftoken_": "pre-csrf", "intranet": "false"};</script>'
+        )
+        self.replies(
+            Response("", 302, {"Location": prelogin_url}),
+            Response(prelogin_html),
+            Response("", 302, {"Location": sso_url}),
+            Response(document()),
+            Response({"success": True}),
+        )
+        self.protocol.send("13800138000")
+        calls = self.client.session.request.call_args_list
+        self.assertEqual(calls[0].args, ("GET", auth.LOGIN_URL))
+        self.assertEqual(calls[1].args, ("GET", prelogin_url))
+        self.assertEqual(calls[2].args, ("POST", prelogin_url))
+        self.assertEqual(calls[2].kwargs["data"], {
+            "action": "PreLoginAction",
+            "event_submit_do_PreLogin": "false",
+            "umidTokenId": "synthetic-umid",
+            "disableCert": "true",
+        })
+        self.assertEqual(calls[3].args, ("GET", sso_url))
+        self.assertEqual(calls[4].args, ("POST", auth.SEND_URL))
+        self.assertEqual(calls[4].kwargs["headers"]["Referer"], sso_url)
+
     def test_missing_and_invalid_public_key_fail_before_sms(self):
         for key in ("", "nothex", "00" * 128):
             self.protocol.config = {**CONFIG, "rsaPublicKey": key}
@@ -251,6 +286,14 @@ class BrokerWorkerTests(unittest.TestCase):
         self.assertTrue(self.command("verify", "654321")["ok"])
         self.thread.join(2)
         self.assertTrue(self.result)
+
+    def test_auto_send_auth_error_preserves_reason_without_leaking_phone(self):
+        self.broker.vault.save_phone("13912345678")
+        self.protocol.send.side_effect = AuthError("当前风神登录页面不支持已核实的合作商短信登录")
+        self.start(expected_state="login_required")
+        status = self.broker.status("tester")
+        self.assertIn("当前风神登录页面不支持已核实的合作商短信登录", status["message"])
+        self.assertNotIn("13912345678", status["message"])
 
     def test_extra_verification_remains_blocked_after_failed_recheck(self):
         self.protocol.send.side_effect = auth.ExtraVerificationRequired(auth.EXTRA_MESSAGE)
