@@ -149,6 +149,8 @@ from payroll_post_actions import router as payroll_post_actions_router
 app.include_router(payroll_post_actions_router)
 from fulltime_routes import router as fulltime_router
 app.include_router(fulltime_router)
+from xiaoxiang_penalty_query import router as xiaoxiang_penalty_query_router
+app.include_router(xiaoxiang_penalty_query_router)
 
 
 class ConfigRequest(BaseModel):

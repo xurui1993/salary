@@ -1,10 +1,12 @@
-"""小象超市灯塔「扣罚明细」按违规日期区间拉取、分类并生成汇总/明细双工作簿。"""
+"""小象超市灯塔「扣罚明细」按违规日期区间拉取、分类、同步月维度准时率并生成汇总/明细双工作簿，同时提供按月在线查询与筛选导出能力。"""
 from __future__ import annotations
 
 from collections import Counter
 import datetime as dt
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+import threading
+import time
 
 import xlsxwriter
 
@@ -18,27 +20,24 @@ _TZ = dt.timezone(dt.timedelta(hours=8))
 
 _PENALTY_OBJECT_MAP = {10: '配送员', 20: '合作商'}
 
-# 删除 9 列（门店id/站点id/合作商名称/扣罚对象/违规人员类型/风控单号/其他单号/扣罚账期/制单人）后保留的 19 列
+# 删除 14 列后保留的 14 个源字段 + 计算列「扣款金额」（按约定表头顺序排列）
+# 汇总表：扣罚分类 + 下述 15 列 = 16 列；明细表各分类子表：下述 15 列 + 是否剔除 + 剔除原因 = 17 列
 COLUMNS = (
-    ('id', '扣罚id'),
-    ('ctime', '创建时间'),
+    ('violationDate', '违规日期'),
+    ('siteName', '站点名称'),
+    ('violatorId', '违规人id'),
+    ('violatorName', '违规人姓名'),
     ('firstRuleName', '一级类目'),
     ('secondRuleName', '二级类目'),
     ('thirdRuleName', '三级类目'),
     ('fourthRuleName', '四级类目'),
-    ('penaltyTimes', '违规次数'),
-    ('dataSourceName', '违规来源'),
-    ('cityName', '城市'),
-    ('siteName', '站点名称'),
-    ('violatorId', '违规人id'),
-    ('violatorName', '违规人姓名'),
-    ('violationDate', '违规日期'),
+    ('judgeOrderType', '判责单类型'),
+    ('outOrderId', '订单号'),
+    ('id', '扣罚id'),
+    ('remark', '备注'),
     ('penaltyAmount', '扣罚金额'),
     ('goodsDamageAmount', '货损金额'),
-    ('outOrderId', '订单号'),
-    ('judgeOrderType', '判责单类型'),
-    ('judgeOrderId', '判责单号'),
-    ('remark', '备注'),
+    ('deductAmount', '扣款金额'),
 )
 
 # 固定 6 个分类子表顺序（无数据时保留表头）
@@ -51,6 +50,37 @@ CATEGORY_ORDER = (
     '虚假点送达',
 )
 OTHER_CATEGORY = '其他'
+ONTIME_SHEET_NAME = '准时率'
+BRUSH_DEDUCT_AMOUNT = Decimal('-20.00')
+
+# 准时率子表列（同步自月维度骑手分析，保留全部有效骑手，末尾新增唯一「剔除编号」）
+ONTIME_COLUMNS = (
+    ('rider_id', '骑手ID'),
+    ('rider_name', '骑手姓名'),
+    ('site_name', '站点名称'),
+    ('transport_end_order_cnt', '总单量'),
+    ('supplier_overtime_order_cnt', '合作商配送超时单量'),
+    ('supplier_serious_overtime_order_cnt', '合作商配送严重超时单量'),
+    ('supplier_transport_ontime_rate', '合作商配送准时率'),
+    ('supplier_serious_overtime_rate', '合作商配送严重超时率'),
+    ('supplier_illegal_point_finish_cnt', '合作商违规点送达单量'),
+    ('supplier_illegal_point_finish_rate', '合作商违规点送达率'),
+    ('fast_30min_delivery_order_rate', '30分钟送达率'),
+    ('exclude_code', '剔除编号'),
+)
+_ONTIME_INT_KEYS = frozenset({
+    'rider_id',
+    'transport_end_order_cnt',
+    'supplier_overtime_order_cnt',
+    'supplier_serious_overtime_order_cnt',
+    'supplier_illegal_point_finish_cnt',
+})
+_ONTIME_RATE_KEYS = frozenset({
+    'supplier_transport_ontime_rate',
+    'supplier_serious_overtime_rate',
+    'supplier_illegal_point_finish_rate',
+    'fast_30min_delivery_order_rate',
+})
 
 # 分类扫描的原始文本字段（在删列前执行分类）
 _CLASSIFY_SOURCE_KEYS = (
@@ -73,12 +103,18 @@ CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ('客诉', ('客诉',)),
 )
 
-_AMOUNT_KEYS = frozenset({'penaltyAmount', 'goodsDamageAmount'})
+_AMOUNT_KEYS = frozenset({'penaltyAmount', 'goodsDamageAmount', 'deductAmount'})
 _INT_KEYS = frozenset({'penaltyTimes'})
 _NUMERIC_ID_KEYS = frozenset({'id', 'violatorId', 'judgeOrderId'})
 _LONG_TEXT_ID_KEYS = frozenset({'outOrderId'})
 _DATETIME_KEYS = frozenset({'ctime'})
 _DATE_KEYS = frozenset({'violationDate'})
+_EXCLUSION_HEADER_LABELS = frozenset({'是否剔除', '剔除原因'})
+
+# 5 分钟按月在线查询缓存（线程安全）
+_MONTH_CACHE_TTL_SECONDS = 300
+_MONTH_CACHE_LOCK = threading.Lock()
+_MONTH_CACHE: dict[str, dict] = {}
 
 
 def _xlsx_col_letter(col_idx: int) -> str:
@@ -94,7 +130,6 @@ def _xlsx_col_letter(col_idx: int) -> str:
 def _ms_to_beijing_datetime(value) -> dt.datetime | None:
     if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
         return None
-    # xlsxwriter 要求 naive datetime，先转北京时间再去掉 tzinfo
     return dt.datetime.fromtimestamp(value / 1000.0, _TZ).replace(tzinfo=None)
 
 
@@ -117,11 +152,41 @@ def _to_excel_int_or_text(value):
     return text
 
 
+def _parse_decimal(value) -> Decimal | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, Decimal):
+        return value
+    text = str(value).strip()
+    if not text:
+        return None
+    is_pct = text.endswith('%')
+    if is_pct:
+        text = text[:-1].strip()
+    try:
+        dec = Decimal(text)
+    except InvalidOperation:
+        return None
+    return dec / Decimal('100') if is_pct else dec
+
+
+def _format_amount_decimal(row: dict, key: str) -> Decimal:
+    raw = row.get(key)
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return (Decimal(str(int(raw))) / Decimal('10000')).quantize(Decimal('0.01'))
+    doc_val = row.get(key + 'Doc')
+    if doc_val not in (None, ''):
+        try:
+            return Decimal(str(doc_val).strip()).quantize(Decimal('0.01'))
+        except InvalidOperation:
+            return Decimal('0.00')
+    return Decimal('0.00')
+
+
 def _format_amount(row: dict, key: str):
     raw = row.get(key)
     if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-        dec = (Decimal(str(int(raw))) / Decimal('10000')).quantize(Decimal('0.01'))
-        return float(dec)
+        return float((Decimal(str(int(raw))) / Decimal('10000')).quantize(Decimal('0.01')))
     doc_val = row.get(key + 'Doc')
     if doc_val not in (None, ''):
         try:
@@ -148,10 +213,66 @@ def classify_penalty_row(row: dict) -> str:
     return OTHER_CATEGORY
 
 
-def _row_values(row: dict) -> list:
+def compute_deduct_amount_decimal(category: str, row: dict) -> Decimal:
+    """计算扣款金额（负数）：刷单固定 -20.00，其余为 -(扣罚金额 + 货损金额)，0 保持 0.00。"""
+    if category == '刷单':
+        return BRUSH_DEDUCT_AMOUNT
+    total = _format_amount_decimal(row, 'penaltyAmount') + _format_amount_decimal(row, 'goodsDamageAmount')
+    if total == Decimal('0.00'):
+        return Decimal('0.00')
+    return (-total).quantize(Decimal('0.01'))
+
+
+def _resolve_stamp_date_str(stamp: str | dt.date | dt.datetime | None = None) -> str:
+    if stamp is None:
+        return dt.datetime.now(_TZ).strftime('%Y%m%d')
+    if isinstance(stamp, str):
+        text = stamp.strip()
+        if len(text) == 10:
+            return dt.date.fromisoformat(text).strftime('%Y%m%d')
+        parsed = dt.datetime.fromisoformat(text.replace('Z', '+00:00'))
+        return (parsed.astimezone(_TZ) if parsed.tzinfo else parsed).strftime('%Y%m%d')
+    if isinstance(stamp, dt.datetime):
+        return (stamp.astimezone(_TZ) if stamp.tzinfo else stamp).strftime('%Y%m%d')
+    return stamp.strftime('%Y%m%d')
+
+
+def prepare_ontime_rows(
+    monthly_rows: list[dict],
+    stamp: str | dt.date | dt.datetime | None = None,
+) -> list[dict]:
+    """保留全部有效月维度骑手（总单量 > 0，不再按 96.5% 过滤），按稳定序生成唯一「剔除编号」ZSL{YYYYMMDD}{seq:05d}。"""
+    valid: list[tuple[Decimal, str, str, dict]] = []
+    for row in monthly_rows or []:
+        if not isinstance(row, dict):
+            continue
+        orders = _parse_decimal(row.get('transport_end_order_cnt'))
+        if orders is None or orders <= 0:
+            continue
+        rate = _parse_decimal(row.get('supplier_transport_ontime_rate'))
+        sort_rate = rate if rate is not None else Decimal('2')
+        valid.append((
+            sort_rate,
+            str(row.get('site_name') or '').strip(),
+            str(row.get('rider_id') or '').strip(),
+            row,
+        ))
+    valid.sort(key=lambda item: (item[0], item[1], item[2]))
+    date_tag = _resolve_stamp_date_str(stamp)
+    result: list[dict] = []
+    for seq, (_, _, _, row) in enumerate(valid, 1):
+        enriched = dict(row)
+        enriched['exclude_code'] = f'ZSL{date_tag}{seq:05d}'
+        result.append(enriched)
+    return result
+
+
+def _row_values(row: dict, category: str = '') -> list:
     values = []
     for key, _ in COLUMNS:
-        if key in _DATETIME_KEYS:
+        if key == 'deductAmount':
+            values.append(float(compute_deduct_amount_decimal(category, row)))
+        elif key in _DATETIME_KEYS:
             values.append(_ms_to_beijing_datetime(row.get(key)))
         elif key in _DATE_KEYS:
             values.append(_ms_to_beijing_date(row.get(key)))
@@ -168,6 +289,22 @@ def _row_values(row: dict) -> list:
         else:
             v = row.get(key)
             values.append('' if v is None else str(v).strip())
+    return values
+
+
+def _ontime_row_values(row: dict, include_month: bool = False) -> list:
+    values = []
+    if include_month:
+        values.append(str(row.get('__month__') or '').strip())
+    for key, _ in ONTIME_COLUMNS:
+        raw = row.get(key)
+        if key in _ONTIME_INT_KEYS:
+            values.append(_to_excel_int_or_text(raw))
+        elif key in _ONTIME_RATE_KEYS:
+            dec = _parse_decimal(raw)
+            values.append(float(dec) if dec is not None else '')
+        else:
+            values.append('' if raw is None else str(raw).strip())
     return values
 
 
@@ -230,7 +367,6 @@ def _fetch_single_range(session, start_date: str, end_date: str, cancelled) -> t
         if total is None:
             total = int(data.get('total') or 0)
             if total > _API_MAX_ROWS:
-                # 触发单段上限时交由上层二分日期区间继续拉取
                 return [], total
         rows.extend(item for item in page_rows if isinstance(item, dict))
         if not page_rows or len(rows) >= total:
@@ -302,7 +438,7 @@ def build_output_filenames(
     end_date: str,
     stamp: str | dt.date | dt.datetime | None = None,
 ) -> tuple[str, str]:
-    """生成汇总与明细文件名：{M}月扣款明细汇总{MMDD}.xlsx / {M}月扣款明细明细{MMDD}.xlsx。"""
+    """生成汇总与明细文件名：{M}月扣款明细汇总{MMDD}.xlsx / {M}月扣款明细{MMDD}.xlsx。"""
     first = dt.date.fromisoformat(start_date)
     last = dt.date.fromisoformat(end_date)
     if (first.year, first.month) == (last.year, last.month):
@@ -324,33 +460,39 @@ def build_output_filenames(
         mmdd = stamp.strftime('%m%d')
     return (
         f'{month_label}扣款明细汇总{mmdd}.xlsx',
-        f'{month_label}扣款明细明细{mmdd}.xlsx',
+        f'{month_label}扣款明细{mmdd}.xlsx',
     )
 
 
 def _create_data_formats(workbook: xlsxwriter.Workbook) -> dict:
+    """对齐专送表头与排版标准：微软雅黑 10 号、居中、表头浅橙 #F8CBAD、剔除列纯黄 #FFFF00。"""
     base = {
         'font_name': '微软雅黑',
         'font_size': 10,
+        'font_color': '#000000',
         'align': 'center',
         'valign': 'vcenter',
         'border': 1,
         'border_color': '#D9D9D9',
     }
     return {
-        'header': workbook.add_format({**base, 'bold': True, 'bg_color': '#D9E1F2'}),
+        'header': workbook.add_format({**base, 'bold': True, 'bg_color': '#F8CBAD'}),
+        'header_yellow': workbook.add_format({**base, 'bold': True, 'bg_color': '#FFFF00'}),
         'text': workbook.add_format({**base}),
         'text_at': workbook.add_format({**base, 'num_format': '@'}),
         'int': workbook.add_format({**base, 'num_format': '0'}),
         'amount': workbook.add_format({**base, 'num_format': '0.00'}),
+        'percent': workbook.add_format({**base, 'num_format': '0.00%'}),
         'date': workbook.add_format({**base, 'num_format': 'yyyy-mm-dd'}),
         'datetime': workbook.add_format({**base, 'num_format': 'yyyy-mm-dd hh:mm:ss'}),
     }
 
 
-def _display_value_for_width(val) -> str:
-    if val is None:
+def _display_value_for_width(val, is_percent: bool = False) -> str:
+    if val is None or val == '':
         return ''
+    if is_percent and isinstance(val, (int, float)):
+        return f'{val * 100:.2f}%'
     if isinstance(val, dt.datetime):
         return val.strftime('%Y-%m-%d %H:%M:%S')
     if isinstance(val, dt.date):
@@ -388,11 +530,12 @@ def _write_data_sheet(
     ws.set_row(0, 22)
     widths: dict[int, float] = {}
     for col_idx, label in enumerate(headers):
-        ws.write(0, col_idx, label, formats['header'])
+        hdr_fmt = formats['header_yellow'] if label in _EXCLUSION_HEADER_LABELS else formats['header']
+        ws.write(0, col_idx, label, hdr_fmt)
         widths[col_idx] = display_width(label)
 
     for row_idx, (category, raw_row) in enumerate(row_records, 1):
-        base_vals = _row_values(raw_row)
+        base_vals = _row_values(raw_row, category=category or '')
         full_vals: list = []
         if include_category_first:
             full_vals.append(category or '')
@@ -438,32 +581,95 @@ def _write_data_sheet(
         ws.set_column(col_idx, col_idx, clamp_width(raw_w))
 
 
+def _write_ontime_sheet(
+    workbook: xlsxwriter.Workbook,
+    ontime_rows: list[dict],
+    formats: dict,
+    *,
+    include_month: bool = False,
+    append_exclusion_cols: bool = False,
+) -> tuple[int, int]:
+    """写出「准时率」子表（月维度骑手分析准时率 < 96.5%），返回 (site_col_idx, flag_col_idx)。"""
+    ws = workbook.add_worksheet(ONTIME_SHEET_NAME)
+    ws.freeze_panes(1, 0)
+
+    headers: list[str] = []
+    keys: list[str] = []
+    if include_month:
+        headers.append('月份')
+        keys.append('__month__')
+    for k, label in ONTIME_COLUMNS:
+        headers.append(label)
+        keys.append(k)
+    if append_exclusion_cols:
+        headers.extend(('是否剔除', '剔除原因'))
+        keys.extend(('__exclude_flag__', '__exclude_reason__'))
+
+    ws.set_row(0, 22)
+    widths: dict[int, float] = {}
+    for col_idx, label in enumerate(headers):
+        hdr_fmt = formats['header_yellow'] if label in _EXCLUSION_HEADER_LABELS else formats['header']
+        ws.write(0, col_idx, label, hdr_fmt)
+        widths[col_idx] = display_width(label)
+
+    for row_idx, raw_row in enumerate(ontime_rows, 1):
+        vals = _ontime_row_values(raw_row, include_month=include_month)
+        if append_exclusion_cols:
+            vals.extend(('', ''))
+        sample_width = row_idx <= 500
+        for col_idx, (key, val) in enumerate(zip(keys, vals)):
+            if key in _ONTIME_INT_KEYS:
+                if isinstance(val, int) and not isinstance(val, bool):
+                    ws.write_number(row_idx, col_idx, val, formats['int'])
+                else:
+                    ws.write_string(row_idx, col_idx, str(val or ''), formats['text'])
+            elif key in _ONTIME_RATE_KEYS:
+                if isinstance(val, (int, float)):
+                    ws.write_number(row_idx, col_idx, val, formats['percent'])
+                else:
+                    ws.write(row_idx, col_idx, '', formats['text'])
+            else:
+                ws.write(row_idx, col_idx, '' if val is None else val, formats['text'])
+
+            if sample_width and val not in (None, ''):
+                w = display_width(_display_value_for_width(val, is_percent=(key in _ONTIME_RATE_KEYS)))
+                if w > widths.get(col_idx, 0.0):
+                    widths[col_idx] = w
+
+    if headers:
+        ws.autofilter(0, 0, max(len(ontime_rows), 1), len(headers) - 1)
+    for col_idx, raw_w in widths.items():
+        ws.set_column(col_idx, col_idx, clamp_width(raw_w))
+
+    site_col_idx = keys.index('site_name')
+    flag_col_idx = keys.index('__exclude_flag__') if '__exclude_flag__' in keys else len(keys)
+    return site_col_idx, flag_col_idx
+
+
 def _write_exclusion_board_sheet(
     workbook: xlsxwriter.Workbook,
-    category_sheets: list[tuple[str, list[dict]]],
+    sheet_specs: list[dict],
 ) -> None:
-    """在第 1 个子表写入带实时公式的「剔除看板」（沿用专送配色、边框与公式结构）。"""
+    """在第 1 个子表写入带实时公式的「剔除看板」（支持各分类子表与「准时率」子表各自列位联动）。"""
     ws = workbook.add_worksheet('剔除看板')
-    if not category_sheets:
+    if not sheet_specs:
         return
-
-    site_col_idx = next(i for i, (k, _) in enumerate(COLUMNS) if k == 'siteName')
-    flag_col_idx = len(COLUMNS)  # 紧接保留 19 列后的「是否剔除」列
-    site_col_letter = _xlsx_col_letter(site_col_idx)
-    flag_col_letter = _xlsx_col_letter(flag_col_idx)
 
     all_sites: set[str] = set()
     sheet_metas = []
-    for sheet_name, rows in category_sheets:
+    for spec in sheet_specs:
         site_counts: Counter[str] = Counter()
-        for r in rows:
-            site = str(r.get('siteName') or '').strip()
+        site_key = spec['site_key']
+        for r in spec['rows']:
+            site = str(r.get(site_key) or '').strip()
             if site:
                 all_sites.add(site)
                 site_counts[site] += 1
         sheet_metas.append({
-            'sheet_name': sheet_name,
-            'label': sheet_name,
+            'sheet_name': spec['sheet_name'],
+            'label': spec['sheet_name'],
+            'site_col_letter': _xlsx_col_letter(spec['site_col_idx']),
+            'flag_col_letter': _xlsx_col_letter(spec['flag_col_idx']),
             'site_counts': site_counts,
             'total_rows': sum(site_counts.values()),
         })
@@ -570,6 +776,8 @@ def _write_exclusion_board_sheet(
         ws.write(row_idx, 0, site, fmt_site_cell)
         for i, meta in enumerate(sheet_metas):
             quoted_sheet = "'" + meta['sheet_name'].replace("'", "''") + "'"
+            site_col = meta['site_col_letter']
+            flag_col = meta['flag_col_letter']
             tot_col = _xlsx_col_letter(1 + n + i)
             exc_col = _xlsx_col_letter(1 + 2 * n + i)
             cached_tot = meta['site_counts'].get(site, 0)
@@ -582,14 +790,14 @@ def _write_exclusion_board_sheet(
             )
             ws.write_formula(
                 row_idx, 1 + n + i,
-                f'=COUNTIF({quoted_sheet}!${site_col_letter}:${site_col_letter},$A{excel_row})',
+                f'=COUNTIF({quoted_sheet}!${site_col}:${site_col},$A{excel_row})',
                 _pick_edge(i, fmt_int, fmt_int_l, fmt_int_r, fmt_int_lr),
                 cached_tot,
             )
             ws.write_formula(
                 row_idx, 1 + 2 * n + i,
-                f'=COUNTIFS({quoted_sheet}!${site_col_letter}:${site_col_letter},$A{excel_row},'
-                f'{quoted_sheet}!${flag_col_letter}:${flag_col_letter},"是")',
+                f'=COUNTIFS({quoted_sheet}!${site_col}:${site_col},$A{excel_row},'
+                f'{quoted_sheet}!${flag_col}:${flag_col},"是")',
                 _pick_edge(i, fmt_int, fmt_int_l, fmt_int_r, fmt_int_lr),
                 0,
             )
@@ -623,8 +831,14 @@ def _write_exclusion_board_sheet(
     ws.freeze_panes(2, 1)
 
 
-def write_summary_workbook(classified_rows: list[tuple[str, dict]], target: Path) -> Path:
-    """写出汇总工作簿（单子表「扣款明细汇总」，第 1 列新增「扣罚分类」+ 保留 19 列）。"""
+def write_summary_workbook(
+    classified_rows: list[tuple[str, dict]],
+    target: Path,
+    *,
+    ontime_rows: list[dict] | None = None,
+    include_ontime_month: bool = False,
+) -> Path:
+    """写出汇总工作簿（子表「扣款明细汇总」+ 子表「准时率」）。"""
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name('.' + target.name + '.tmp')
@@ -640,6 +854,13 @@ def write_summary_workbook(classified_rows: list[tuple[str, dict]], target: Path
             include_category_first=True,
             append_exclusion_cols=False,
         )
+        _write_ontime_sheet(
+            wb,
+            ontime_rows or [],
+            formats,
+            include_month=include_ontime_month,
+            append_exclusion_cols=False,
+        )
         wb.close()
         temporary.replace(target)
         return target
@@ -647,8 +868,14 @@ def write_summary_workbook(classified_rows: list[tuple[str, dict]], target: Path
         temporary.unlink(missing_ok=True)
 
 
-def write_detail_workbook(classified_rows: list[tuple[str, dict]], target: Path) -> Path:
-    """写出明细工作簿（第 1 子表「剔除看板」+ 固定 6 个分类子表 + 如有则追加「其他」子表）。"""
+def write_detail_workbook(
+    classified_rows: list[tuple[str, dict]],
+    target: Path,
+    *,
+    ontime_rows: list[dict] | None = None,
+    include_ontime_month: bool = False,
+) -> Path:
+    """写出明细工作簿（第 1 子表「剔除看板」+ 固定 6 分类子表 + 「准时率」子表 + 如有则追加「其他」子表）。"""
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name('.' + target.name + '.tmp')
@@ -661,20 +888,65 @@ def write_detail_workbook(classified_rows: list[tuple[str, dict]], target: Path)
         else:
             other_rows.append(raw_row)
 
-    category_sheets: list[tuple[str, list[dict]]] = [(cat, grouped[cat]) for cat in CATEGORY_ORDER]
+    penalty_site_col_idx = next(i for i, (k, _) in enumerate(COLUMNS) if k == 'siteName')
+    penalty_flag_col_idx = len(COLUMNS)
+    ontime_site_col_idx = (1 if include_ontime_month else 0) + next(
+        i for i, (k, _) in enumerate(ONTIME_COLUMNS) if k == 'site_name'
+    )
+    ontime_flag_col_idx = (1 if include_ontime_month else 0) + len(ONTIME_COLUMNS)
+
+    board_specs: list[dict] = []
+    for cat in CATEGORY_ORDER:
+        board_specs.append({
+            'sheet_name': cat,
+            'rows': grouped[cat],
+            'site_key': 'siteName',
+            'site_col_idx': penalty_site_col_idx,
+            'flag_col_idx': penalty_flag_col_idx,
+        })
+    board_specs.append({
+        'sheet_name': ONTIME_SHEET_NAME,
+        'rows': ontime_rows or [],
+        'site_key': 'site_name',
+        'site_col_idx': ontime_site_col_idx,
+        'flag_col_idx': ontime_flag_col_idx,
+    })
     if other_rows:
-        category_sheets.append((OTHER_CATEGORY, other_rows))
+        board_specs.append({
+            'sheet_name': OTHER_CATEGORY,
+            'rows': other_rows,
+            'site_key': 'siteName',
+            'site_col_idx': penalty_site_col_idx,
+            'flag_col_idx': penalty_flag_col_idx,
+        })
 
     wb = xlsxwriter.Workbook(str(temporary), {'constant_memory': False})
     try:
         formats = _create_data_formats(wb)
-        _write_exclusion_board_sheet(wb, category_sheets)
-        for sheet_name, rows in category_sheets:
+        _write_exclusion_board_sheet(wb, board_specs)
+        for cat in CATEGORY_ORDER:
             _write_data_sheet(
                 wb,
-                sheet_name,
+                cat,
                 list(COLUMNS),
-                [(None, r) for r in rows],
+                [(cat, r) for r in grouped[cat]],
+                formats,
+                include_category_first=False,
+                append_exclusion_cols=True,
+            )
+        _write_ontime_sheet(
+            wb,
+            ontime_rows or [],
+            formats,
+            include_month=include_ontime_month,
+            append_exclusion_cols=True,
+        )
+        if other_rows:
+            _write_data_sheet(
+                wb,
+                OTHER_CATEGORY,
+                list(COLUMNS),
+                [(OTHER_CATEGORY, r) for r in other_rows],
                 formats,
                 include_category_first=False,
                 append_exclusion_cols=True,
@@ -691,14 +963,29 @@ def write_penalty_workbooks(
     start_date: str,
     end_date: str,
     directory: str | Path,
-    stamp: dt.date | dt.datetime | None = None,
+    stamp: str | dt.date | dt.datetime | None = None,
+    *,
+    ontime_rows: list[dict] | None = None,
+    include_ontime_month: bool = False,
 ) -> tuple[Path, Path, dict]:
-    """基于已拉取的原始记录生成汇总与明细双工作簿，返回 (summary_path, detail_path, stats)。"""
+    """基于已拉取的扣罚与月维度准时率记录生成汇总与明细双工作簿。"""
     classified, stats = prepare_classified_rows(rows)
+    prepared_ontime = prepare_ontime_rows(ontime_rows or [], stamp=stamp)
+    stats['ontime_rows'] = len(prepared_ontime)
     summary_name, detail_name = build_output_filenames(start_date, end_date, stamp=stamp)
     out_dir = Path(directory)
-    summary_path = write_summary_workbook(classified, out_dir / summary_name)
-    detail_path = write_detail_workbook(classified, out_dir / detail_name)
+    summary_path = write_summary_workbook(
+        classified,
+        out_dir / summary_name,
+        ontime_rows=prepared_ontime,
+        include_ontime_month=include_ontime_month,
+    )
+    detail_path = write_detail_workbook(
+        classified,
+        out_dir / detail_name,
+        ontime_rows=prepared_ontime,
+        include_ontime_month=include_ontime_month,
+    )
     return summary_path, detail_path, stats
 
 
@@ -708,20 +995,41 @@ def generate_penalty_workbooks(
     directory: str | Path,
     log=lambda *_: None,
     cancelled=None,
-    stamp: dt.date | dt.datetime | None = None,
+    stamp: str | dt.date | dt.datetime | None = None,
 ) -> tuple[Path, Path]:
-    """下载、分类并生成小象超市灯塔扣款明细汇总与明细双工作簿。"""
+    """下载、分类扣罚明细并同步拉取月维度骑手分析准时率(<96.5%)，生成汇总与明细双工作簿。"""
     session = xl._authenticated_session('扣罚明细', False, True)
     try:
         rows, _ = _fetch_all_rows(session, start_date, end_date, log, cancelled)
     finally:
         session.close()
+
+    # 严格同步拉取同月份月维度骑手分析；若知了看板登录失效直接报错，不产出残缺文件
+    import xiaoxiang_board as xb
+    monthly_fetched = xb.fetch_rider_monthly_range(start_date, end_date, log=log, cancelled=cancelled)
+    months_data = monthly_fetched['months']
+    include_ontime_month = len(months_data) > 1
+    merged_monthly_rows: list[dict] = []
+    for ym, m_rows in months_data:
+        for r in m_rows:
+            if include_ontime_month:
+                merged_monthly_rows.append({**r, '__month__': ym})
+            else:
+                merged_monthly_rows.append(r)
+
     summary_path, detail_path, stats = write_penalty_workbooks(
-        rows, start_date, end_date, directory, stamp=stamp
+        rows,
+        start_date,
+        end_date,
+        directory,
+        stamp=stamp,
+        ontime_rows=merged_monthly_rows,
+        include_ontime_month=include_ontime_month,
     )
     ordered_parts = [f"{cat} {stats['counts'].get(cat, 0)}" for cat in CATEGORY_ORDER]
     if stats['counts'].get(OTHER_CATEGORY, 0):
         ordered_parts.append(f"{OTHER_CATEGORY} {stats['counts'][OTHER_CATEGORY]}")
+    ordered_parts.append(f"准时率 {stats['ontime_rows']}")
     log(
         f"[完成] 小象扣款明细（{start_date} 至 {end_date}）：原始 {stats['total_raw']} 条，"
         f"剔除合作商 {stats['excluded_partner']} 条，有效 {stats['valid_rows']} 条"
@@ -742,3 +1050,193 @@ def generate_penalty_detail(
         start_date, end_date, directory, log=log, cancelled=cancelled
     )
     return detail_path
+
+
+# ---------------------------------------------------------------------------
+# 灯塔查询 → 扣款明细：按月实时拉取 + 5 分钟缓存 + 组合筛选 + 筛选结果导出
+# ---------------------------------------------------------------------------
+
+def _month_date_bounds(month_str: str) -> tuple[str, str]:
+    text = str(month_str or '').strip()
+    if len(text) != 7 or text[4] != '-':
+        raise ValueError('月份格式必须为 YYYY-MM')
+    year, month = int(text[:4]), int(text[5:7])
+    if not (2020 <= year <= 2100 and 1 <= month <= 12):
+        raise ValueError('月份超出有效范围')
+    first = dt.date(year, month, 1)
+    if month == 12:
+        last = dt.date(year, 12, 31)
+    else:
+        last = dt.date(year, month + 1, 1) - dt.timedelta(days=1)
+    return first.isoformat(), last.isoformat()
+
+
+def serialize_classified_record(category: str, row: dict) -> dict:
+    """将单条已分类扣罚记录序列化为前端查询展示字典。"""
+    ctime_dt = _ms_to_beijing_datetime(row.get('ctime'))
+    vdate = _ms_to_beijing_date(row.get('violationDate'))
+    penalty_dec = _format_amount_decimal(row, 'penaltyAmount')
+    damage_dec = _format_amount_decimal(row, 'goodsDamageAmount')
+    deduct_dec = compute_deduct_amount_decimal(category, row)
+    return {
+        'category': category,
+        'id': '' if row.get('id') is None else str(row.get('id')).strip(),
+        'ctime': ctime_dt.strftime('%Y-%m-%d %H:%M:%S') if ctime_dt else '',
+        'firstRuleName': str(row.get('firstRuleName') or '').strip(),
+        'secondRuleName': str(row.get('secondRuleName') or '').strip(),
+        'thirdRuleName': str(row.get('thirdRuleName') or '').strip(),
+        'fourthRuleName': str(row.get('fourthRuleName') or '').strip(),
+        'penaltyTimes': int(row.get('penaltyTimes') or 0) if isinstance(row.get('penaltyTimes'), (int, float)) else 0,
+        'dataSourceName': str(row.get('dataSourceName') or '').strip(),
+        'cityName': str(row.get('cityName') or '').strip(),
+        'siteName': str(row.get('siteName') or '').strip(),
+        'violatorId': '' if row.get('violatorId') is None else str(row.get('violatorId')).strip(),
+        'violatorName': str(row.get('violatorName') or '').strip(),
+        'violationDate': vdate.isoformat() if vdate else '',
+        'penaltyAmount': float(penalty_dec),
+        'goodsDamageAmount': float(damage_dec),
+        'deductAmount': float(deduct_dec),
+        'outOrderId': '' if row.get('outOrderId') is None else str(row.get('outOrderId')).strip(),
+        'judgeOrderType': str(row.get('judgeOrderType') or '').strip(),
+        'judgeOrderId': '' if row.get('judgeOrderId') is None else str(row.get('judgeOrderId')).strip(),
+        'remark': str(row.get('remark') or '').strip(),
+        '_penalty_dec': penalty_dec,
+        '_damage_dec': damage_dec,
+        '_deduct_dec': deduct_dec,
+    }
+
+
+def fetch_month_penalty_cached(month: str, *, force_refresh: bool = False) -> dict:
+    """按月拉取小象扣罚明细（自动剔除合作商并分类），服务端缓存 5 分钟。"""
+    start_date, end_date = _month_date_bounds(month)
+    now = time.monotonic()
+    if not force_refresh:
+        with _MONTH_CACHE_LOCK:
+            entry = _MONTH_CACHE.get(month)
+            if entry and (now - entry['fetched_mono']) < _MONTH_CACHE_TTL_SECONDS:
+                return entry
+
+    session = xl._authenticated_session('扣罚明细', False, True)
+    try:
+        raw_rows, _ = _fetch_all_rows(session, start_date, end_date, lambda *_: None, None)
+    finally:
+        session.close()
+
+    classified, stats = prepare_classified_rows(raw_rows)
+    items = [serialize_classified_record(cat, r) for cat, r in classified]
+    cities = sorted({it['cityName'] for it in items if it['cityName']})
+    city_sites: dict[str, list[str]] = {}
+    all_sites_set: set[str] = set()
+    for it in items:
+        s = it['siteName']
+        c = it['cityName']
+        if s:
+            all_sites_set.add(s)
+            if c:
+                city_sites.setdefault(c, set()).add(s)
+    city_sites_sorted = {c: sorted(v) for c, v in city_sites.items()}
+
+    entry = {
+        'month': month,
+        'start_date': start_date,
+        'end_date': end_date,
+        'fetched_mono': time.monotonic(),
+        'fetched_at': dt.datetime.now(_TZ).strftime('%Y-%m-%d %H:%M:%S'),
+        'stats': stats,
+        'classified': classified,
+        'items': items,
+        'cities': cities,
+        'sites': sorted(all_sites_set),
+        'city_sites': city_sites_sorted,
+    }
+    with _MONTH_CACHE_LOCK:
+        _MONTH_CACHE[month] = entry
+    return entry
+
+
+def filter_penalty_items(
+    items: list[dict],
+    *,
+    categories: list[str] | None = None,
+    city: str = '',
+    site: str = '',
+    violator_id: str = '',
+    violator_name: str = '',
+    order_id: str = '',
+    judge_order_id: str = '',
+) -> tuple[list[dict], dict]:
+    """组合筛选并精确累加金额（Decimal）。"""
+    cat_set = {c.strip() for c in (categories or []) if c and c.strip()}
+    city_q = city.strip()
+    site_q = site.strip()
+    vid_q = violator_id.strip()
+    vname_q = violator_name.strip().lower()
+    oid_q = order_id.strip()
+    jid_q = judge_order_id.strip()
+
+    matched: list[dict] = []
+    penalty_sum = Decimal('0.00')
+    damage_sum = Decimal('0.00')
+    cat_counts: Counter[str] = Counter()
+
+    for it in items:
+        if cat_set and it['category'] not in cat_set:
+            continue
+        if city_q and it['cityName'] != city_q:
+            continue
+        if site_q and site_q.lower() not in it['siteName'].lower():
+            continue
+        if vid_q and vid_q not in it['violatorId']:
+            continue
+        if vname_q and vname_q not in it['violatorName'].lower():
+            continue
+        if oid_q and oid_q not in it['outOrderId']:
+            continue
+        if jid_q and jid_q not in it['judgeOrderId']:
+            continue
+        matched.append(it)
+        penalty_sum += it['_penalty_dec']
+        damage_sum += it['_damage_dec']
+        cat_counts[it['category']] += 1
+
+    summary = {
+        'matched_rows': len(matched),
+        'penalty_amount_sum': float(penalty_sum.quantize(Decimal('0.01'))),
+        'goods_damage_sum': float(damage_sum.quantize(Decimal('0.01'))),
+        'category_counts': {cat: cat_counts.get(cat, 0) for cat in CATEGORY_ORDER},
+    }
+    if cat_counts.get(OTHER_CATEGORY, 0):
+        summary['category_counts'][OTHER_CATEGORY] = cat_counts[OTHER_CATEGORY]
+    return matched, summary
+
+
+def export_filtered_penalty_workbook(
+    classified: list[tuple[str, dict]],
+    matched_ids: set[str],
+    target: Path,
+) -> Path:
+    """按当前筛选命中的扣罚记录导出单表 Excel（复用专送浅橙表头与常规数值/日期格式）。"""
+    filtered_pairs = [
+        (cat, row) for cat, row in classified
+        if str(row.get('id') or '').strip() in matched_ids
+    ]
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name('.' + target.name + '.tmp')
+    wb = xlsxwriter.Workbook(str(temporary), {'constant_memory': False})
+    try:
+        formats = _create_data_formats(wb)
+        _write_data_sheet(
+            wb,
+            '扣款明细查询导出',
+            list(COLUMNS),
+            filtered_pairs,
+            formats,
+            include_category_first=True,
+            append_exclusion_cols=False,
+        )
+        wb.close()
+        temporary.replace(target)
+        return target
+    finally:
+        temporary.unlink(missing_ok=True)

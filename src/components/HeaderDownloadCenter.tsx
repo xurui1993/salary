@@ -98,6 +98,7 @@ const DATASET_NAMES: Record<string, string> = {
   baize_employees: '商翼员工总表',
   rider_archive: '骑手档案',
   rider_daily: '骑手日数据',
+  xiaoxiang_rider_monthly: '骑手月数据',
   rider_order_detail: '配送单明细',
   xiaoxiang_attendance_detail: '考勤明细',
   xiaoxiang_penalty_detail: '扣罚明细',

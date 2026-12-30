@@ -184,6 +184,7 @@ export const DATASET_CONFIG_CATALOG: DatasetCatalogItem[] = [
 
   // 小象灯塔
   { id: 'rider_daily', category: 'xiaoxiang', categoryLabel: '小象灯塔', scopeTag: '全城·日期', defaultTitle: '日维度骑手分析', defaultDesc: '商配送骑手日维度单量与人效分析' },
+  { id: 'xiaoxiang_rider_monthly', category: 'xiaoxiang', categoryLabel: '小象灯塔', scopeTag: '全城·按月', defaultTitle: '月维度骑手分析', defaultDesc: '商配送骑手月维度完成单量、准时率与服务指标分析' },
   { id: 'rider_archive', category: 'xiaoxiang', categoryLabel: '小象灯塔', scopeTag: '全城·快照', defaultTitle: '骑手档案', defaultDesc: '灯塔全城骑手身份与站点归属快照' },
   { id: 'detail_orders', category: 'xiaoxiang', categoryLabel: '小象灯塔', scopeTag: '全城·日期', defaultTitle: '配送订单明细', defaultDesc: '商配送逐单运单状态与时效距离表' },
   { id: 'detail_kesu', category: 'xiaoxiang', categoryLabel: '小象灯塔', scopeTag: '全城·日期', defaultTitle: '配送客诉明细', defaultDesc: '商配送客户投诉、索赔与判责明细' },

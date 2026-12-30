@@ -91,8 +91,16 @@ def ensure_ready(platforms, deep_xiaoxiang=False, baize_account_type=None):
 
 def gate_datasets(datasets, baize_account_type=None):
     datasets = list(datasets or ())
-    from download_service import RIDER_DAILY_DATASET
+    from download_service import (
+        RIDER_DAILY_DATASET,
+        XIAOXIANG_PENALTY_DATASET,
+        XIAOXIANG_RIDER_MONTHLY_DATASET,
+    )
     resolved_type = baize_account_type_for_datasets(datasets, explicit=baize_account_type)
+    need_board = any(
+        ds in (RIDER_DAILY_DATASET, XIAOXIANG_RIDER_MONTHLY_DATASET, XIAOXIANG_PENALTY_DATASET)
+        for ds in datasets
+    )
     ensure_ready(platforms_for_datasets(datasets),
-                 deep_xiaoxiang=RIDER_DAILY_DATASET in datasets,
+                 deep_xiaoxiang=need_board,
                  baize_account_type=resolved_type)

@@ -20,6 +20,7 @@ LABELS = {
     'invitation_records':'邀请记录','invitation_summary':'邀请记录汇总','attendance_detail':'骑手出勤明细',
     'baize_employees': '白泽员工资料',
     'rider_daily': '日维度骑手分析',
+    'xiaoxiang_rider_monthly': '月维度骑手分析',
     'detail_orders': '配送订单明细',
     'detail_kesu': '配送客诉明细',
     'detail_reviews': '配送评价明细',
@@ -48,7 +49,7 @@ _NO_PERIOD_WORKBOOKS = frozenset({"rider_info", "goods_rent", "invitation_record
                                    "abnormal_riders", "baize_employees",
                                    "rider_archive", "xiaoxiang_activity_site", "xiaoxiang_activity_person"}) | frozenset(MDR_DATASETS)
 _DETAIL_WORKBOOKS = frozenset({"detail_orders", "detail_kesu", "detail_reviews"})
-_RANGE_WORKBOOKS = frozenset({"rider_order_detail", "xiaoxiang_attendance_detail", "xiaoxiang_penalty_detail"})
+_RANGE_WORKBOOKS = frozenset({"rider_order_detail", "xiaoxiang_attendance_detail", "xiaoxiang_penalty_detail", "xiaoxiang_rider_monthly"})
 _EXCEL_SUFFIXES = frozenset({".xlsx", ".xls"})
 STATUSES = {"queued": "排队中", "running": "执行中", "waiting_login": "等待登录",
             "cancelling": "取消中", "cancelled": "已取消", "success": "已完成",
@@ -118,8 +119,8 @@ def delivery_folder_label(datasets, start, created_at):
 def task_archive_label(datasets):
     def dataset_group(key):
         if key == 'baize_employees': return 'baize'
-        if key in ('rider_daily','detail_orders','detail_kesu','detail_reviews','rider_archive',
-                   'rider_order_detail','xiaoxiang_attendance_detail',
+        if key in ('rider_daily','xiaoxiang_rider_monthly','detail_orders','detail_kesu','detail_reviews','rider_archive',
+                   'rider_order_detail','xiaoxiang_attendance_detail','xiaoxiang_penalty_detail',
                    'xiaoxiang_activity_site','xiaoxiang_activity_person',
                    'xiaoxiang_abnormal_followup'): return 'xiaoxiang'
         if key in MDR_DATASETS or key.startswith('lcmdr_') or key == 'abnormal_riders': return 'lanorange_mdr'

@@ -93,11 +93,13 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
   const [cityId, setCityId] = useState('');
   const [projectCode, setProjectCode] = useState('');
   const [settlementCycle, setSettlementCycle] = useState('');
+  const [price, setPrice] = useState('');
   const [keyword, setKeyword] = useState('');
 
   const [cities, setCities] = useState<FilterOptionCity[]>([]);
   const [projects, setProjects] = useState<FilterOptionProject[]>([]);
   const [settlementCycles, setSettlementCycles] = useState<string[]>([...DEFAULT_SETTLEMENT_CYCLES]);
+  const [prices, setPrices] = useState<string[]>([]);
 
   const [items, setItems] = useState<PriceArchiveItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -141,6 +143,7 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
         cityId?: string;
         projectCode?: string;
         settlementCycle?: string;
+        price?: string;
         keyword?: string;
         fallbackToPrevMonth?: boolean;
       },
@@ -153,6 +156,7 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
         const cid = overrides?.cityId ?? cityId;
         const pcode = overrides?.projectCode ?? projectCode;
         const cycle = overrides?.settlementCycle ?? settlementCycle;
+        const pr = overrides?.price ?? price;
         const kw = overrides?.keyword ?? keyword;
 
         const fetchPage = async (targetMonth: string) => {
@@ -161,6 +165,7 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
           if (cid) qs.set('city_id', cid);
           if (pcode) qs.set('project_code', pcode);
           if (cycle) qs.set('settlement_cycle', cycle);
+          if (pr) qs.set('price', pr);
           if (kw.trim()) qs.set('keyword', kw.trim());
           qs.set('page', String(targetPage));
           qs.set('page_size', String(targetSize));
@@ -207,6 +212,9 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
         if (itemCycles.length || serverCycles.length) {
           setSettlementCycles(prev => mergeSettlementCycles(prev, serverCycles, itemCycles));
         }
+        if (Array.isArray(data.prices)) {
+          setPrices(data.prices.map((v: unknown) => String(v || '').trim()).filter(Boolean));
+        }
         if (data.start_date && data.end_date) {
           setDateRangeText(`${data.start_date} 至 ${data.end_date}`);
         }
@@ -217,7 +225,7 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
         setLoading(false);
       }
     },
-    [apiFetch, cityId, keyword, month, page, pageSize, projectCode, settlementCycle],
+    [apiFetch, cityId, keyword, month, page, pageSize, price, projectCode, settlementCycle],
   );
 
   useEffect(() => {
@@ -241,6 +249,7 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
     setCityId('');
     setProjectCode('');
     setSettlementCycle('');
+    setPrice('');
     setKeyword('');
     setPage(1);
     void loadList(1, pageSize, {
@@ -248,6 +257,7 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
       cityId: '',
       projectCode: '',
       settlementCycle: '',
+      price: '',
       keyword: '',
       fallbackToPrevMonth: true,
     });
@@ -282,6 +292,7 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
           project_code: projectCode,
           project_name: projectName,
           settlement_cycle: settlementCycle,
+          price,
           keyword: keyword.trim(),
         }),
         signal: AbortSignal.timeout(180000),
@@ -311,7 +322,7 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
   };
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  const hasFilters = Boolean(cityId || projectCode || settlementCycle || keyword.trim());
+  const hasFilters = Boolean(cityId || projectCode || settlementCycle || price || keyword.trim());
 
   return (
     <section className="pa-page" aria-label="兼职价格档案">
@@ -375,29 +386,11 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
               onChange={next => {
                 if (!next) return;
                 setMonth(next);
+                setPrice('');
                 setPage(1);
-                void loadList(1, pageSize, { month: next });
+                void loadList(1, pageSize, { month: next, price: '' });
               }}
             />
-
-            <select
-              aria-label="按城市筛选"
-              value={cityId}
-              onChange={e => {
-                const next = e.target.value;
-                setCityId(next);
-                setPage(1);
-                void loadList(1, pageSize, { cityId: next });
-              }}
-              className="pa-select"
-            >
-              <option value="">全部城市</option>
-              {cities.map(c => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
 
             <select
               aria-label="按项目筛选"
@@ -405,8 +398,9 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
               onChange={e => {
                 const next = e.target.value;
                 setProjectCode(next);
+                setPrice('');
                 setPage(1);
-                void loadList(1, pageSize, { projectCode: next });
+                void loadList(1, pageSize, { projectCode: next, price: '' });
               }}
               className="pa-select"
             >
@@ -419,13 +413,34 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
             </select>
 
             <select
+              aria-label="按城市筛选"
+              value={cityId}
+              onChange={e => {
+                const next = e.target.value;
+                setCityId(next);
+                setPrice('');
+                setPage(1);
+                void loadList(1, pageSize, { cityId: next, price: '' });
+              }}
+              className="pa-select"
+            >
+              <option value="">全部城市</option>
+              {cities.map(c => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+
+            <select
               aria-label="按结算周期筛选"
               value={settlementCycle}
               onChange={e => {
                 const next = e.target.value;
                 setSettlementCycle(next);
+                setPrice('');
                 setPage(1);
-                void loadList(1, pageSize, { settlementCycle: next });
+                void loadList(1, pageSize, { settlementCycle: next, price: '' });
               }}
               className="pa-select pa-select--sm"
             >
@@ -433,6 +448,25 @@ export function PriceArchivePanel({ apiFetch, active = true }: PriceArchivePanel
               {settlementCycles.map(cycle => (
                 <option key={cycle} value={cycle}>
                   {cycle}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="按单价筛选"
+              value={price}
+              onChange={e => {
+                const next = e.target.value;
+                setPrice(next);
+                setPage(1);
+                void loadList(1, pageSize, { price: next });
+              }}
+              className="pa-select pa-select--sm"
+            >
+              <option value="">全部单价</option>
+              {prices.map(val => (
+                <option key={val} value={val}>
+                  ¥{val}
                 </option>
               ))}
             </select>

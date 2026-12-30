@@ -4,11 +4,13 @@ from __future__ import annotations
 import asyncio
 import calendar
 import datetime as dt
+from decimal import Decimal, InvalidOperation
 import io
 from pathlib import Path
 import shutil
 import tempfile
 import threading
+import time
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -25,6 +27,98 @@ router = APIRouter(prefix='/api/parttime/price-archive')
 PAGE_PATH = '/admin/part-time-price/archive/page'
 EXPORT_PATH = '/admin/part-time-price/archive/export'
 DEFAULT_SETTLEMENT_CYCLES = ('月结', '半月结', '周结', '日结')
+_PRICE_CACHE_TTL = 300
+_PRICE_CACHE_LOCK = threading.Lock()
+_PRICE_CACHE: dict[tuple, dict] = {}
+
+
+def _normalize_price_str(value) -> str:
+    """将单价值规范为精确去尾零十进制字符串（如 6.50 -> '6.5'，10.00 -> '10'），避免科学计数法与浮点误差。"""
+    if value is None or isinstance(value, bool):
+        return ''
+    text = str(value).strip().replace('¥', '').replace('￥', '').replace(',', '')
+    if not text:
+        return ''
+    try:
+        dec = Decimal(text)
+    except InvalidOperation:
+        return text
+    formatted = format(dec, 'f')
+    if '.' in formatted:
+        formatted = formatted.rstrip('0').rstrip('.')
+    return '0' if formatted in ('-0', '') else formatted
+
+
+def _sorted_unique_prices(values) -> list[str]:
+    seen: dict[str, Decimal] = {}
+    for raw in values or ():
+        norm = _normalize_price_str(raw)
+        if not norm or norm in seen:
+            continue
+        try:
+            seen[norm] = Decimal(norm)
+        except InvalidOperation:
+            seen[norm] = Decimal('999999999')
+    return [k for k, _ in sorted(seen.items(), key=lambda kv: (kv[1], kv[0]))]
+
+
+def _load_scope_items_cached(
+    norm_month: str,
+    city_id: str,
+    project_code: str,
+    settlement_cycle: str,
+    keyword: str,
+    params: list[tuple[str, str]],
+    *,
+    max_pages: int = 20,
+) -> dict:
+    """按筛选条件拉取全部记录并缓存 5 分钟，供单价下拉生成与精确单价筛选复用。"""
+    cache_key = (norm_month, city_id.strip(), project_code.strip(), settlement_cycle.strip(), keyword.strip())
+    now = time.monotonic()
+    with _PRICE_CACHE_LOCK:
+        cached = _PRICE_CACHE.get(cache_key)
+        if cached and (now - cached['mono']) < _PRICE_CACHE_TTL:
+            return cached
+
+    cancelled = threading.Event()
+
+    def _log(*_a, **_k):
+        pass
+
+    all_items: list[dict] = []
+    total = 0
+    batch_size = 500
+    with authenticated(SOURCE, _log, cancelled) as session:
+        for page_num in range(1, max_pages + 1):
+            data = _json(
+                session,
+                PAGE_PATH,
+                params + [('pageNum', str(page_num)), ('pageSize', str(batch_size))],
+                _log,
+            )
+            page_items = data.get('list') or data.get('records') or []
+            if page_num == 1:
+                total = int(data.get('total') or 0)
+            all_items.extend(it for it in page_items if isinstance(it, dict))
+            if not page_items or len(all_items) >= total:
+                break
+
+    prices = _sorted_unique_prices(it.get('price') for it in all_items)
+    cycles = merge_settlement_cycles(
+        str(it.get('settlementCycle') or '').strip()
+        for it in all_items
+        if it.get('settlementCycle')
+    )
+    entry = {
+        'mono': time.monotonic(),
+        'items': all_items,
+        'total': total,
+        'prices': prices,
+        'settlement_cycles': cycles,
+    }
+    with _PRICE_CACHE_LOCK:
+        _PRICE_CACHE[cache_key] = entry
+    return entry
 
 
 def merge_settlement_cycles(*groups) -> list[str]:
@@ -88,6 +182,7 @@ def _fetch_price_archive_page(
     project_code: str,
     settlement_cycle: str,
     keyword: str,
+    price: str = '',
 ) -> dict:
     norm_month, start_date, end_date, params = _build_query_params(
         month,
@@ -96,35 +191,63 @@ def _fetch_price_archive_page(
         settlement_cycle=settlement_cycle,
         keyword=keyword,
     )
-    cancelled = threading.Event()
-
-    def _log(*_a, **_k):
-        pass
-
-    with authenticated(SOURCE, _log, cancelled) as session:
-        data = _json(
-            session,
-            PAGE_PATH,
-            params + [('pageNum', str(page)), ('pageSize', str(page_size))],
-            _log,
+    target_price = _normalize_price_str(price)
+    if target_price:
+        scope = _load_scope_items_cached(
+            norm_month, city_id, project_code, settlement_cycle, keyword, params
         )
+        matched = [
+            it for it in scope['items']
+            if _normalize_price_str(it.get('price')) == target_price
+        ]
+        total = len(matched)
+        start_idx = max(0, (page - 1) * page_size)
+        return {
+            'items': matched[start_idx:start_idx + page_size],
+            'total': total,
+            'page': page,
+            'page_size': page_size,
+            'month': norm_month,
+            'start_date': start_date,
+            'end_date': end_date,
+            'settlement_cycles': scope['settlement_cycles'],
+            'prices': scope['prices'],
+        }
 
-    items = data.get('list') or data.get('records') or []
-    total = int(data.get('total') or 0)
-    discovered_cycles = [
-        str(item.get('settlementCycle') or '').strip()
-        for item in items
-        if isinstance(item, dict) and item.get('settlementCycle')
-    ]
+    scope = _load_scope_items_cached(
+        norm_month, city_id, project_code, settlement_cycle, keyword, params, max_pages=10
+    )
+    all_items = scope['items']
+    total = scope['total']
+    start_idx = max(0, (page - 1) * page_size)
+    if start_idx < len(all_items) or total <= len(all_items):
+        page_items = all_items[start_idx:start_idx + page_size]
+    else:
+        cancelled = threading.Event()
+
+        def _log(*_a, **_k):
+            pass
+
+        with authenticated(SOURCE, _log, cancelled) as session:
+            data = _json(
+                session,
+                PAGE_PATH,
+                params + [('pageNum', str(page)), ('pageSize', str(page_size))],
+                _log,
+            )
+        page_items = data.get('list') or data.get('records') or []
+        total = int(data.get('total') or total)
+
     return {
-        'items': items,
+        'items': page_items,
         'total': total,
         'page': page,
         'page_size': page_size,
         'month': norm_month,
         'start_date': start_date,
         'end_date': end_date,
-        'settlement_cycles': merge_settlement_cycles(discovered_cycles),
+        'settlement_cycles': scope['settlement_cycles'],
+        'prices': scope['prices'],
     }
 
 
@@ -180,6 +303,7 @@ def _filter_price_archive_workbook(
     project_name: str = '',
     settlement_cycle: str = '',
     keyword: str = '',
+    price: str = '',
 ) -> bytes:
     """流式校验导出的 Excel 行是否严格匹配页面筛选条件（O(N) 线性过滤，避免大表卡顿）。"""
     city_clean = (city_name or '').strip().rstrip('市')
@@ -187,7 +311,8 @@ def _filter_price_archive_workbook(
     proj_name_clean = (project_name or '').strip().lower()
     cycle_clean = (settlement_cycle or '').strip()
     kw_clean = (keyword or '').strip().lower()
-    if not any((city_clean, proj_code_clean, proj_name_clean, cycle_clean, kw_clean)):
+    price_clean = _normalize_price_str(price)
+    if not any((city_clean, proj_code_clean, proj_name_clean, cycle_clean, kw_clean, price_clean)):
         return raw_bytes
 
     try:
@@ -212,6 +337,7 @@ def _filter_price_archive_workbook(
         city_cols = [i for i, h in enumerate(headers) if '城市' in h]
         proj_cols = [i for i, h in enumerate(headers) if '项目' in h]
         cycle_cols = [i for i, h in enumerate(headers) if '周期' in h]
+        price_cols = [i for i, h in enumerate(headers) if '单价' in h]
         has_proj_filter = bool(proj_name_clean or proj_code_clean) and bool(proj_cols)
 
         kept_rows: list[tuple] = []
@@ -248,6 +374,13 @@ def _filter_price_archive_workbook(
                 if not any(
                     i < len(row) and row[i] is not None and str(row[i]).strip() == cycle_clean
                     for i in cycle_cols
+                ):
+                    dropped += 1
+                    continue
+            if price_clean and price_cols:
+                if not any(
+                    i < len(row) and row[i] is not None and _normalize_price_str(row[i]) == price_clean
+                    for i in price_cols
                 ):
                     dropped += 1
                     continue
@@ -292,6 +425,7 @@ def _export_price_archive_bytes(
     project_name: str,
     settlement_cycle: str,
     keyword: str,
+    price: str = '',
 ) -> tuple[bytes, str]:
     norm_month, _start_date, _end_date, params = _build_query_params(
         month,
@@ -318,14 +452,18 @@ def _export_price_archive_bytes(
             project_name=project_name,
             settlement_cycle=settlement_cycle,
             keyword=keyword,
+            price=price,
         )
         parts = ['兼职价格档案', norm_month]
-        if (city_name or '').strip():
-            parts.append(city_name.strip())
         if (project_name or '').strip():
             parts.append(project_name.strip())
+        if (city_name or '').strip():
+            parts.append(city_name.strip())
         if (settlement_cycle or '').strip():
             parts.append(settlement_cycle.strip())
+        price_clean = _normalize_price_str(price)
+        if price_clean:
+            parts.append(f'单价{price_clean}')
         if (keyword or '').strip():
             parts.append(keyword.strip()[:16])
         filename = '_'.join(parts) + '.xlsx'
@@ -342,6 +480,7 @@ class PriceArchiveExportPayload(BaseModel):
     project_name: str = ''
     settlement_cycle: str = ''
     keyword: str = ''
+    price: str = ''
 
 
 @router.get('/list')
@@ -352,6 +491,7 @@ async def list_price_archive(
     project_code: str = Query(default=''),
     settlement_cycle: str = Query(default=''),
     keyword: str = Query(default=''),
+    price: str = Query(default=''),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
 ):
@@ -366,6 +506,7 @@ async def list_price_archive(
             project_code,
             settlement_cycle,
             keyword,
+            price,
         )
     except SourceAuthenticationRequired as exc:
         raise HTTPException(401, str(exc) or '新蓝橙登录已失效，请先完成登录') from None
@@ -397,6 +538,7 @@ async def export_price_archive(payload: PriceArchiveExportPayload, request: Requ
             payload.project_name,
             payload.settlement_cycle,
             payload.keyword,
+            payload.price,
         )
     except SourceAuthenticationRequired as exc:
         raise HTTPException(401, str(exc) or '新蓝橙登录已失效，请先完成登录') from None

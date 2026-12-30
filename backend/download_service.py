@@ -44,6 +44,7 @@ from fengshen_merchant_protocol import KINDS as MERCHANT_DATASETS,MERCHANT,INVIT
 
 BAIZE_DATASET = "baize_employees"
 RIDER_DAILY_DATASET = "rider_daily"
+XIAOXIANG_RIDER_MONTHLY_DATASET = "xiaoxiang_rider_monthly"
 DETAIL_ORDERS_DATASET = "detail_orders"
 DETAIL_KESU_DATASET = "detail_kesu"
 DETAIL_REVIEWS_DATASET = "detail_reviews"
@@ -56,7 +57,7 @@ ACTIVITY_SITE_DATASET = "xiaoxiang_activity_site"
 ACTIVITY_PERSON_DATASET = "xiaoxiang_activity_person"
 XIAOXIANG_ACTIVITY_DATASETS = (ACTIVITY_SITE_DATASET, ACTIVITY_PERSON_DATASET)
 XIAOXIANG_SNAPSHOT = frozenset((RIDER_ARCHIVE_DATASET, *XIAOXIANG_ACTIVITY_DATASETS))
-XIAOXIANG_DATASETS = (RIDER_DAILY_DATASET,) + DETAIL_DATASETS
+XIAOXIANG_DATASETS = (RIDER_DAILY_DATASET, XIAOXIANG_RIDER_MONTHLY_DATASET) + DETAIL_DATASETS
 XIAOXIANG_SELECTION = XIAOXIANG_DATASETS + (RIDER_ARCHIVE_DATASET,
                                             RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET,
                                             XIAOXIANG_PENALTY_DATASET,
@@ -66,6 +67,7 @@ DATASETS = {
     **MERCHANT_LABELS,
     BAIZE_DATASET: "白泽员工资料（全量）",
     RIDER_DAILY_DATASET: "日维度骑手分析（小象灯塔）",
+    XIAOXIANG_RIDER_MONTHLY_DATASET: "月维度骑手分析（小象灯塔）",
     RIDER_ARCHIVE_DATASET: "骑手档案（小象灯塔）",
     RIDER_ORDER_DETAIL_DATASET: "骑手订单明细（小象灯塔）",
     XIAOXIANG_ATTENDANCE_DATASET: "骑手出勤明细（小象灯塔）",
@@ -116,6 +118,7 @@ NATIVE_FORMATTED_DATASETS = frozenset({
     'attendance_detail',
     'xiaoxiang_attendance_detail',
     'xiaoxiang_penalty_detail',
+    'xiaoxiang_rider_monthly',
     'rider_order_detail',
     'rider_daily',
     'rider_archive',
@@ -294,7 +297,7 @@ def validate_request(payload, today=None):
             return {**task_intent, 'cities': [ALL_CITIES], 'datasets': keys,
                     'start': today.isoformat(), 'end': today.isoformat(),
                     'months': [today.strftime('%Y-%m')]}
-        if dated == [XIAOXIANG_PENALTY_DATASET]:
+        if set(dated) <= {XIAOXIANG_PENALTY_DATASET, XIAOXIANG_RIDER_MONTHLY_DATASET}:
             try:
                 if any(not isinstance(payload.get(field), str)
                        or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', payload[field]) for field in ('start', 'end')):
@@ -305,9 +308,9 @@ def validate_request(payload, today=None):
             if first > last:
                 raise ValidationError('开始日期不能晚于结束日期')
             if last > today:
-                raise ValidationError('扣罚明细不能选择未来日期')
+                raise ValidationError('不能选择未来日期')
             if (last - first).days + 1 > 92:
-                raise ValidationError('扣罚明细日期区间最长92天')
+                raise ValidationError('日期区间最长92天')
             return {**task_intent, 'cities': [ALL_CITIES], 'datasets': keys,
                     'start': first.isoformat(), 'end': last.isoformat(),
                     'months': covered_months(first, last)}
@@ -989,7 +992,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
         for dep in deps
         if dep not in primary_datasets or generator in primary_datasets
     )
-    mapping = cities() if config.get('merchant_by_city') or any(kind not in MDR_DATASETS and kind not in MERCHANT_DATASETS and kind not in ('abnormal_riders', 'xiaoxiang_abnormal_followup', BAIZE_DATASET, RIDER_DAILY_DATASET, RIDER_ARCHIVE_DATASET, RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET, *XIAOXIANG_ACTIVITY_DATASETS)
+    mapping = cities() if config.get('merchant_by_city') or any(kind not in MDR_DATASETS and kind not in MERCHANT_DATASETS and kind not in ('abnormal_riders', 'xiaoxiang_abnormal_followup', BAIZE_DATASET, RIDER_DAILY_DATASET, XIAOXIANG_RIDER_MONTHLY_DATASET, RIDER_ARCHIVE_DATASET, RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET, XIAOXIANG_PENALTY_DATASET, *XIAOXIANG_ACTIVITY_DATASETS)
                               for kind in selected) else {}
     requested = _requested_items(config)
     if config.get('payroll_agencies'):
@@ -1594,13 +1597,13 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             run_step([description], baize_download)
         return files
 
-    if selected and selected <= {RIDER_DAILY_DATASET, *DETAIL_DATASETS, RIDER_ARCHIVE_DATASET,
+    if selected and selected <= {RIDER_DAILY_DATASET, XIAOXIANG_RIDER_MONTHLY_DATASET, *DETAIL_DATASETS, RIDER_ARCHIVE_DATASET,
                                  RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET,
                                  XIAOXIANG_PENALTY_DATASET,
                                  *XIAOXIANG_ACTIVITY_DATASETS}:
         # 小象看板（知了）、灯塔通知附件、灯塔骑手档案与扣罚明细均为独立只读 HTTP 接口，已按各自平台通道锁隔离，无需抢全局 COLLECTION_LOCK。
         needs_collection_lock = not (selected <= {
-            RIDER_DAILY_DATASET, RIDER_ARCHIVE_DATASET,
+            RIDER_DAILY_DATASET, XIAOXIANG_RIDER_MONTHLY_DATASET, RIDER_ARCHIVE_DATASET,
             RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET,
             XIAOXIANG_PENALTY_DATASET,
         })
@@ -1616,7 +1619,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                     directory.mkdir(parents=True, exist_ok=True)
                     context.update(raw=directory, kind=description['dataset'])
                     from xiaoxiang_board import (generate_rider_daily, generate_rider_daily_range,
-                                                 generate_detail)
+                                                 generate_rider_monthly, generate_detail)
                     if description['dataset'] == RIDER_DAILY_DATASET:
                         if description['start'] == description['end']:
                             workbook = generate_rider_daily(description['start'], directory,
@@ -1625,6 +1628,9 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                             workbook = generate_rider_daily_range(description['start'], description['end'], directory,
                                                                   log=progress_log, cancelled=cancelled,
                                                                   all_dates=all_dates)
+                    elif description['dataset'] == XIAOXIANG_RIDER_MONTHLY_DATASET:
+                        workbook = generate_rider_monthly(description['start'], description['end'], directory,
+                                                          log=progress_log, cancelled=cancelled)
                     elif description['dataset'] == RIDER_ARCHIVE_DATASET:
                         from xiaoxiang_rider_archive import generate_rider_archive
                         workbook = generate_rider_archive(directory, log=progress_log, cancelled=cancelled)
@@ -1679,7 +1685,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                     if description['dataset'] != RIDER_ARCHIVE_DATASET and (
                             all_dates or description['dataset'] in (
                                 RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET,
-                                XIAOXIANG_PENALTY_DATASET,
+                                XIAOXIANG_PENALTY_DATASET, XIAOXIANG_RIDER_MONTHLY_DATASET,
                                 *XIAOXIANG_ACTIVITY_DATASETS)):
                         # 通知附件与平台活动导出允许带“缺日期”标记，直接沿用生成文件名。
                         description['filename'] = workbook.name

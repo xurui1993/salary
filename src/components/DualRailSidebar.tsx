@@ -32,6 +32,7 @@ import {
   getActiveNavGroup,
   getPlatformChannelStatus,
   SPECIAL_REPORT_SUBMODULES,
+  LIGHTHOUSE_QUERY_SUBMODULES,
   type QuickTargetId,
   type ShellCommandAction,
 } from '../lib/shellNav';
@@ -174,6 +175,14 @@ export const DualRailSidebar = React.memo(function DualRailSidebar({
     action: { type: 'report', reportId: report.id },
   }));
 
+  const lighthouseQueryItems: SidebarNavItem[] = LIGHTHOUSE_QUERY_SUBMODULES.map(item => ({
+    id: `report:${item.id}` as QuickTargetId,
+    label: item.label,
+    icon: <FileWarning size={15.5} />,
+    active: workspaceView === 'create' && activeGroup === 'lighthouse_query' && activeReportId === item.id,
+    action: { type: 'report', reportId: item.id },
+  }));
+
   const payrollItems: SidebarNavItem[] = [
     {
       id: 'payroll:batches',
@@ -221,6 +230,10 @@ export const DualRailSidebar = React.memo(function DualRailSidebar({
   const visibleReportItems =
     (isAdmin || isBusinessModuleEnabled('reports', globalConfig)) && canUse('reports')
       ? reportItems
+      : [];
+  const visibleLighthouseQueryItems =
+    (isAdmin || isBusinessModuleEnabled('reports', globalConfig)) && canUse('reports')
+      ? lighthouseQueryItems
       : [];
   const visiblePayrollItems =
     (isAdmin || isBusinessModuleEnabled('payroll', globalConfig)) && canUse('payroll')
@@ -353,6 +366,17 @@ export const DualRailSidebar = React.memo(function DualRailSidebar({
             </div>
             <div className="wbx-snav-group__list">
               {visibleReportItems.map(renderNavItem)}
+            </div>
+          </section>
+        )}
+
+        {visibleLighthouseQueryItems.length > 0 && (
+          <section className="wbx-snav-group" aria-label="灯塔查询">
+            <div className="wbx-snav-group__head">
+              <span className="wbx-snav-group__title">灯塔查询</span>
+            </div>
+            <div className="wbx-snav-group__list">
+              {visibleLighthouseQueryItems.map(renderNavItem)}
             </div>
           </section>
         )}

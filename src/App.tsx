@@ -41,11 +41,13 @@ import {
 } from "./lib/workbench";
 import { DOWNLOAD_PLATFORMS,type DownloadPlatform } from './lib/downloadModules';
 import { PlatformDock } from './components/PlatformDock';
+import { LighthousePenaltyQueryPanel } from './components/LighthousePenaltyQueryPanel';
 import { DualRailSidebar } from './components/DualRailSidebar';
 import { HeaderBreadcrumb } from './components/HeaderBreadcrumb';
 import {
   buildShellCommands,
   getBreadcrumbModel,
+  LIGHTHOUSE_QUERY_SUBMODULES,
   SPECIAL_REPORT_SUBMODULES,
   type ShellCommandAction,
   type ShellCommandItem,
@@ -451,7 +453,11 @@ function AuthenticatedWorkbench({
   const [activeReportId, setActiveReportId] = useState<string>(() => {
     try {
       const saved = localStorage.getItem('workbench_active_report_id');
-      return SPECIAL_REPORT_SUBMODULES.find(item => item.id === saved)?.id || SPECIAL_REPORT_SUBMODULES[0].id;
+      return (
+        SPECIAL_REPORT_SUBMODULES.find(item => item.id === saved)?.id ||
+        LIGHTHOUSE_QUERY_SUBMODULES.find(item => item.id === saved)?.id ||
+        SPECIAL_REPORT_SUBMODULES[0].id
+      );
     } catch {
       return SPECIAL_REPORT_SUBMODULES[0].id;
     }
@@ -643,6 +649,7 @@ function AuthenticatedWorkbench({
     overdue: false,
     priceTask: false,
     priceArchive: false,
+    penaltyDetail: false,
     pickup: false,
     scheduledTasks: false,
     accounts: false,
@@ -656,6 +663,7 @@ function AuthenticatedWorkbench({
     if (activeReportId === 'price_archive') mountedPanelsRef.current.priceArchive = true;
     else if (activeReportId === 'overdue_review') mountedPanelsRef.current.overdue = true;
     else if (activeReportId === 'price_task') mountedPanelsRef.current.priceTask = true;
+    else if (activeReportId === 'penalty_detail') mountedPanelsRef.current.penaltyDetail = true;
     else mountedPanelsRef.current.riderArchive = true;
   } else if (workspaceView === 'pickup') {
     mountedPanelsRef.current.pickup = true;
@@ -2586,6 +2594,22 @@ function AuthenticatedWorkbench({
                     <PriceTaskPanel
                       apiFetch={fetchWithAuth}
                       active={workspaceView === 'create' && taskKind === 'generate' && activeReportId === 'price_task'}
+                    />
+                  </KeepAliveStage>
+                </div>
+              )}
+              {mountedPanels.penaltyDetail && (
+                <div
+                  className="wbx-route-stage"
+                  hidden={activeReportId !== 'penalty_detail'}
+                  aria-hidden={activeReportId !== 'penalty_detail' || undefined}
+                >
+                  <KeepAliveStage
+                    active={workspaceView === 'create' && taskKind === 'generate' && activeReportId === 'penalty_detail'}
+                  >
+                    <LighthousePenaltyQueryPanel
+                      apiFetch={fetchWithAuth}
+                      active={workspaceView === 'create' && taskKind === 'generate' && activeReportId === 'penalty_detail'}
                     />
                   </KeepAliveStage>
                 </div>

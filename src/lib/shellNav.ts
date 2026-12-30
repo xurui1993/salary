@@ -11,7 +11,7 @@ import {
   type PlatformChannelKey,
 } from './workbenchConfig';
 
-export type NavGroupId = 'collection' | 'reports' | 'payroll' | 'history' | 'admin';
+export type NavGroupId = 'collection' | 'reports' | 'lighthouse_query' | 'payroll' | 'history' | 'admin';
 
 export interface ShellNavState {
   workspaceView:
@@ -53,6 +53,7 @@ export type QuickTargetId =
   | 'report:price_archive'
   | 'report:overdue_review'
   | 'report:price_task'
+  | 'report:penalty_detail'
   | 'report:payment_binding'
   | 'report:abnormal_followup'
   | 'report:abnormal_riders'
@@ -156,7 +157,28 @@ export const SPECIAL_REPORT_SUBMODULES: SpecialReportSubModuleMeta[] = [
   },
 ];
 
-export const RAIL_GROUP_ORDER: NavGroupId[] = ['collection', 'payroll', 'reports', 'history'];
+export const LIGHTHOUSE_QUERY_SUBMODULES: Array<{
+  id: 'penalty_detail';
+  label: string;
+  shortLabel: string;
+  hint: string;
+  subtitle: string;
+  keywords: string[];
+}> = [
+  {
+    id: 'penalty_detail',
+    label: '扣款明细',
+    shortLabel: '扣款明细',
+    hint: '按月查询小象灯塔扣罚明细，支持分类、城市、站点与单号组合筛选',
+    subtitle: '支持 6 项扣罚分类、城市、站点、违规人 ID/姓名、订单号、判责单号及月份自定义筛选查询与导出',
+    keywords: ['penalty', 'deduction', 'kk', 'kf', '扣款明细', '扣罚明细', '灯塔查询', '小象', '客诉', '督导', '刷单', '保温包', '违规补时', '虚假点送达'],
+  },
+];
+
+export const isLighthouseQueryReport = (reportId?: string): boolean =>
+  LIGHTHOUSE_QUERY_SUBMODULES.some(item => item.id === reportId);
+
+export const RAIL_GROUP_ORDER: NavGroupId[] = ['collection', 'payroll', 'reports', 'lighthouse_query', 'history'];
 
 export const QUICK_TARGETS: QuickTargetMeta[] = [
   {
@@ -239,6 +261,16 @@ export const QUICK_TARGETS: QuickTargetMeta[] = [
     accent: 'sapphire' as const,
     action: { type: 'report' as const, reportId: report.id },
   })),
+  ...LIGHTHOUSE_QUERY_SUBMODULES.map(report => ({
+    id: `report:${report.id}` as QuickTargetId,
+    groupId: 'lighthouse_query' as NavGroupId,
+    label: report.label,
+    shortLabel: report.shortLabel,
+    moduleLabel: '灯塔查询',
+    hint: report.hint,
+    accent: 'violet' as const,
+    action: { type: 'report' as const, reportId: report.id },
+  })),
   {
     id: 'workspace:history',
     groupId: 'collection',
@@ -299,7 +331,7 @@ export function getQuickTargetMeta(id: QuickTargetId): QuickTargetMeta | undefin
   return QUICK_TARGET_MAP.get(id);
 }
 
-export function getActiveNavGroup(state: Pick<ShellNavState, 'workspaceView' | 'taskKind'>): NavGroupId {
+export function getActiveNavGroup(state: Pick<ShellNavState, 'workspaceView' | 'taskKind' | 'reportId'>): NavGroupId {
   if (
     state.workspaceView === 'accounts' ||
     state.workspaceView === 'platform-auth' ||
@@ -310,7 +342,9 @@ export function getActiveNavGroup(state: Pick<ShellNavState, 'workspaceView' | '
   if (state.workspaceView === 'history') return 'collection';
   if (state.workspaceView === 'pickup') return 'history';
   if (state.taskKind === 'payroll') return 'payroll';
-  if (state.taskKind === 'generate') return 'reports';
+  if (state.taskKind === 'generate') {
+    return isLighthouseQueryReport(state.reportId) ? 'lighthouse_query' : 'reports';
+  }
   return 'collection';
 }
 
@@ -330,6 +364,10 @@ export function getCurrentQuickTargetId(state: ShellNavState): QuickTargetId {
   if (groupId === 'history') return 'workspace:pickup';
   if (groupId === 'payroll') {
     return `payroll:${state.payrollSubView}` as QuickTargetId;
+  }
+  if (groupId === 'lighthouse_query') {
+    const targetId = LIGHTHOUSE_QUERY_SUBMODULES.find(item => item.id === state.reportId)?.id || LIGHTHOUSE_QUERY_SUBMODULES[0].id;
+    return `report:${targetId}` as QuickTargetId;
   }
   if (groupId === 'reports') {
     const targetId = SPECIAL_REPORT_SUBMODULES.find(item => item.id === state.reportId)?.id || SPECIAL_REPORT_SUBMODULES[0].id;
@@ -457,6 +495,24 @@ export function getBreadcrumbModel(
       moduleLabel: resolveModuleGroupLabel('collection', cfg),
       viewLabel: isHistory ? historyLabel : current.label,
       siblings,
+    };
+  }
+
+  if (groupId === 'lighthouse_query') {
+    const current =
+      LIGHTHOUSE_QUERY_SUBMODULES.find(item => item.id === state.reportId) ||
+      LIGHTHOUSE_QUERY_SUBMODULES[0];
+    return {
+      groupId,
+      moduleLabel: '灯塔查询',
+      viewLabel: current.label,
+      siblings: LIGHTHOUSE_QUERY_SUBMODULES.map(item => ({
+        id: item.id,
+        label: item.label,
+        hint: item.hint,
+        active: item.id === current.id,
+        action: { type: 'report', reportId: item.id },
+      })),
     };
   }
 
@@ -696,6 +752,15 @@ export function buildShellCommands(
         subtitle: report.subtitle,
         keywords: report.keywords,
         active: isReports && activeReportId === report.id,
+        action: { type: 'report' as const, reportId: report.id },
+      })),
+      ...LIGHTHOUSE_QUERY_SUBMODULES.map(report => ({
+        id: `nav-lighthouse-${report.id}`,
+        group: '灯塔查询',
+        label: report.label,
+        subtitle: report.subtitle,
+        keywords: report.keywords,
+        active: groupId === 'lighthouse_query' && activeReportId === report.id,
         action: { type: 'report' as const, reportId: report.id },
       })),
     );

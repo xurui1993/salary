@@ -56,6 +56,7 @@ MEASURES = (
     'supplier_illegal_point_finish_rate', 'fast_30min_delivery_order_rate',
 )
 DAILY_SHEET_TITLE = '日维度骑手分析'
+MONTHLY_SHEET_TITLE = '月维度骑手分析'
 DAILY_RANGE_LIMIT = 31
 DAILY_FONT = Font(name='微软雅黑', size=10)
 DAILY_CENTER = Alignment(horizontal='center', vertical='center')
@@ -202,6 +203,146 @@ def _board_post(session, payload):
     return _board_json(response)
 
 
+def _month_bounds(year: int, month: int):
+    first = date(year, month, 1)
+    if month == 12:
+        last = date(year, 12, 31)
+    else:
+        last = date(year, month + 1, 1) - timedelta(days=1)
+    return first, last
+
+
+def _iter_year_months(start, end):
+    first = start if isinstance(start, date) else date.fromisoformat(str(start))
+    last = end if isinstance(end, date) else date.fromisoformat(str(end))
+    if first > last:
+        raise LighthouseError('开始日期不能晚于结束日期')
+    result = []
+    year, month = first.year, first.month
+    while (year, month) <= (last.year, last.month):
+        result.append((year, month))
+        if month == 12:
+            year, month = year + 1, 1
+        else:
+            month += 1
+    return result
+
+
+def monthly_query_body(year: int, month: int, supplier_id=xiaoxiang_lighthouse.SUPPLIER_ID):
+    first, last = _month_bounds(year, month)
+    return {
+        'applicationId': APPLICATION_ID,
+        'summary': {'type': 'UNIONALL'},
+        'queries': [{
+            'subQueryId': SUB_QUERY_ID,
+            'dims': ['rider_id', 'site_id'],
+            'measures': list(MEASURES),
+            'filters': [{'filterCode': 'transport_supplier_id', 'ruleValue': str(supplier_id),
+                         'logic': 'AND', 'ruleType': 'IN', 'extra': {}}],
+            'dateDim': {'dateKey': [first.strftime('%Y%m%d'), last.strftime('%Y%m%d')], 'dateType': 'MONTH',
+                        'ratioType': [], 'ratioOrigin': [], 'ratioDateOrigin': [],
+                        'weekRange': '1', 'aggrDateDim': False},
+            'splitDims': [], 'queryOptions': {'filterAllMeasuresNull': False},
+            'measureFilters': [], 'rollup': {}, 'pageInfo': {}, 'sortInfos': [],
+        }],
+        'extra': {'debug': False, 'moduleId': MODULE_ID, 'feParams': '', 'subQueryCloneMapping': {}},
+    }
+
+
+def query_rider_monthly(session, year: int, month: int, supplier_id=xiaoxiang_lighthouse.SUPPLIER_ID):
+    data = _board_post(session, monthly_query_body(year, month, supplier_id))
+    rows, metas = data.get('data'), data.get('metas')
+    if (not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows)
+            or not isinstance(metas, list) or not metas or not all(isinstance(meta, dict) for meta in metas)):
+        raise LighthouseError('小象月维度骑手分析行或列定义结构无效，未发布文件')
+    codes = [meta.get('fieldCode') for meta in metas]
+    if not all(isinstance(code, str) and code for code in codes) or len(set(codes)) != len(codes):
+        raise LighthouseError('小象月维度骑手分析未返回列定义，页面可能已改版')
+    total = data.get('total')
+    if total is not None and (type(total) is not int or total < 0 or total != len(rows)):
+        raise LighthouseError('小象月维度骑手分析总数与返回记录不一致，未发布不完整文件')
+    return {'rows': rows, 'metas': metas, 'total': data.get('total')}
+
+
+def fetch_rider_monthly_range(start, end, log=None, cancelled=None):
+    """按日期区间所含自然月拉取月维度骑手分析有效数据（完成单量 > 0）。"""
+    log = log or (lambda message, *args, **kwargs: None)
+    months = _iter_year_months(start, end)
+    try:
+        state = xiaoxiang_lighthouse.load_state()
+    except LighthouseError as exc:
+        from xiaoxiang_source_auth import AUTH
+        AUTH.invalidate()
+        raise BillCollectionError('小象灯塔/知了看板会话不可用（{}），请先在系统通道完成小象灯塔及知了看板认证'.format(exc)) from None
+    if state is None:
+        from xiaoxiang_source_auth import AUTH
+        AUTH.invalidate()
+        raise BillCollectionError('尚未保存小象灯塔/知了看板会话，请先在系统通道完成认证')
+
+    collected = []
+    canonical_metas = None
+    canonical_columns = None
+    session = board_session(state)
+    try:
+        for year, month in months:
+            if cancelled is not None and cancelled.is_set():
+                raise LighthouseError('月维度骑手分析已取消')
+            ym = f'{year:04d}-{month:02d}'
+            log(f'[下载] 正在查询小象月维度骑手分析（{ym}）')
+            result = query_rider_monthly(session, year, month)
+            rows, metas = result['rows'], result['metas']
+            if not rows:
+                continue
+            columns = daily_columns(metas)
+            valid_rows = filter_daily_rows(columns, rows)
+            if canonical_metas is None:
+                canonical_metas = metas
+                canonical_columns = columns
+            collected.append((ym, valid_rows))
+            log(f'[进度] 月维度骑手分析 {ym}：原始 {len(rows)} 行，有效 {len(valid_rows)} 行')
+    except SessionExpired:
+        from xiaoxiang_source_auth import AUTH
+        AUTH.invalidate()
+        raise
+    finally:
+        session.close()
+    if not collected or canonical_columns is None:
+        raise LighthouseError('所选月份内没有有效的月维度骑手分析数据')
+    return {'months': collected, 'columns': canonical_columns, 'metas': canonical_metas}
+
+
+def generate_rider_monthly(start, end, directory, log=None, cancelled=None):
+    """独立导出月维度骑手分析（全量有效骑手，不做准时率阈值过滤）。"""
+    log = log or (lambda message, *args, **kwargs: None)
+    fetched = fetch_rider_monthly_range(start, end, log=log, cancelled=cancelled)
+    months = fetched['months']
+    columns = fetched['columns']
+    multi = len(months) > 1
+    header = (['月份'] if multi else []) + [name for _, name in columns]
+    formats = ([None] if multi else []) + [
+        DAILY_PERCENT_FORMAT if code in DAILY_RATE_MEASURES else None for code, _ in columns
+    ]
+    records = []
+    for ym, valid_rows in months:
+        for row in valid_rows:
+            if cancelled is not None and cancelled.is_set():
+                raise LighthouseError('月维度骑手分析已取消')
+            vals = daily_values(columns, row)
+            records.append([ym, *vals] if multi else vals)
+    if not records:
+        raise LighthouseError('所选月份内没有有效的月维度骑手分析数据')
+    if multi:
+        filename = f'月维度骑手分析{months[0][0]}-{months[-1][0]}.xlsx'
+    else:
+        filename = f'月维度骑手分析{months[0][0]}.xlsx'
+    target = Path(directory) / filename
+    info = _write_daily_table(
+        header, records, target, '.monthly_', cancelled, formats, sheet_title=MONTHLY_SHEET_TITLE
+    )
+    log(f'[校验] 月维度骑手分析：{info["rows"]} 行 / {info["columns"]} 列')
+    return target
+
+
 def query_rider_daily(session, day, supplier_id=xiaoxiang_lighthouse.SUPPLIER_ID):
     data = _board_post(session, query_body(day, supplier_id))
     rows, metas = data.get('data'), data.get('metas')
@@ -340,7 +481,7 @@ def filter_daily_rows(columns, rows):
     return [row for row in rows if not _empty_completion(row.get(code))]
 
 
-def _write_daily_table(header, records, target, prefix, cancelled=None, number_formats=None):
+def _write_daily_table(header, records, target, prefix, cancelled=None, number_formats=None, sheet_title=DAILY_SHEET_TITLE):
     """微软雅黑 10、居中、自适应列宽、冻结首行、表头浅橙底色、比率列百分比格式；临时文件成功后再替换目标。"""
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -355,7 +496,7 @@ def _write_daily_table(header, records, target, prefix, cancelled=None, number_f
             if fmt:
                 widths[index] = max(widths[index], display_width('-13.95%'))
     workbook = Workbook(write_only=True)
-    sheet = workbook.create_sheet(DAILY_SHEET_TITLE)
+    sheet = workbook.create_sheet(sheet_title)
     prepared_write_only_rows(sheet)
     # 写只模式在首行写入时固化表头，列宽与冻结必须在 append 前设置。
     sheet.freeze_panes = 'A2'

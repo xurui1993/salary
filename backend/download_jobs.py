@@ -2151,7 +2151,7 @@ class DownloadManager:
             return 'fengshen'
         lanes = set()
         for ds in datasets:
-            if ds == 'rider_daily':
+            if ds in ('rider_daily', 'xiaoxiang_rider_monthly'):
                 lanes.add('xiaoxiang_board')
             elif ds == 'rider_order_detail':
                 lanes.add('xiaoxiang_lighthouse_orders')

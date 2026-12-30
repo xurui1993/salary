@@ -332,7 +332,7 @@ export const BUILTIN_DOWNLOAD_SCENARIOS: BuiltinScenarioPreset[] = [
 export function inferDatasetSystemTag(datasetId: string, mode?: string): '风神' | '新蓝橙' | '商翼' | '小象灯塔' | '灯塔' {
   if (mode === 'xiaoxiang') return '灯塔';
   const normalized = (datasetId || '').toLowerCase();
-  if (normalized === 'rider_daily' || normalized === 'rider_archive' || normalized === 'detail_orders' || normalized === 'detail_kesu' || normalized === 'detail_reviews' || normalized === 'rider_order_detail' || normalized === 'xiaoxiang_attendance_detail' || normalized === 'xiaoxiang_penalty_detail' || normalized === 'xiaoxiang_activity_site' || normalized === 'xiaoxiang_activity_person') return '灯塔';
+  if (normalized === 'rider_daily' || normalized === 'xiaoxiang_rider_monthly' || normalized === 'rider_archive' || normalized === 'detail_orders' || normalized === 'detail_kesu' || normalized === 'detail_reviews' || normalized === 'rider_order_detail' || normalized === 'xiaoxiang_attendance_detail' || normalized === 'xiaoxiang_penalty_detail' || normalized === 'xiaoxiang_activity_site' || normalized === 'xiaoxiang_activity_person') return '灯塔';
   if (normalized.includes('shangyi') || normalized.includes('baize')) return '商翼';
   if (normalized.startsWith('lcmdr_') || normalized === 'abnormal_riders' || normalized === 'part_price' || normalized === 'rider_profile') {
     return '新蓝橙';
@@ -1180,6 +1180,12 @@ const DATASET_CARD_META_MAP: Record<string, Omit<DatasetCardMeta, 'id'>> = {
     scopeTag: '全城·日期',
     tone: 'lighthouse',
     desc: '商配送骑手日维度单量与人效分析',
+  },
+  xiaoxiang_rider_monthly: {
+    title: '月维度骑手分析',
+    scopeTag: '全城·按月',
+    tone: 'lighthouse',
+    desc: '商配送骑手月维度完成单量、准时率与服务指标分析',
   },
   rider_archive: {
     title: '骑手档案',

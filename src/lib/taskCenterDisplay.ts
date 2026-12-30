@@ -434,6 +434,7 @@ export type TaskAuthSystem = 'fengshen' | 'baize' | 'xiaoxiang' | 'lanorange_mdr
 
 const XIAOXIANG_DATASETS = new Set([
   'rider_daily',
+  'xiaoxiang_rider_monthly',
   'rider_archive',
   'detail_orders',
   'detail_kesu',

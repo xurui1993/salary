@@ -102,7 +102,7 @@ export function filterTaskCenterRecords<T extends TaskCenterFilterRecord>(
     for (const id of r.datasets) {
       if (id === 'baize_employees') out.push('baize');
       else if (id.startsWith('lcmdr_') || id === 'abnormal_riders') out.push('lanorange_mdr');
-      else if (['rider_daily', 'rider_archive', 'detail_orders', 'detail_kesu', 'detail_reviews', 'rider_order_detail', 'xiaoxiang_attendance_detail', 'xiaoxiang_penalty_detail', 'xiaoxiang_activity_site', 'xiaoxiang_activity_person'].includes(id)) out.push('xiaoxiang');
+      else if (['rider_daily', 'xiaoxiang_rider_monthly', 'rider_archive', 'detail_orders', 'detail_kesu', 'detail_reviews', 'rider_order_detail', 'xiaoxiang_attendance_detail', 'xiaoxiang_penalty_detail', 'xiaoxiang_activity_site', 'xiaoxiang_activity_person'].includes(id)) out.push('xiaoxiang');
       else out.push('fengshen');
     }
     return out;
