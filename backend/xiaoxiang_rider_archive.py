@@ -31,7 +31,9 @@ RESIGN_LIST_PATH = '/api/s/peisong/rider/resign/list'
 APPLY_QUERY_PATH = '/api/s/peisong/apply/query'
 SENS_PATH = '/api/s/peisong/rider/sens/query'
 ATTR_PATH = '/api/s/peisong/supplier/rider/attr/list/query'
+DEPT_LIST_PATH = '/api/s/peisong/supplier/dept/list'
 LIST_PAGE_LIMIT = 200
+LIST_FULL_LIMIT = 5000
 LIST_PAGE_GUARD = 50
 SENS_BATCH_LIMIT = 50
 RESIGN_LOOKBACK_DAYS = 60
@@ -107,34 +109,110 @@ def _api_post(session, path, payload, title):
     return body.get('data') or {}
 
 
-def _list_body(offset, supplier_id, operator):
-    return {'role': None, 'attr': None, 'dutyStatus': None, 'riderId': None, 'name': None,
+def _list_body(offset, supplier_id, operator, need_pagination=False, limit=LIST_FULL_LIMIT, site_ids=None):
+    body = {'role': None, 'attr': None, 'dutyStatus': None, 'riderId': None, 'name': None,
             'mobile': None, 'qrDispatchStatus': None, 'needBindSites': True,
             'walletStatus': None, 'walletBindCardStatus': None,
             'needImg': False, 'needImageInfo': True,
-            'paging': {'needPagination': True, 'offset': offset, 'limit': LIST_PAGE_LIMIT},
+            'paging': {'needPagination': need_pagination, 'offset': offset, 'limit': limit},
             'supplierId': str(supplier_id), 'checkSupplierAccess': True, 'operator': operator}
+    if site_ids is not None:
+        body['siteIds'] = list(site_ids)
+    return body
+
+
+def _dedupe_by_id(rows):
+    seen = {}
+    ordered = []
+    for row in rows:
+        rid = row.get('id')
+        if isinstance(rid, int):
+            if rid in seen:
+                continue
+            seen[rid] = True
+        ordered.append(row)
+    return ordered
+
+
+def _query_supplier_site_ids(session, supplier_id, operator):
+    try:
+        data = _api_post(session, DEPT_LIST_PATH, {
+            'supplierId': str(supplier_id), 'checkSupplierAccess': True, 'operator': operator,
+        }, '站点列表')
+    except SessionExpired:
+        raise
+    except LighthouseError:
+        return []
+    if not isinstance(data, list):
+        return []
+    site_ids = []
+    seen = set()
+    for item in data:
+        if isinstance(item, dict) and isinstance(item.get('siteId'), int) and item['siteId'] not in seen:
+            seen.add(item['siteId'])
+            site_ids.append(item['siteId'])
+    return site_ids
 
 
 def query_rider_rows(session, supplier_id=xiaoxiang_lighthouse.SUPPLIER_ID, operator=None):
-    """全量骑手列表（当前在职+离职状态原样返回），翻页直到取满 total。"""
+    """全量在职骑手列表：默认无分页一次拉全量，按 id 去重并校验唯一人数等于 total，防止分页漂移漏人。"""
     operator = operator or ''
-    rows, offset = [], 0
+    data = _api_post(
+        session, LIST_PATH,
+        _list_body(0, supplier_id, operator, need_pagination=False, limit=LIST_FULL_LIMIT),
+        '骑手列表',
+    )
+    page = data.get('list')
+    if not isinstance(page, list) or not all(isinstance(row, dict) for row in page):
+        raise LighthouseError('骑手列表数据结构无效，页面可能已改版；未发布文件')
+    total = data.get('total')
+    deduped = _dedupe_by_id(page)
+    if not isinstance(total, int) or len(deduped) >= total:
+        return deduped
+
+    # 若单次无分页被服务端截断，先续拉分页
+    rows = list(page)
+    offset = len(page)
     for _ in range(LIST_PAGE_GUARD):
-        data = _api_post(session, LIST_PATH, _list_body(offset, supplier_id, operator), '骑手列表')
-        page = data.get('list')
-        if not isinstance(page, list) or not all(isinstance(row, dict) for row in page):
+        next_data = _api_post(
+            session, LIST_PATH,
+            _list_body(offset, supplier_id, operator, need_pagination=True, limit=LIST_PAGE_LIMIT),
+            '骑手列表',
+        )
+        next_page = next_data.get('list')
+        if not isinstance(next_page, list) or not all(isinstance(row, dict) for row in next_page):
             raise LighthouseError('骑手列表数据结构无效，页面可能已改版；未发布文件')
-        rows.extend(page)
-        total = data.get('total')
-        if isinstance(total, int) and total <= len(rows):
-            return rows
-        if not page:
-            if isinstance(total, int) and total > len(rows):
-                raise LighthouseError('骑手列表获取不完整（{} / {} 人），未发布文件'.format(len(rows), total))
-            return rows
-        offset += len(page)
-    raise LighthouseError('骑手列表分页超出保护上限，未发布文件')
+        if isinstance(next_data.get('total'), int):
+            total = next_data['total']
+        rows.extend(next_page)
+        deduped = _dedupe_by_id(rows)
+        if len(deduped) >= total:
+            return deduped
+        if not next_page or len(rows) >= total:
+            break
+        offset += len(next_page)
+    else:
+        raise LighthouseError('骑手列表分页超出保护上限，未发布文件')
+
+    # 若分页后因排序漂移仍有重复导致唯一数不足 total，按站点分批无分页补齐
+    if len(deduped) < total:
+        site_ids = _query_supplier_site_ids(session, supplier_id, operator)
+        if site_ids:
+            by_site_rows = list(deduped)
+            for sid in site_ids:
+                s_data = _api_post(
+                    session, LIST_PATH,
+                    _list_body(0, supplier_id, operator, need_pagination=False, limit=LIST_FULL_LIMIT, site_ids=[sid]),
+                    '骑手列表',
+                )
+                s_page = s_data.get('list')
+                if isinstance(s_page, list):
+                    by_site_rows.extend(r for r in s_page if isinstance(r, dict))
+            deduped = _dedupe_by_id(by_site_rows)
+
+    if len(deduped) < total:
+        raise LighthouseError('骑手列表获取不完整（唯一 {} / {} 人），未发布文件'.format(len(deduped), total))
+    return deduped
 
 
 def query_sens_infos(session, rider_ids, supplier_id=xiaoxiang_lighthouse.SUPPLIER_ID, operator=None):
@@ -155,48 +233,81 @@ def query_sens_infos(session, rider_ids, supplier_id=xiaoxiang_lighthouse.SUPPLI
     return result
 
 
+def _resign_record_key(row):
+    resign_id = row.get('riderResignId')
+    if isinstance(resign_id, int):
+        return ('resign_id', resign_id)
+    return ('rider_time', row.get('riderId'), row.get('resignTime'), row.get('ctime'))
+
+
+def _dedupe_resign_records(rows):
+    seen = set()
+    ordered = []
+    for row in rows:
+        key = _resign_record_key(row)
+        if key in seen:
+            continue
+        seen.add(key)
+        ordered.append(row)
+    return ordered
+
+
 def query_resigned_rows(session, supplier_id=xiaoxiang_lighthouse.SUPPLIER_ID, operator=None,
                         lookback_days=RESIGN_LOOKBACK_DAYS, now=None):
-    """查询近 N 天已离职骑手列表（status=100），按 riderId 去重并保留最新离职记录。"""
+    """查询近 N 天已离职骑手列表（status=100）：默认无分页一次拉全量，按记录去重校验完整性后按 riderId 保留最新离职记录。"""
     operator = operator or ''
     moment = now or datetime.now(BEIJING)
     end_ms = int(moment.timestamp() * 1000)
     start_ms = int((moment - timedelta(days=lookback_days)).timestamp() * 1000)
-    rows, offset = [], 0
-    for _ in range(LIST_PAGE_GUARD):
-        payload = {
+
+    def _payload(offset, need_pagination, limit):
+        return {
             'siteIds': None, 'attrs': None, 'roleIds': None, 'identityId': None,
             'ctimeRange': None, 'statusList': [RESIGN_STATUS_RESIGNED], 'riderName': None,
             'expectResignTimeRange': None,
             'resignTimeRange': {'startTime': start_ms, 'endTime': end_ms},
-            'paging': {'needPagination': True, 'offset': offset, 'limit': LIST_PAGE_LIMIT},
+            'paging': {'needPagination': need_pagination, 'offset': offset, 'limit': limit},
             'supplierId': str(supplier_id), 'checkSupplierAccess': True, 'operator': operator,
         }
-        data = _api_post(session, RESIGN_LIST_PATH, payload, '离职骑手列表')
-        page = data.get('riderResignInfos')
-        if not isinstance(page, list) or not all(isinstance(row, dict) for row in page):
-            raise LighthouseError('离职骑手列表数据结构无效，页面可能已改版；未发布文件')
-        rows.extend(page)
-        total = data.get('total')
-        if isinstance(total, int) and total <= len(rows):
-            break
-        if not page:
-            if isinstance(total, int) and total > len(rows):
-                raise LighthouseError('离职骑手列表获取不完整（{} / {} 人），未发布文件'.format(len(rows), total))
-            break
-        offset += len(page)
-    else:
-        raise LighthouseError('离职骑手列表分页超出保护上限，未发布文件')
+
+    data = _api_post(session, RESIGN_LIST_PATH, _payload(0, False, LIST_FULL_LIMIT), '离职骑手列表')
+    page = data.get('riderResignInfos')
+    if not isinstance(page, list) or not all(isinstance(row, dict) for row in page):
+        raise LighthouseError('离职骑手列表数据结构无效，页面可能已改版；未发布文件')
+    total = data.get('total')
+    unique_records = _dedupe_resign_records(page)
+
+    if isinstance(total, int) and len(unique_records) < total:
+        rows = list(page)
+        offset = len(page)
+        for _ in range(LIST_PAGE_GUARD):
+            next_data = _api_post(session, RESIGN_LIST_PATH, _payload(offset, True, LIST_PAGE_LIMIT), '离职骑手列表')
+            next_page = next_data.get('riderResignInfos')
+            if not isinstance(next_page, list) or not all(isinstance(row, dict) for row in next_page):
+                raise LighthouseError('离职骑手列表数据结构无效，页面可能已改版；未发布文件')
+            if isinstance(next_data.get('total'), int):
+                total = next_data['total']
+            rows.extend(next_page)
+            unique_records = _dedupe_resign_records(rows)
+            if len(unique_records) >= total:
+                break
+            if not next_page or len(rows) >= total:
+                break
+            offset += len(next_page)
+        else:
+            raise LighthouseError('离职骑手列表分页超出保护上限，未发布文件')
+        if len(unique_records) < total:
+            raise LighthouseError('离职骑手列表获取不完整（唯一 {} / {} 条），未发布文件'.format(len(unique_records), total))
 
     deduped = {}
-    for row in rows:
+    for row in unique_records:
         rid = row.get('riderId')
         if not isinstance(rid, int):
             continue
         prev = deduped.get(rid)
         if prev is None or (row.get('resignTime') or 0) > (prev.get('resignTime') or 0):
             deduped[rid] = row
-    return list(deduped.values()), len(rows)
+    return list(deduped.values()), len(unique_records)
 
 
 def _is_clear_text(value):

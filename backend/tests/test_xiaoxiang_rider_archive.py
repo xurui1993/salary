@@ -82,7 +82,7 @@ class QueryTests(unittest.TestCase):
         self.assertEqual(payload['supplierId'], '106')
         self.assertTrue(payload['needImageInfo'])
         self.assertFalse(payload['needImg'])
-        self.assertEqual(payload['paging'], {'needPagination': True, 'offset': 0, 'limit': archive.LIST_PAGE_LIMIT})
+        self.assertEqual(payload['paging'], {'needPagination': False, 'offset': 0, 'limit': archive.LIST_FULL_LIMIT})
 
     def test_query_rider_rows_paginates_until_total(self):
         first = {'code': 0, 'data': {'total': 2, 'list': [RIDER]}}
@@ -92,11 +92,23 @@ class QueryTests(unittest.TestCase):
         self.assertEqual([row['id'] for row in rows], [574350, 574351])
         second_payload = session.post.call_args_list[1].kwargs['json']
         self.assertEqual(second_payload['paging']['offset'], 1)
+        self.assertTrue(second_payload['paging']['needPagination'])
+
+    def test_query_rider_rows_recovers_duplicate_drift_via_sites(self):
+        first = {'code': 0, 'data': {'total': 2, 'list': [RIDER]}}
+        dup_page = {'code': 0, 'data': {'total': 2, 'list': [RIDER]}}
+        depts = {'code': 0, 'data': [{'siteId': 2514}]}
+        by_site = {'code': 0, 'data': {'total': 2, 'list': [RIDER, dict(RIDER, id=925880)]}}
+        session = self.session_with([api_response(first), api_response(dup_page),
+                                     api_response(depts), api_response(by_site)])
+        rows = archive.query_rider_rows(session, operator='ls_operator01')
+        self.assertEqual([row['id'] for row in rows], [574350, 925880])
 
     def test_query_rider_rows_rejects_truncated(self):
         first = {'code': 0, 'data': {'total': 3, 'list': [RIDER]}}
         empty = {'code': 0, 'data': {'total': 3, 'list': []}}
-        session = self.session_with([api_response(first), api_response(empty), api_response(empty)])
+        no_depts = {'code': 0, 'data': []}
+        session = self.session_with([api_response(first), api_response(empty), api_response(no_depts)])
         with self.assertRaisesRegex(LighthouseError, '不完整'):
             archive.query_rider_rows(session, operator='ls_operator01')
 
