@@ -770,30 +770,50 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
         title_first_date = _dom_start if _dom_start is not None else first_date
         title_last_date = _dom_end if _dom_end is not None else last_date
 
-        archive_identity = rider_identity.load_archive(
-            source_folder, lambda path: pd.read_excel(path, sheet_name=0, dtype=object)) if is_xiaoxiang else {}
-        if archive_identity:
+        identity_resolver = (
+            rider_identity.load_identity_resolver(
+                source_folder, lambda path: safe_read_excel(path, sheet_name=0, dtype=object)
+            )
+            if is_xiaoxiang
+            else rider_identity.IdentityResolver()
+        )
+        archive_identity = identity_resolver.lighthouse_by_rid
+        if is_xiaoxiang and (identity_resolver.lighthouse_count or identity_resolver.lanorange_id_count or identity_resolver.lanorange_sites_by_core):
             _arc_idc_idx = get_col_idx(df_apply, ["身份证号", "身份证", "证件号码", "证件"], -1)
             _arc_ph_idx = get_col_idx(df_apply, ["电话号", "手机号", "手机", "联系电话", "电话"], -1)
             for _idx in df_apply.index:
                 _rid = str(df_apply.iat[_idx, rider_id_idx]).replace('.0', '').strip()
-                _info = archive_identity.get(_rid)
-                if not _info:
-                    continue
+                _info = archive_identity.get(_rid) or {}
                 for _ci, _key in ((team_idx, 'station'), (rider_name_idx, 'name')):
                     if _ci < 0:
                         continue
                     _current = str(df_apply.iat[_idx, _ci]).strip()
                     if _current.lower() in ('', 'nan', 'none') and _info.get(_key):
                         df_apply.iat[_idx, _ci] = _info[_key]
-                # 身份证号与手机号：优先采用灯塔骑手档案，灯塔未获取到时再沿用申请名单原值
-                for _ci, _key in ((_arc_idc_idx, 'idcard'), (_arc_ph_idx, 'phone')):
-                    if _ci < 0:
-                        continue
-                    _arc_val = str(_info.get(_key) or '').strip()
-                    if _arc_val and _arc_val.lower() not in ('nan', 'none'):
-                        df_apply.iat[_idx, _ci] = _arc_val
-            log(f"-> 🎯 骑手档案身份补全: {len(archive_identity)} 个骑手档案已载入（身份证/手机号优先取灯塔骑手档案）", "INFO")
+                _site_val = str(df_apply.iat[_idx, team_idx]).strip() if team_idx >= 0 else ''
+                _name_val = str(df_apply.iat[_idx, rider_name_idx]).strip() if rider_name_idx >= 0 else ''
+                if _arc_idc_idx >= 0:
+                    _cur_idc = str(df_apply.iat[_idx, _arc_idc_idx]).strip()
+                    if _cur_idc.lower() in ('nan', 'none'):
+                        _cur_idc = ''
+                    _resolved_idc = identity_resolver.resolve_idcard(
+                        rider_id=_rid,
+                        station=_site_val,
+                        name=_name_val,
+                        apply_idcard=_cur_idc,
+                        keyword_map=XIAOXIANG_STATION_KEYWORD_MAP,
+                    )
+                    if _resolved_idc:
+                        df_apply.iat[_idx, _arc_idc_idx] = _resolved_idc
+                if _arc_ph_idx >= 0:
+                    _arc_ph = str(_info.get('phone') or '').strip()
+                    if _arc_ph and _arc_ph.lower() not in ('nan', 'none'):
+                        df_apply.iat[_idx, _arc_ph_idx] = _arc_ph
+            log(
+                f"-> 🎯 骑手档案身份补全: 灯塔 {identity_resolver.lighthouse_count} 人、新蓝橙 {identity_resolver.lanorange_id_count} 人已载入"
+                "（身份证按灯塔→新蓝橙ID→新蓝橙站点+姓名关键字→申请名单匹配）",
+                "INFO",
+            )
 
         valid_apply_sites_by_rider_date = {}
         _valid_dates_by_rider = {}
@@ -3283,8 +3303,18 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
 
             idcard_from_bind = rider_idcard_map.get(r_id, "")
             idcard_from_apply = apply_rider_idcard_map.get(r_id, "")
-            # 身份证来源优先级：日维度明细自带 > 申请名单(骑手ID对应) > 骑手支付绑定
-            idcard = idcard_from_daily if idcard_from_daily else (idcard_from_apply if idcard_from_apply else idcard_from_bind)
+            if is_xiaoxiang:
+                idcard_resolved = identity_resolver.resolve_idcard(
+                    rider_id=r_id,
+                    station=team_name,
+                    name=r_name,
+                    apply_idcard=idcard_from_apply,
+                    keyword_map=XIAOXIANG_STATION_KEYWORD_MAP,
+                )
+                idcard = idcard_from_daily if idcard_from_daily else (idcard_resolved if idcard_resolved else idcard_from_bind)
+            else:
+                # 身份证来源优先级：日维度明细自带 > 申请名单(骑手ID对应) > 骑手支付绑定
+                idcard = idcard_from_daily if idcard_from_daily else (idcard_from_apply if idcard_from_apply else idcard_from_bind)
             idcard = str(idcard).strip().upper()
             
             key_idcard = f"{b_date}_{team_name}_{idcard}"
@@ -4163,23 +4193,30 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                             s = s[:-2]
                         return s
 
-                    # ---- 身份证号 / 电话号 索引与映射：优先灯塔骑手档案，未获取到再回退申请名单 ----
+                    # ---- 身份证号 / 电话号 索引与映射：灯塔→新蓝橙(ID/站点+姓名关键字)→申请名单 ----
                     _a_rid = get_col_idx(df_apply, ["骑手ID", "ID", "id"], 1)
+                    _a_team = get_col_idx(df_apply, ["团队名称", "团队", "站点名称", "站点"], 0)
+                    _a_name = get_col_idx(df_apply, ["骑手姓名", "姓名"], 2)
                     _a_idc = get_col_idx(df_apply, ["身份证号", "身份证", "证件号码", "证件"], -1)
                     _a_ph = get_col_idx(df_apply, ["电话号", "手机号", "手机", "联系电话", "电话"], -1)
                     _apply_by_rid = {}
                     _apply_by_idc = {}
                     _apply_by_ph = {}
-                    if _a_idc >= 0 or _a_ph >= 0 or archive_identity:
+                    if _a_idc >= 0 or _a_ph >= 0 or archive_identity or identity_resolver.lanorange_id_count or identity_resolver.lanorange_sites_by_core:
                         for _ar in df_apply.itertuples(index=False):
                             _rid = _norm_id(_ar[_a_rid])
+                            _at = str(_ar[_a_team] or "").strip() if _a_team >= 0 else ""
+                            _an = str(_ar[_a_name] or "").strip() if _a_name >= 0 else ""
                             _app_idc = _norm_id(_ar[_a_idc]) if _a_idc >= 0 else ""
                             _app_ph = _norm_id(_ar[_a_ph]) if _a_ph >= 0 else ""
-                            _info = archive_identity.get(_rid, {})
-                            _arc_idc = _norm_id(_info.get('idcard', ''))
-                            _arc_ph = _norm_id(_info.get('phone', ''))
-                            _idc = _arc_idc or _app_idc
-                            _ph = _arc_ph or _app_ph
+                            _idc = identity_resolver.resolve_idcard(
+                                rider_id=_rid,
+                                station=_at,
+                                name=_an,
+                                apply_idcard=_app_idc,
+                                keyword_map=XIAOXIANG_STATION_KEYWORD_MAP,
+                            )
+                            _ph = identity_resolver.resolve_phone(rider_id=_rid, apply_phone=_app_ph)
                             if not (_idc or _ph):
                                 continue
                             _rec = (_idc, _ph)
@@ -4228,12 +4265,14 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                     # ---- 逐行填充 ----
                     _n_id = _n_ph = _n_bind = 0
                     for _r in range(4, _ws_inc4.max_row + 1):
+                        _row_site = str(_ws_inc4.cell(row=_r, column=2).value or "").strip()
                         _rid = _norm_id(_ws_inc4.cell(row=_r, column=3).value)
+                        _row_name = str(_ws_inc4.cell(row=_r, column=4).value or "").strip()
                         _e_idc_raw = _ws_inc4.cell(row=_r, column=_c_idc).value
                         _e_ph_raw = _ws_inc4.cell(row=_r, column=_c_ph).value
                         _e_idc = _norm_id(_e_idc_raw)
                         _e_ph = _norm_id(_e_ph_raw)
-                        # 模板列可能预置 XLOOKUP 公式(非人工录入值)，按空处理，改用申请名单静态填充
+                        # 模板列可能预置 XLOOKUP 公式(非人工录入值)，按空处理，改用四级身份匹配静态填充
                         if isinstance(_e_idc_raw, str) and _e_idc_raw.startswith("="):
                             _e_idc = ""
                         if isinstance(_e_ph_raw, str) and _e_ph_raw.startswith("="):
@@ -4254,9 +4293,17 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                                     _rec = _m
                                     break
 
-                        # 首选 配送所得表已有值(非公式的人工录入), 次选 申请名单
-                        _new_idc = _e_idc or (_rec[0] if _rec else "")
-                        _new_ph = _e_ph or (_rec[1] if _rec else "")
+                        # 首选 配送所得表已有值(非公式的人工录入), 次选 四级身份匹配(灯塔→新蓝橙ID→新蓝橙站点+姓名关键字→申请名单)
+                        _fallback_idc = _rec[0] if _rec else ""
+                        _resolved_row_idc = identity_resolver.resolve_idcard(
+                            rider_id=_rid,
+                            station=_row_site,
+                            name=_row_name,
+                            apply_idcard=_fallback_idc,
+                            keyword_map=XIAOXIANG_STATION_KEYWORD_MAP,
+                        )
+                        _new_idc = _e_idc or _resolved_row_idc
+                        _new_ph = _e_ph or (_rec[1] if _rec else identity_resolver.resolve_phone(rider_id=_rid))
 
                         if _new_idc != _e_idc:
                             _ws_inc4.cell(row=_r, column=_c_idc).value = _new_idc
@@ -4274,7 +4321,7 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                             if _cur != _new_bind:
                                 _ws_inc4.cell(row=_r, column=_c_bind).value = _new_bind
                                 _n_bind += 1
-                    log(f">>> 📌 配送所得表 收款人身份证={_n_id} 手机={_n_ph} 行已按灯塔骑手档案优先/申请名单兜底填充；商翼绑定={_n_bind} 行已按骑手支付绑定(状态)填充(未匹配填'未绑定')", "INFO")
+                    log(f">>> 📌 配送所得表 收款人身份证={_n_id} 手机={_n_ph} 行已按灯塔→新蓝橙(ID/站点+姓名关键字)→申请名单填充；商翼绑定={_n_bind} 行已按骑手支付绑定(状态)填充(未匹配填'未绑定')", "INFO")
         except Exception as e:
             log(f"收款人身份证/手机/商翼绑定匹配失败(不影响其余功能): {e}", "WARN")
 
@@ -4740,6 +4787,13 @@ def process_rider_data(city, selected_option, source_folder, base_path, log_call
                             log(f">>> 📌 配送所得表薪资方案与捆绑单价已拆分填充：共 {_n_filled} 行（其中含 '+' 拆分 {_n_split} 行）", "INFO")
         except Exception as e:
             log(f"薪资方案解析拆分失败(不影响其余功能): {e}", "WARN")
+
+        # 配送所得表「薪资方案」与「蓝橙单价」取最小值回调，并在「备注」列写入薪资变更备注（小象超市与淘宝专送均生效）
+        try:
+            from price_matching import apply_min_salary_with_lanorange
+            apply_min_salary_with_lanorange(_resolve_delivery_sheet(wb1), log=log)
+        except Exception as e:
+            log(f"薪资方案与蓝橙单价取最小值回调失败(不影响其余功能): {e}", "WARN")
 
         # 小象「配送所得表」服务费率列 按 申请名单表 的 骑手ID 匹配填入。
         # 匹配键：配送所得表 C列(骑手ID) ↔ 申请名单 骑手ID/ID/id

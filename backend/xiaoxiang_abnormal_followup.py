@@ -388,6 +388,9 @@ def _read_lanorange_archive(path: Path, cancelled=None):
         site_to_city: dict[str, str] = {}
         cards_by_rider_id: dict[str, set[str]] = defaultdict(set)
         cards_by_site_name: dict[tuple[str, str], set[str]] = defaultdict(set)
+        sites_by_core: dict[str, set[str]] = defaultdict(set)
+
+        from station_names import station_core as _station_core
 
         for idx, row in enumerate(data_iter, 1):
             if idx % 2000 == 0:
@@ -401,8 +404,12 @@ def _read_lanorange_archive(path: Path, cancelled=None):
             city = _norm_city(vals[city_pos])
             site = str(vals[site_pos] or '').strip()
             t_key = _team_key(site) if site else ''
-            if t_key and city:
-                site_to_city.setdefault(t_key, city)
+            if t_key:
+                if city:
+                    site_to_city.setdefault(t_key, city)
+                core = _station_core(t_key)
+                if core:
+                    sites_by_core[core].add(t_key)
             all_rows.append(vals)
             if city:
                 rows_by_city[city].append(vals)
@@ -426,10 +433,9 @@ def _read_lanorange_archive(path: Path, cancelled=None):
 
         # 仅保留唯一匹配到的身份证号，防止重名或异常脏数据误匹配
         card_by_rider_id = {k: next(iter(v)) for k, v in cards_by_rider_id.items() if len(v) == 1}
-        card_by_site_name = {k: next(iter(v)) for k, v in cards_by_site_name.items() if len(v) == 1}
         return (
             rider_archive.COLUMNS, rows_by_city, all_rows, lookup, site_to_city,
-            card_by_rider_id, card_by_site_name,
+            card_by_rider_id, dict(cards_by_site_name), dict(sites_by_core),
         )
     finally:
         if wb_to_close is not None:
@@ -880,7 +886,7 @@ def generate_xiaoxiang_abnormal_followup(
         _checkpoint(cancelled)
         (
             lc_arch_hdr, lc_arch_by_city, lc_arch_all, lc_arch_lookup,
-            lc_site_city, lc_card_by_rider_id, lc_card_by_site_name,
+            lc_site_city, lc_card_by_rider_id, lc_cards_by_site_name, lc_sites_by_core,
         ) = _read_lanorange_archive(Path(sources['lcmdr_archive']), cancelled)
         _checkpoint(cancelled)
         lc_price_hdr, lc_price_by_city, lc_price_all, positive_price_cards, lc_price_daily_index = _read_lanorange_price(
@@ -916,12 +922,19 @@ def generate_xiaoxiang_abnormal_followup(
         xx_info = xx_arch_by_rider.get(rider) or {}
         rider_name = rec['name'] or xx_info.get('name', '')
         team_name = rec['team']
-        # 身份证号三级匹配：1) 灯塔小象骑手档案 → 2) 新蓝橙骑手档案(骑手ID) → 3) 新蓝橙骑手档案(站点+姓名唯一) → 空
+        # 身份证号三级匹配：1) 灯塔小象骑手档案 → 2) 新蓝橙骑手档案(骑手ID) → 3) 新蓝橙骑手档案(站点+姓名唯一，支持蓝橙单价同款关键字/核心名兼容) → 空
         card = xx_info.get('card', '')
         if not card:
             card = lc_card_by_rider_id.get(rider, '')
         if not card and rider_name:
-            card = lc_card_by_site_name.get((t_key, _norm_name(rider_name)), '')
+            from rider_identity import resolve_lanorange_site_name_card
+            card = resolve_lanorange_site_name_card(
+                team_name,
+                rider_name,
+                lc_cards_by_site_name,
+                sites_by_core=lc_sites_by_core,
+                keyword_map=_xx_station_kw_map,
+            )
         city = resolve_city(t_key, team_name, card)
 
         lc_vals = lc_arch_lookup.get(card) if card else None
