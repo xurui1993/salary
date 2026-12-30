@@ -163,6 +163,48 @@ class RowValueTests(unittest.TestCase):
         self.assertEqual(by_code['uid'], 'u-1')
         self.assertEqual(by_code['wallet_id'], 0)
         self.assertEqual(by_code['utime'], '2026-10-30 17:07:54')
+        self.assertEqual(by_code['duty_name'], '在职')
+        self.assertIsNone(by_code['resignation_time'])
+
+    def test_resigned_row_without_sens_leaves_id_and_mobile_blank(self):
+        resigned = {
+            'riderId': 828317, 'name': '离职甲', 'mis': 'ls_r828317',
+            'mobile': '139****1234', 'identityId': '4403**********1234',
+            'attr': 10, 'role': 0, 'workSiteInfo': {'siteName': '小象超市-测试站'},
+            'employedTime': 1793183554180, 'entryTime': 1793183554180,
+            'resignTime': 1798571012635, 'ctime': 1798564302364, 'utime': 1798571012635,
+        }
+        mapped = archive.resigned_row_to_rider_row(resigned)
+        values = archive.rider_row_values(mapped, {}, archive.ATTR_NAMES)
+        by_code = dict(zip((code for code, _ in archive.COLUMNS), values))
+        self.assertEqual(by_code['id'], 828317)
+        self.assertEqual(by_code['work_site_name'], '小象超市-测试站')
+        self.assertIsNone(by_code['identity_id'])
+        self.assertIsNone(by_code['mobile'])
+        self.assertEqual(by_code['duty_name'], '已离职')
+        self.assertIsNotNone(by_code['resignation_time'])
+
+    def test_resigned_exact_apply_match_and_mask_validation(self):
+        resigned = {
+            'riderId': 828317, 'name': '离职甲', 'mis': 'ls_r828317',
+            'mobile': '139****1234', 'identityId': '4403**********1234',
+        }
+        apply_resp = api_response({'code': 0, 'data': {'total': 2, 'list': [
+            {'id': 1001, 'mis': 'ls_other', 'identityId': '4403**********9999', 'mobile': '139****9999'},
+            {'id': 1002, 'mis': 'ls_r828317', 'identityId': '4403**********1234', 'mobile': '139****1234'},
+        ]}})
+        sens_resp = api_response({'code': 0, 'data': {'riderSensInfos': [
+            {'id': 828317, 'identityId': '440301199001011234', 'mobile': '13900001234'},
+        ]}})
+        session = Mock()
+        session.post = Mock(side_effect=[apply_resp, sens_resp])
+        sens_map, stats = archive.query_resigned_sens_infos(
+            None, [resigned], operator='ls_operator01', session=session
+        )
+        self.assertEqual(stats, {'total': 1, 'resolved_id': 1, 'missing_id': 0, 'resolved_mobile': 1})
+        self.assertEqual(sens_map[828317]['identityId'], '440301199001011234')
+        self.assertEqual(sens_map[828317]['mobile'], '13900001234')
+        self.assertEqual(session.post.call_args_list[1].kwargs['json']['applyId'], 1002)
 
     def test_masked_values_used_without_sens(self):
         values = archive.rider_row_values(RIDER, None, archive.ATTR_NAMES)
@@ -214,11 +256,36 @@ class GenerateTests(unittest.TestCase):
         logs = []
         session = Mock()
         session.headers = {}
+        resigned_dup_active = {
+            'riderId': 574350, 'name': '张三', 'mis': 'ls_rider01',
+            'mobile': '138****0000', 'identityId': '4405**********001',
+            'attr': 10, 'resignTime': 1798500000000,
+        }
+        resigned_only = {
+            'riderId': 828317, 'name': '离职甲', 'mis': 'ls_r828317',
+            'mobile': '139****1234', 'identityId': '4403**********1234',
+            'attr': 10, 'workSiteInfo': {'siteName': '小象超市-测试站'},
+            'employedTime': 1793183554180, 'entryTime': 1793183554180,
+            'resignTime': 1798571012635, 'ctime': 1798564302364, 'utime': 1798571012635,
+        }
+        resigned_missing_sens = {
+            'riderId': 828318, 'name': '离职乙', 'mis': 'ls_r828318',
+            'mobile': '137****5678', 'identityId': '4403**********5678',
+            'attr': 10, 'workSiteInfo': {'siteName': '小象超市-测试站'},
+            'resignTime': 1798571012635,
+        }
         with tempfile.TemporaryDirectory() as folder, \
                 patch.object(lh, 'load_state', return_value=moa_state()), \
                 patch.object(lh, 'session_from_state', return_value=session), \
                 patch.object(archive, 'query_rider_rows', return_value=[RIDER]) as rows_mock, \
-                patch.object(archive, 'query_sens_infos', return_value={574350: SENS}) as sens_mock:
+                patch.object(archive, 'query_sens_infos', return_value={574350: SENS}) as sens_mock, \
+                patch.object(archive, 'query_resigned_rows',
+                             return_value=([resigned_dup_active, resigned_only, resigned_missing_sens], 3)), \
+                patch.object(archive, 'query_resigned_sens_infos',
+                             return_value=(
+                                 {828317: {'identityId': '440301199001011234', 'mobile': '13900001234'}, 828318: {}},
+                                 {'total': 2, 'resolved_id': 1, 'missing_id': 1, 'resolved_mobile': 1},
+                             )):
             target = archive.generate_rider_archive(Path(folder), log=logs.append)
             expected = datetime.now(archive.BEIJING).strftime('灯塔骑手档案%m%d')
             self.assertEqual(target.name, expected + '.xlsx')
@@ -227,11 +294,23 @@ class GenerateTests(unittest.TestCase):
             self.assertEqual(sens_mock.call_args.args[1], [574350])
             book = load_workbook(target)
             values = list(book.active.iter_rows(values_only=True))
-            self.assertEqual(len(values), 2)
+            self.assertEqual(len(values), 4)
+            self.assertEqual(len(values[0]), 30)
+            self.assertEqual(values[0][-2:], ('在职状态', '离职时间'))
             self.assertEqual(values[1][4], '13800000000')
+            self.assertEqual(values[1][-2], '在职')
+            self.assertEqual(values[2][1], 828317)
+            self.assertEqual(values[2][3], '440301199001011234')
+            self.assertEqual(values[2][4], '13900001234')
+            self.assertEqual(values[2][-2], '已离职')
+            self.assertEqual(values[3][1], 828318)
+            self.assertIsNone(values[3][3])
+            self.assertIsNone(values[3][4])
+            self.assertEqual(values[3][-2], '已离职')
             session.close.assert_called_once()
-        self.assertTrue(any('骑手 1 人' in m for m in logs))
-        self.assertTrue(any('[校验]' in m and '1 行 / 28 列' in m for m in logs))
+        self.assertTrue(any('在职骑手 1 人' in m for m in logs))
+        self.assertTrue(any('明文身份证成功 1 人，缺失 1 人' in m for m in logs))
+        self.assertTrue(any('[校验]' in m and '3 行 / 30 列' in m for m in logs))
 
 
 class ValidateRequestTests(unittest.TestCase):

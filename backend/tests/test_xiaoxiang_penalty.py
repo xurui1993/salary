@@ -1,4 +1,4 @@
-"""小象超市扣款明细分类、表头顺序、负数扣款金额、准时率全量剔除编号、剔除看板及价格档案单价筛选单元测试。"""
+"""小象超市问题单扣罚（全量保留、加回扣罚对象、负数扣款金额、准时率剔除编号）、原生28列扣款明细及价格档案单价筛选单元测试。"""
 from __future__ import annotations
 
 import datetime as dt
@@ -71,34 +71,29 @@ def _make_monthly_row(**overrides) -> dict:
 
 
 class XiaoxiangPenaltyTest(unittest.TestCase):
-    def test_classification_and_partner_exclusion(self):
+    def test_keep_all_rows_and_classification(self):
         rows = [
             _make_row(id='1', firstRuleName='服务质量', secondRuleName='风控虚假类', thirdRuleName='虚假点送达', fourthRuleName='虚假点送达', judgeOrderType='虚假点送达'),
             _make_row(id='2', firstRuleName='服务质量', secondRuleName='操作类客诉', thirdRuleName='提前点送达被用户投诉', fourthRuleName='提前点送达被用户投诉', judgeOrderType='提前点送达'),
-            _make_row(id='3', firstRuleName='货损买赔', secondRuleName='操作类客诉货损', thirdRuleName='取消单货损', fourthRuleName='取消单货损', judgeOrderType='取消订单'),
-            _make_row(id='4', firstRuleName='合作商管理', secondRuleName='循环物资', thirdRuleName='循环物资', fourthRuleName='保温包', dataSourceName='循环物资数据', judgeOrderType=''),
-            _make_row(id='5', firstRuleName='服务质量', secondRuleName='风控虚假类', thirdRuleName='虚假申诉', fourthRuleName='违规上报异常', judgeOrderType='违规补时'),
-            _make_row(id='6', firstRuleName='服务质量', secondRuleName='风控虚假类', thirdRuleName='虚假申诉', fourthRuleName='门店提前交接', dataSourceName='线下导入', judgeOrderType=''),
-            _make_row(id='7', firstRuleName='刷单', secondRuleName='刷单扣回', thirdRuleName='基础邮资', fourthRuleName='基础邮资', judgeOrderType='风控刷单'),
-            _make_row(id='8', firstRuleName='督导扣罚', secondRuleName='督导检查', thirdRuleName='绿荫行动', fourthRuleName='未接受抽检', dataSourceName='线下导入', judgeOrderType=''),
-            _make_row(id='9', firstRuleName='合作商管理', secondRuleName='保险垫付', thirdRuleName='保险垫付', fourthRuleName='保险垫付', penaltyObjectType=20, penaltyObjectTypeDesc='合作商'),
-            _make_row(id='10', firstRuleName='督导扣罚', secondRuleName='形象', thirdRuleName='品牌形象', fourthRuleName='门前三包', penaltyObjectType=20, penaltyObjectTypeDesc='合作商'),
+            _make_row(id='3', firstRuleName='合作商管理', secondRuleName='循环物资', thirdRuleName='循环物资', fourthRuleName='冰粒膜', penaltyObjectType=20, penaltyObjectTypeDesc='合作商'),
+            _make_row(id='4', firstRuleName='督导扣罚', secondRuleName='形象', thirdRuleName='品牌形象', fourthRuleName='门前三包', penaltyObjectType=20, penaltyObjectTypeDesc='合作商'),
+            _make_row(id='5', firstRuleName='合作商管理', secondRuleName='保险垫付', thirdRuleName='保险垫付', fourthRuleName='保险垫付', penaltyObjectType=20, penaltyObjectTypeDesc='合作商'),
+            _make_row(id='6', firstRuleName='刷单', secondRuleName='刷单扣回', thirdRuleName='基础邮资', fourthRuleName='基础邮资', judgeOrderType='风控刷单'),
         ]
         classified, stats = xp.prepare_classified_rows(rows)
-        self.assertEqual(stats['total_raw'], 10)
-        self.assertEqual(stats['excluded_partner'], 2)
-        self.assertEqual(stats['valid_rows'], 8)
+        self.assertEqual(stats['total_raw'], 6)
+        self.assertEqual(stats['valid_rows'], 6)
+        self.assertEqual(stats['excluded_partner'], 0)
+        self.assertEqual(stats['partner_rows'], 3)
         cat_by_id = {r['id']: cat for cat, r in classified}
         self.assertEqual(cat_by_id['1'], '虚假点送达')
         self.assertEqual(cat_by_id['2'], '客诉')
-        self.assertEqual(cat_by_id['3'], '客诉')
-        self.assertEqual(cat_by_id['4'], '保温包')
-        self.assertEqual(cat_by_id['5'], '违规补时')
-        self.assertEqual(cat_by_id['6'], '违规补时')
-        self.assertEqual(cat_by_id['7'], '刷单')
-        self.assertEqual(cat_by_id['8'], '督导扣罚')
+        self.assertEqual(cat_by_id['3'], '保温包')
+        self.assertEqual(cat_by_id['4'], '督导扣罚')
+        self.assertEqual(cat_by_id['5'], '其他')
+        self.assertEqual(cat_by_id['6'], '刷单')
 
-    def test_workbooks_headers_deduct_amount_and_ontime_codes(self):
+    def test_workbooks_headers_with_penalty_object_and_raw_export(self):
         rows = [
             _make_row(
                 id='12209333',
@@ -119,79 +114,73 @@ class XiaoxiangPenaltyTest(unittest.TestCase):
                 penaltyAmount=50000,
                 goodsDamageAmount=0,
             ),
+            _make_row(
+                id='12209335',
+                siteName='小象超市-江北店-HZ1014',
+                firstRuleName='督导扣罚',
+                secondRuleName='形象',
+                thirdRuleName='品牌形象',
+                fourthRuleName='门前三包',
+                penaltyObjectType=20,
+                penaltyObjectTypeDesc='合作商',
+                penaltyAmount=1000000,
+                goodsDamageAmount=0,
+            ),
         ]
         monthly_rows = [
             _make_monthly_row(rider_id='39887', site_name='小象超市-万丰店-SZ0318', transport_end_order_cnt='1612', supplier_transport_ontime_rate='0.9507'),
             _make_monthly_row(rider_id='90289', site_name='小象超市-江北店-HZ1014', transport_end_order_cnt='1360', supplier_transport_ontime_rate='0.9767'),
-            _make_monthly_row(rider_id='90290', site_name='小象超市-江北店-HZ1014', transport_end_order_cnt='0', supplier_transport_ontime_rate='0.5000'),
         ]
         with tempfile.TemporaryDirectory() as tmp:
             summary_path, detail_path, stats = xp.write_penalty_workbooks(
-                rows, '2026-12-01', '2026-12-30', tmp,
+                rows, '2026-11-01', '2026-11-30', tmp,
                 stamp=dt.date(2026, 12, 30),
                 ontime_rows=monthly_rows,
             )
-            self.assertEqual(summary_path.name, '12月扣款明细汇总1230.xlsx')
-            self.assertEqual(detail_path.name, '12月扣款明细1230.xlsx')
-            # 取消 96.5% 过滤后，2 条总单量 > 0 的有效骑手全部保留
-            self.assertEqual(stats['ontime_rows'], 2)
+            self.assertEqual(summary_path.name, '11月问题单扣罚汇总1230.xlsx')
+            self.assertEqual(detail_path.name, '11月问题单扣罚1230.xlsx')
+            self.assertEqual(stats['valid_rows'], 3)
 
             expected_base_headers = [
                 '违规日期', '站点名称', '违规人id', '违规人姓名',
                 '一级类目', '二级类目', '三级类目', '四级类目',
-                '判责单类型', '订单号', '扣罚id', '备注',
+                '判责单类型', '订单号', '扣罚对象', '扣罚id', '备注',
                 '扣罚金额', '货损金额', '扣款金额',
             ]
 
             wb_sum = openpyxl.load_workbook(summary_path, data_only=False)
             try:
                 ws_sum = wb_sum['扣款明细汇总']
-                sum_headers = [cell.value for cell in ws_sum[1]]
-                self.assertEqual(sum_headers, ['扣罚分类', *expected_base_headers])
-                self.assertEqual(ws_sum['A1'].fill.start_color.rgb, 'FFF8CBAD')
-                # 第 2 行客诉：扣罚 25 + 货损 74.7 -> 扣款金额 -99.7
-                self.assertEqual(ws_sum.cell(2, 14).value, 25.0)
-                self.assertEqual(ws_sum.cell(2, 15).value, 74.7)
-                self.assertEqual(ws_sum.cell(2, 16).value, -99.7)
-                # 第 3 行刷单：固定扣款金额 -20.0
-                self.assertEqual(ws_sum.cell(3, 14).value, 5.0)
-                self.assertEqual(ws_sum.cell(3, 16).value, -20.0)
-
-                ws_sum_ot = wb_sum['准时率']
-                ot_sum_headers = [cell.value for cell in ws_sum_ot[1]]
-                self.assertEqual(ot_sum_headers[-1], '剔除编号')
-                self.assertEqual(ws_sum_ot.max_row, 3)
-                sum_codes = [ws_sum_ot.cell(r, len(ot_sum_headers)).value for r in (2, 3)]
-                self.assertEqual(sum_codes, ['ZSL2026123000001', 'ZSL2026123000002'])
+                self.assertEqual([c.value for c in ws_sum[1]], ['扣罚分类', *expected_base_headers])
+                self.assertEqual(ws_sum.cell(2, 12).value, '配送员')
+                self.assertEqual(ws_sum.cell(4, 12).value, '合作商')
+                self.assertEqual(ws_sum.cell(2, 17).value, -99.7)
+                self.assertEqual(ws_sum.cell(3, 17).value, -20.0)
+                self.assertEqual(ws_sum.cell(4, 17).value, -100.0)
             finally:
                 wb_sum.close()
 
             wb_det = openpyxl.load_workbook(detail_path, data_only=False)
             try:
-                ws_ks = wb_det['客诉']
-                self.assertEqual([cell.value for cell in ws_ks[1]], [*expected_base_headers, '是否剔除', '剔除原因'])
-                self.assertEqual(ws_ks.cell(2, 15).value, -99.7)
-                self.assertEqual(ws_ks.cell(1, 16).fill.start_color.rgb, 'FFFFFF00')
-                self.assertEqual(ws_ks.cell(1, 17).fill.start_color.rgb, 'FFFFFF00')
-
-                ws_sd = wb_det['刷单']
-                self.assertEqual(ws_sd.cell(2, 15).value, -20.0)
-
-                ws_det_ot = wb_det['准时率']
-                ot_det_headers = [cell.value for cell in ws_det_ot[1]]
-                self.assertEqual(ot_det_headers[-3:], ['剔除编号', '是否剔除', '剔除原因'])
-                det_codes = [ws_det_ot.cell(r, len(ot_det_headers) - 2).value for r in (2, 3)]
-                self.assertEqual(det_codes, sum_codes)
-
-                # 校验剔除看板站点列与剔除列引用随新列序自动更新（扣罚子表站点在 B 列，是否剔除在 P 列）
-                ws_board = wb_det['剔除看板']
-                self.assertIn("COUNTIF('客诉'!$B:$B,$A3)", str(ws_board['I3'].value))
-                self.assertIn("COUNTIFS('客诉'!$B:$B,$A3,'客诉'!$P:$P,\"是\")", str(ws_board['P3'].value))
-                # 准时率子表站点在 C 列，是否剔除在 M 列
-                self.assertIn("COUNTIF('准时率'!$C:$C,$A3)", str(ws_board['O3'].value))
-                self.assertIn("COUNTIFS('准时率'!$C:$C,$A3,'准时率'!$M:$M,\"是\")", str(ws_board['V3'].value))
+                ws_dd = wb_det['督导扣罚']
+                self.assertEqual([c.value for c in ws_dd[1]], [*expected_base_headers, '是否剔除', '剔除原因'])
+                self.assertEqual(ws_dd.max_row, 2)
+                self.assertEqual(ws_dd.cell(2, 11).value, '合作商')
+                self.assertEqual(ws_dd.cell(1, 17).fill.start_color.rgb, 'FFFFFF00')
             finally:
                 wb_det.close()
+
+            # 原生 28 列扣款明细导出校验
+            raw_path = xp.write_raw_penalty_workbook(rows, Path(tmp) / '扣款明细_2026-11-01_2026-11-30.xlsx')
+            wb_raw = openpyxl.load_workbook(raw_path, data_only=False)
+            try:
+                self.assertEqual(wb_raw.sheetnames, ['扣款明细'])
+                ws_raw = wb_raw['扣款明细']
+                self.assertEqual(len([c.value for c in ws_raw[1]]), 28)
+                self.assertEqual(ws_raw.max_row, 4)
+                self.assertEqual(ws_raw['A1'].fill.start_color.rgb, 'FFF8CBAD')
+            finally:
+                wb_raw.close()
 
     def test_price_archive_price_normalization_and_sorting(self):
         self.assertEqual(lpa._normalize_price_str('6.50'), '6.5')

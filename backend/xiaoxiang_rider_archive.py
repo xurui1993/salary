@@ -1,18 +1,23 @@
 """小象灯塔骑手档案快照导出（maicaipeisong.meituan.com /riders 界面无导出按钮）。
 
-列表接口返回打码手机号/身份证，明文由 sens/query 批量获取（上限 50 人/批）。
+在职列表接口返回打码手机号/身份证，明文由 sens/query 按 sensRiderIds 批量获取（上限 50 人/批）。
+近 60 天已离职骑手从 rider/resign/list 拉取去重后，经 apply/query 精确匹配 applyId，
+再由 sens/query(applyId) 获取明文手机号与身份证号（拿不到明文时留空，不写打码值）。
 手机号与身份证只写入成品工作簿；日志与异常信息不得包含明文。
 """
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import json
 import os
 import re
+import threading
 import uuid
 
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 from openpyxl.utils import get_column_letter
+import requests
 
 import xiaoxiang_lighthouse
 from excel_styles import prepared_write_only_rows, style_applier
@@ -22,18 +27,23 @@ from xiaoxiang_lighthouse import LighthouseError, SessionExpired
 
 BEIJING = timezone(timedelta(hours=8), 'Asia/Shanghai')
 LIST_PATH = '/api/s/peisong/query/rider/list'
+RESIGN_LIST_PATH = '/api/s/peisong/rider/resign/list'
+APPLY_QUERY_PATH = '/api/s/peisong/apply/query'
 SENS_PATH = '/api/s/peisong/rider/sens/query'
 ATTR_PATH = '/api/s/peisong/supplier/rider/attr/list/query'
 LIST_PAGE_LIMIT = 200
 LIST_PAGE_GUARD = 50
 SENS_BATCH_LIMIT = 50
+RESIGN_LOOKBACK_DAYS = 60
+RESIGN_STATUS_RESIGNED = 100
+RESIGN_SENS_WORKERS = 6
 _MIS_COOKIE = 'moa_token'
 _MIS_FIELD = re.compile(r'"mis"\s*:\s*"([^"]+)"')
 
 ATTR_NAMES = {0: '全职', 10: '时段兼职', 20: '普通全天兼职', 30: '高价兼职'}
-DUTY_NAMES = {1: '在职'}
+DUTY_NAMES = {1: '在职', 100: '已离职'}
 GENDER_NAMES = {1: '男', 2: '女'}
-# 按参考样表固定 28 列及顺序；身份证号/手机号/配送模式/时间列保留文本。
+# 按参考样表 28 列 + 末尾新增「在职状态」「离职时间」共 30 列；身份证号/手机号/配送模式/时间列保留文本。
 COLUMNS = (
     ('work_site_name', '所属站点'), ('id', '骑手ID'), ('name', '姓名'),
     ('identity_id', '身份证号'), ('mobile', '手机号'), ('gender', '性别'),
@@ -47,10 +57,12 @@ COLUMNS = (
     ('wallet_bind_card_status', '发薪卡状态'), ('fire_eye', '火眼状态'),
     ('leader_label', '组长标签'), ('uid', 'UID'),
     ('ctime', '资料创建时间'), ('utime', '资料更新时间'),
+    ('duty_name', '在职状态'), ('resignation_time', '离职时间'),
 )
 ARCHIVE_TEXT_CODES = frozenset({
     'work_site_name', 'name', 'identity_id', 'mobile', 'gender', 'attr_name',
     'employee_time', 'entry_time', 'health_expired_date', 'yt_types', 'ctime', 'utime',
+    'duty_name', 'resignation_time',
 })
 
 
@@ -141,6 +153,226 @@ def query_sens_infos(session, rider_ids, supplier_id=xiaoxiang_lighthouse.SUPPLI
             if isinstance(info, dict) and isinstance(info.get('id'), int):
                 result[info['id']] = info
     return result
+
+
+def query_resigned_rows(session, supplier_id=xiaoxiang_lighthouse.SUPPLIER_ID, operator=None,
+                        lookback_days=RESIGN_LOOKBACK_DAYS, now=None):
+    """查询近 N 天已离职骑手列表（status=100），按 riderId 去重并保留最新离职记录。"""
+    operator = operator or ''
+    moment = now or datetime.now(BEIJING)
+    end_ms = int(moment.timestamp() * 1000)
+    start_ms = int((moment - timedelta(days=lookback_days)).timestamp() * 1000)
+    rows, offset = [], 0
+    for _ in range(LIST_PAGE_GUARD):
+        payload = {
+            'siteIds': None, 'attrs': None, 'roleIds': None, 'identityId': None,
+            'ctimeRange': None, 'statusList': [RESIGN_STATUS_RESIGNED], 'riderName': None,
+            'expectResignTimeRange': None,
+            'resignTimeRange': {'startTime': start_ms, 'endTime': end_ms},
+            'paging': {'needPagination': True, 'offset': offset, 'limit': LIST_PAGE_LIMIT},
+            'supplierId': str(supplier_id), 'checkSupplierAccess': True, 'operator': operator,
+        }
+        data = _api_post(session, RESIGN_LIST_PATH, payload, '离职骑手列表')
+        page = data.get('riderResignInfos')
+        if not isinstance(page, list) or not all(isinstance(row, dict) for row in page):
+            raise LighthouseError('离职骑手列表数据结构无效，页面可能已改版；未发布文件')
+        rows.extend(page)
+        total = data.get('total')
+        if isinstance(total, int) and total <= len(rows):
+            break
+        if not page:
+            if isinstance(total, int) and total > len(rows):
+                raise LighthouseError('离职骑手列表获取不完整（{} / {} 人），未发布文件'.format(len(rows), total))
+            break
+        offset += len(page)
+    else:
+        raise LighthouseError('离职骑手列表分页超出保护上限，未发布文件')
+
+    deduped = {}
+    for row in rows:
+        rid = row.get('riderId')
+        if not isinstance(rid, int):
+            continue
+        prev = deduped.get(rid)
+        if prev is None or (row.get('resignTime') or 0) > (prev.get('resignTime') or 0):
+            deduped[rid] = row
+    return list(deduped.values()), len(rows)
+
+
+def _is_clear_text(value):
+    text = str(value or '').strip()
+    return bool(text) and ('*' not in text)
+
+
+def _mask_matches(plaintext, masked):
+    if not _is_clear_text(plaintext):
+        return False
+    plain = str(plaintext).strip()
+    mask = str(masked or '').strip()
+    if not mask:
+        return True
+    if len(plain) != len(mask):
+        return False
+    return all(m == '*' or m == c for c, m in zip(plain, mask))
+
+
+def _find_exact_apply_id(session, resign_row, supplier_id, operator):
+    """通过骑手录入列表精确匹配单据 ID：优先 mis 完全一致，次选姓名+打码身份证+打码手机完全一致。"""
+    name = str(resign_row.get('name') or '').strip()
+    if not name:
+        return None
+    resign_mis = str(resign_row.get('mis') or '').strip()
+    resign_masked_id = str(resign_row.get('identityId') or '').strip()
+    resign_masked_mob = str(resign_row.get('mobile') or '').strip()
+
+    candidates = []
+    offset = 0
+    for _ in range(5):
+        payload = {
+            'role': None, 'attr': None, 'identityId': None, 'name': name,
+            'status': None, 'startCtime': None, 'endCtime': None,
+            'paging': {'needPagination': True, 'offset': offset, 'limit': 50},
+            'supplierId': str(supplier_id), 'checkSupplierAccess': True, 'operator': operator,
+        }
+        data = _api_post(session, APPLY_QUERY_PATH, payload, '骑手录入记录')
+        page = data.get('list') or []
+        if not isinstance(page, list):
+            break
+        candidates.extend(r for r in page if isinstance(r, dict))
+        total = data.get('total')
+        if not page or (isinstance(total, int) and len(candidates) >= total):
+            break
+        offset += len(page)
+
+    if resign_mis:
+        for rec in candidates:
+            if str(rec.get('mis') or '').strip() == resign_mis and isinstance(rec.get('id'), int):
+                return rec['id']
+
+    if resign_masked_id:
+        for rec in candidates:
+            if str(rec.get('identityId') or '').strip() != resign_masked_id:
+                continue
+            rec_mob = str(rec.get('mobile') or '').strip()
+            if resign_masked_mob and rec_mob and rec_mob != resign_masked_mob:
+                continue
+            if isinstance(rec.get('id'), int):
+                return rec['id']
+
+    return None
+
+
+def _query_single_resigned_sens(session, resign_row, supplier_id, operator):
+    apply_id = _find_exact_apply_id(session, resign_row, supplier_id, operator)
+    if apply_id is None:
+        return {}
+    payload = {
+        'applyId': apply_id, 'sensRiderIds': None, 'registerId': None,
+        'needMobile': True, 'needIdentityId': True,
+        'supplierId': str(supplier_id), 'checkSupplierAccess': True, 'operator': operator,
+    }
+    data = _api_post(session, SENS_PATH, payload, '离职骑手联系方式')
+    infos = data.get('riderSensInfos')
+    if not isinstance(infos, list) or not infos or not isinstance(infos[0], dict):
+        return {}
+    info = infos[0]
+    clear_id = str(info.get('identityId') or '').strip()
+    clear_mob = str(info.get('mobile') or '').strip()
+    result = {}
+    if _mask_matches(clear_id, resign_row.get('identityId')):
+        result['identityId'] = clear_id
+    if _mask_matches(clear_mob, resign_row.get('mobile')):
+        result['mobile'] = clear_mob
+    return result
+
+
+def query_resigned_sens_infos(state, resign_rows, supplier_id=xiaoxiang_lighthouse.SUPPLIER_ID,
+                              operator=None, cancelled=None, session=None):
+    """并发补查离职骑手明文身份证与手机号；拿不到明文时不回退打码值。"""
+    operator = operator or ''
+    total = len(resign_rows)
+    if total == 0:
+        return {}, {'total': 0, 'resolved_id': 0, 'missing_id': 0, 'resolved_mobile': 0}
+
+    results = {}
+    if session is not None:
+        for row in resign_rows:
+            if cancelled is not None and cancelled.is_set():
+                raise LighthouseError('骑手档案已取消')
+            rid = row.get('riderId')
+            if isinstance(rid, int):
+                results[rid] = _query_single_resigned_sens(session, row, supplier_id, operator)
+    else:
+        local = threading.local()
+        created_sessions = []
+        sessions_lock = threading.Lock()
+
+        def _worker_session():
+            sess = getattr(local, 'session', None)
+            if sess is None:
+                sess = xiaoxiang_lighthouse.session_from_state(state)
+                sess.headers.update({'Origin': xiaoxiang_lighthouse.BASE,
+                                     'Referer': xiaoxiang_lighthouse.BASE + '/riders/riderApply.html'})
+                local.session = sess
+                with sessions_lock:
+                    created_sessions.append(sess)
+            return sess
+
+        def _task(row):
+            if cancelled is not None and cancelled.is_set():
+                raise LighthouseError('骑手档案已取消')
+            rid = row.get('riderId')
+            if not isinstance(rid, int):
+                return None, {}
+            return rid, _query_single_resigned_sens(_worker_session(), row, supplier_id, operator)
+
+        workers = max(1, min(RESIGN_SENS_WORKERS, total))
+        try:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [pool.submit(_task, row) for row in resign_rows]
+                for fut in as_completed(futures):
+                    rid, info = fut.result()
+                    if rid is not None:
+                        results[rid] = info
+        finally:
+            for sess in created_sessions:
+                try:
+                    sess.close()
+                except Exception:
+                    pass
+
+    resolved_id = sum(1 for v in results.values() if v.get('identityId'))
+    resolved_mobile = sum(1 for v in results.values() if v.get('mobile'))
+    stats = {
+        'total': total,
+        'resolved_id': resolved_id,
+        'missing_id': total - resolved_id,
+        'resolved_mobile': resolved_mobile,
+    }
+    return results, stats
+
+
+def resigned_row_to_rider_row(resign_row):
+    """将 rider/resign/list 记录映射为与 rider_row_values 兼容的结构（不保留打码手机号/身份证）。"""
+    site_info = resign_row.get('workSiteInfo') if isinstance(resign_row.get('workSiteInfo'), dict) else {}
+    return {
+        'id': resign_row.get('riderId'),
+        'name': resign_row.get('name'),
+        'mobile': None,
+        'identityId': None,
+        'mis': resign_row.get('mis'),
+        'gender': None,
+        'role': resign_row.get('role'),
+        'attr': resign_row.get('attr'),
+        'dutyStatus': RESIGN_STATUS_RESIGNED,
+        'workSiteName': site_info.get('siteName'),
+        'supplierName': resign_row.get('supplierName'),
+        'employeeTime': resign_row.get('employedTime'),
+        'entryTime': resign_row.get('entryTime'),
+        'resignationTime': resign_row.get('resignTime'),
+        'ctime': resign_row.get('ctime'),
+        'utime': resign_row.get('utime'),
+    }
 
 
 def query_attr_names(session, supplier_id=xiaoxiang_lighthouse.SUPPLIER_ID, operator=None):
@@ -325,14 +557,27 @@ def generate_rider_archive(directory, log=None, cancelled=None,
     session = xiaoxiang_lighthouse.session_from_state(state)
     session.headers.update({'Origin': xiaoxiang_lighthouse.BASE,
                             'Referer': xiaoxiang_lighthouse.BASE + '/riders/list.html'})
-    log('[下载] 正在查询小象灯塔{}（全部站点当前快照）'.format(title))
+    log('[下载] 正在查询小象灯塔{}（全部站点在职 + 近{}天已离职快照）'.format(title, RESIGN_LOOKBACK_DAYS))
     try:
         rows = query_rider_rows(session, supplier_id, operator)
-        log('[进度] 骑手 {} 人'.format(len(rows)))
+        log('[进度] 在职骑手 {} 人'.format(len(rows)))
         attr_names = query_attr_names(session, supplier_id, operator)
         ids = [row['id'] for row in rows if isinstance(row.get('id'), int)]
         sens = query_sens_infos(session, ids, supplier_id, operator)
-        log('[进度] 明文联系方式 {} 人'.format(len(sens)))
+        log('[进度] 在职明文联系方式 {} 人'.format(len(sens)))
+
+        active_ids = set(ids)
+        resigned_unique, resigned_total_raw = query_resigned_rows(
+            session, supplier_id, operator, lookback_days=RESIGN_LOOKBACK_DAYS
+        )
+        resigned_to_resolve = [r for r in resigned_unique if r.get('riderId') not in active_ids]
+        resigned_sens, resign_stats = query_resigned_sens_infos(
+            state, resigned_to_resolve, supplier_id, operator, cancelled=cancelled
+        )
+        log('[进度] 近{}天已离职记录 {} 条（去重 {} 人，剔除重入职后需补查 {} 人，明文身份证成功 {} 人，缺失 {} 人）'.format(
+            RESIGN_LOOKBACK_DAYS, resigned_total_raw, len(resigned_unique),
+            resign_stats['total'], resign_stats['resolved_id'], resign_stats['missing_id']
+        ))
     except SessionExpired:
         from xiaoxiang_source_auth import AUTH
         AUTH.invalidate()
@@ -342,6 +587,9 @@ def generate_rider_archive(directory, log=None, cancelled=None,
     if cancelled is not None and cancelled.is_set():
         raise LighthouseError('{}已取消'.format(title))
     records = [rider_row_values(row, sens.get(row.get('id')), attr_names) for row in rows]
+    for r_row in resigned_to_resolve:
+        rid = r_row.get('riderId')
+        records.append(rider_row_values(resigned_row_to_rider_row(r_row), resigned_sens.get(rid), attr_names))
     snapshot = datetime.now(BEIJING).date()
     target = Path(directory) / '灯塔骑手档案{}.xlsx'.format(snapshot.strftime('%m%d'))
     info = write_archive_workbook(records, target, cancelled)

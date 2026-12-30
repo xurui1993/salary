@@ -20,8 +20,8 @@ _TZ = dt.timezone(dt.timedelta(hours=8))
 
 _PENALTY_OBJECT_MAP = {10: '配送员', 20: '合作商'}
 
-# 删除 14 列后保留的 14 个源字段 + 计算列「扣款金额」（按约定表头顺序排列）
-# 汇总表：扣罚分类 + 下述 15 列 = 16 列；明细表各分类子表：下述 15 列 + 是否剔除 + 剔除原因 = 17 列
+# 「问题单扣罚」保留列（订单号后加回「扣罚对象」，末尾为计算列「扣款金额」）
+# 汇总表：扣罚分类 + 下述 16 列 = 17 列；明细表各分类子表：下述 16 列 + 是否剔除 + 剔除原因 = 18 列
 COLUMNS = (
     ('violationDate', '违规日期'),
     ('siteName', '站点名称'),
@@ -33,11 +33,44 @@ COLUMNS = (
     ('fourthRuleName', '四级类目'),
     ('judgeOrderType', '判责单类型'),
     ('outOrderId', '订单号'),
+    ('penaltyObjectType', '扣罚对象'),
     ('id', '扣罚id'),
     ('remark', '备注'),
     ('penaltyAmount', '扣罚金额'),
     ('goodsDamageAmount', '货损金额'),
     ('deductAmount', '扣款金额'),
+)
+
+# 原生「扣款明细」完整 28 列（与灯塔页面原始数据行 100% 一致）
+RAW_COLUMNS = (
+    ('id', '扣罚id'),
+    ('ctime', '创建时间'),
+    ('firstRuleName', '一级类目'),
+    ('secondRuleName', '二级类目'),
+    ('thirdRuleName', '三级类目'),
+    ('fourthRuleName', '四级类目'),
+    ('penaltyTimes', '违规次数'),
+    ('dataSourceName', '违规来源'),
+    ('cityName', '城市'),
+    ('poiId', '门店id'),
+    ('siteId', '站点id'),
+    ('siteName', '站点名称'),
+    ('supplierName', '合作商名称'),
+    ('penaltyObjectType', '扣罚对象'),
+    ('violatorRoleName', '违规人员类型'),
+    ('violatorId', '违规人id'),
+    ('violatorName', '违规人姓名'),
+    ('violationDate', '违规日期'),
+    ('penaltyAmount', '扣罚金额'),
+    ('goodsDamageAmount', '货损金额'),
+    ('outOrderId', '订单号'),
+    ('judgeOrderType', '判责单类型'),
+    ('judgeOrderId', '判责单号'),
+    ('riskControlOrderId', '风控单号'),
+    ('otherOrderId', '其他单号'),
+    ('penaltyBillPeriod', '扣罚账期'),
+    ('remark', '备注'),
+    ('creator', '制单人'),
 )
 
 # 固定 6 个分类子表顺序（无数据时保留表头）
@@ -105,10 +138,11 @@ CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 _AMOUNT_KEYS = frozenset({'penaltyAmount', 'goodsDamageAmount', 'deductAmount'})
 _INT_KEYS = frozenset({'penaltyTimes'})
-_NUMERIC_ID_KEYS = frozenset({'id', 'violatorId', 'judgeOrderId'})
+_NUMERIC_ID_KEYS = frozenset({'id', 'poiId', 'siteId', 'violatorId', 'judgeOrderId', 'riskControlOrderId', 'otherOrderId'})
 _LONG_TEXT_ID_KEYS = frozenset({'outOrderId'})
 _DATETIME_KEYS = frozenset({'ctime'})
 _DATE_KEYS = frozenset({'violationDate'})
+_MONTH_KEYS = frozenset({'penaltyBillPeriod'})
 _EXCLUSION_HEADER_LABELS = frozenset({'是否剔除', '剔除原因'})
 
 # 5 分钟按月在线查询缓存（线程安全）
@@ -196,12 +230,17 @@ def _format_amount(row: dict, key: str):
     return 0.0
 
 
-def is_partner_penalty(row: dict) -> bool:
-    """判断是否为「扣罚对象 = 合作商」的记录（此类记录统一剔除，仅保留配送员记录）。"""
+def penalty_object_label(row: dict) -> str:
     desc = str(row.get('penaltyObjectTypeDesc') or '').strip()
     if desc:
-        return desc == '合作商'
-    return row.get('penaltyObjectType') == 20
+        return desc
+    raw = row.get('penaltyObjectType')
+    return _PENALTY_OBJECT_MAP.get(raw, '' if raw is None else str(raw).strip())
+
+
+def is_partner_penalty(row: dict) -> bool:
+    """判断是否为「扣罚对象 = 合作商」的记录（仅用于统计区分，不再做前置剔除）。"""
+    return penalty_object_label(row) == '合作商'
 
 
 def classify_penalty_row(row: dict) -> str:
@@ -267,15 +306,20 @@ def prepare_ontime_rows(
     return result
 
 
-def _row_values(row: dict, category: str = '') -> list:
+def _row_values(row: dict, category: str = '', col_specs=COLUMNS) -> list:
     values = []
-    for key, _ in COLUMNS:
+    for key, _ in col_specs:
         if key == 'deductAmount':
             values.append(float(compute_deduct_amount_decimal(category, row)))
+        elif key == 'penaltyObjectType':
+            values.append(penalty_object_label(row))
         elif key in _DATETIME_KEYS:
             values.append(_ms_to_beijing_datetime(row.get(key)))
         elif key in _DATE_KEYS:
             values.append(_ms_to_beijing_date(row.get(key)))
+        elif key in _MONTH_KEYS:
+            moment = _ms_to_beijing_datetime(row.get(key))
+            values.append(moment.strftime('%Y-%m') if moment is not None else '')
         elif key in _AMOUNT_KEYS:
             values.append(_format_amount(row, key))
         elif key in _INT_KEYS:
@@ -413,20 +457,20 @@ def _fetch_all_rows(session, start_date: str, end_date: str, log, cancelled) -> 
 
 
 def prepare_classified_rows(rows: list[dict]) -> tuple[list[tuple[str, dict]], dict]:
-    """剔除合作商扣罚并完成分类，返回 ([(category, row), ...], stats)。"""
+    """全量保留所有扣罚记录并完成分类（不做合作商剔除，与灯塔页面行数完全一致）。"""
     classified: list[tuple[str, dict]] = []
-    excluded_partner = 0
+    partner_rows = 0
     counts: Counter[str] = Counter()
     for row in rows:
         if is_partner_penalty(row):
-            excluded_partner += 1
-            continue
+            partner_rows += 1
         category = classify_penalty_row(row)
         classified.append((category, row))
         counts[category] += 1
     stats = {
         'total_raw': len(rows),
-        'excluded_partner': excluded_partner,
+        'excluded_partner': 0,
+        'partner_rows': partner_rows,
         'valid_rows': len(classified),
         'counts': dict(counts),
     }
@@ -438,7 +482,7 @@ def build_output_filenames(
     end_date: str,
     stamp: str | dt.date | dt.datetime | None = None,
 ) -> tuple[str, str]:
-    """生成汇总与明细文件名：{M}月扣款明细汇总{MMDD}.xlsx / {M}月扣款明细{MMDD}.xlsx。"""
+    """生成问题单扣罚汇总与明细文件名：{M}月问题单扣罚汇总{MMDD}.xlsx / {M}月问题单扣罚{MMDD}.xlsx。"""
     first = dt.date.fromisoformat(start_date)
     last = dt.date.fromisoformat(end_date)
     if (first.year, first.month) == (last.year, last.month):
@@ -459,8 +503,8 @@ def build_output_filenames(
     else:
         mmdd = stamp.strftime('%m%d')
     return (
-        f'{month_label}扣款明细汇总{mmdd}.xlsx',
-        f'{month_label}扣款明细{mmdd}.xlsx',
+        f'{month_label}问题单扣罚汇总{mmdd}.xlsx',
+        f'{month_label}问题单扣罚{mmdd}.xlsx',
     )
 
 
@@ -535,7 +579,7 @@ def _write_data_sheet(
         widths[col_idx] = display_width(label)
 
     for row_idx, (category, raw_row) in enumerate(row_records, 1):
-        base_vals = _row_values(raw_row, category=category or '')
+        base_vals = _row_values(raw_row, category=category or '', col_specs=col_specs)
         full_vals: list = []
         if include_category_first:
             full_vals.append(category or '')
@@ -1031,11 +1075,54 @@ def generate_penalty_workbooks(
         ordered_parts.append(f"{OTHER_CATEGORY} {stats['counts'][OTHER_CATEGORY]}")
     ordered_parts.append(f"准时率 {stats['ontime_rows']}")
     log(
-        f"[完成] 小象扣款明细（{start_date} 至 {end_date}）：原始 {stats['total_raw']} 条，"
-        f"剔除合作商 {stats['excluded_partner']} 条，有效 {stats['valid_rows']} 条"
-        f"（{'、'.join(ordered_parts)}），已生成 {summary_path.name} 与 {detail_path.name}"
+        f"[完成] 小象问题单扣罚（{start_date} 至 {end_date}）：全量 {stats['valid_rows']} 条"
+        f"（含合作商 {stats['partner_rows']} 条；{'、'.join(ordered_parts)}），"
+        f"已生成 {summary_path.name} 与 {detail_path.name}"
     )
     return summary_path, detail_path
+
+
+def write_raw_penalty_workbook(rows: list[dict], target: Path) -> Path:
+    """写出原生「扣款明细」单表工作簿（完整 28 列、与灯塔页面行 100% 一致、保留专送表头与字体排版）。"""
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name('.' + target.name + '.tmp')
+    wb = xlsxwriter.Workbook(str(temporary), {'constant_memory': False})
+    try:
+        formats = _create_data_formats(wb)
+        _write_data_sheet(
+            wb,
+            '扣款明细',
+            list(RAW_COLUMNS),
+            [(None, r) for r in rows],
+            formats,
+            include_category_first=False,
+            append_exclusion_cols=False,
+        )
+        wb.close()
+        temporary.replace(target)
+        return target
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def generate_raw_penalty_workbook(
+    start_date: str,
+    end_date: str,
+    directory: str | Path,
+    log=lambda *_: None,
+    cancelled=None,
+) -> Path:
+    """下载并生成原生「扣款明细」工作簿（28 列全量原生行，不依赖知了看板）。"""
+    session = xl._authenticated_session('扣款明细', False, True)
+    try:
+        rows, _ = _fetch_all_rows(session, start_date, end_date, log, cancelled)
+    finally:
+        session.close()
+    target = Path(directory) / f'扣款明细_{start_date}_{end_date}.xlsx'
+    write_raw_penalty_workbook(rows, target)
+    log(f'[完成] 小象原生扣款明细（{start_date} 至 {end_date}）：共 {len(rows)} 条，已保存 {target.name}')
+    return target
 
 
 def generate_penalty_detail(
@@ -1093,6 +1180,7 @@ def serialize_classified_record(category: str, row: dict) -> dict:
         'violatorId': '' if row.get('violatorId') is None else str(row.get('violatorId')).strip(),
         'violatorName': str(row.get('violatorName') or '').strip(),
         'violationDate': vdate.isoformat() if vdate else '',
+        'penaltyObject': penalty_object_label(row),
         'penaltyAmount': float(penalty_dec),
         'goodsDamageAmount': float(damage_dec),
         'deductAmount': float(deduct_dec),
@@ -1160,6 +1248,7 @@ def filter_penalty_items(
     categories: list[str] | None = None,
     city: str = '',
     site: str = '',
+    penalty_object: str = '',
     violator_id: str = '',
     violator_name: str = '',
     order_id: str = '',
@@ -1169,6 +1258,7 @@ def filter_penalty_items(
     cat_set = {c.strip() for c in (categories or []) if c and c.strip()}
     city_q = city.strip()
     site_q = site.strip()
+    obj_q = penalty_object.strip()
     vid_q = violator_id.strip()
     vname_q = violator_name.strip().lower()
     oid_q = order_id.strip()
@@ -1185,6 +1275,8 @@ def filter_penalty_items(
         if city_q and it['cityName'] != city_q:
             continue
         if site_q and site_q.lower() not in it['siteName'].lower():
+            continue
+        if obj_q and it.get('penaltyObject', '') != obj_q:
             continue
         if vid_q and vid_q not in it['violatorId']:
             continue
@@ -1203,10 +1295,11 @@ def filter_penalty_items(
         'matched_rows': len(matched),
         'penalty_amount_sum': float(penalty_sum.quantize(Decimal('0.01'))),
         'goods_damage_sum': float(damage_sum.quantize(Decimal('0.01'))),
-        'category_counts': {cat: cat_counts.get(cat, 0) for cat in CATEGORY_ORDER},
+        'category_counts': {
+            **{cat: cat_counts.get(cat, 0) for cat in CATEGORY_ORDER},
+            OTHER_CATEGORY: cat_counts.get(OTHER_CATEGORY, 0),
+        },
     }
-    if cat_counts.get(OTHER_CATEGORY, 0):
-        summary['category_counts'][OTHER_CATEGORY] = cat_counts[OTHER_CATEGORY]
     return matched, summary
 
 

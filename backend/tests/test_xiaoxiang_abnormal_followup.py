@@ -195,24 +195,13 @@ class XiaoxiangAbnormalFollowupTest(unittest.TestCase):
                 self.assertEqual(by_id[102][14], '是')
                 self.assertIn('连续未出勤5天（末次12-18）', by_id[102][15])
 
-                # 赵六 (104): 蓝橙骑手ID补全身份证 -> 匹配全职且商翼已绑定
-                self.assertEqual(by_id[104][4], '440300199001010055')
-                self.assertEqual(by_id[104][5], '全职')
-                self.assertEqual(by_id[104][10], '是')
-                self.assertEqual(by_id[104][14], '否')
-
-                # 钱七 (105): 蓝橙无骑手ID，按站点+姓名唯一锁定身份证
-                self.assertEqual(by_id[105][4], '440300199001010066')
-                self.assertEqual(by_id[105][5], '全职')
-                self.assertEqual(by_id[105][10], '是')
-                self.assertEqual(by_id[105][14], '否')
-
-                # 重名甲 (106): 同站点同名对应2个不同身份证 -> 不唯一，置空；入职日期为新蓝橙未入职，原因标注缺身份证号
-                self.assertIsNone(by_id[106][4])
-                self.assertEqual(by_id[106][6], '新蓝橙未入职')
-                self.assertEqual(by_id[106][16], '新蓝橙未入职')
-                self.assertIn('新蓝橙未入职（缺身份证号）', by_id[106][15])
-                self.assertIn('商翼未签约（缺身份证号）', by_id[106][15])
+                # 赵六 (104)、钱七 (105)、重名甲 (106): 灯塔档案缺身份证号 -> 不再回退新蓝橙，均保持为空并标注缺身份证号
+                for missing_rid in (104, 105, 106):
+                    self.assertIsNone(by_id[missing_rid][4])
+                    self.assertEqual(by_id[missing_rid][6], '新蓝橙未入职')
+                    self.assertEqual(by_id[missing_rid][16], '新蓝橙未入职')
+                    self.assertIn('新蓝橙未入职（缺身份证号）', by_id[missing_rid][15])
+                    self.assertIn('商翼未签约（缺身份证号）', by_id[missing_rid][15])
 
                 # 王五 (201): 有身份证但蓝橙未入职 + 商翼未签约；入职日期不再回退灯塔时间
                 self.assertEqual(by_id[201][10], '否')
@@ -236,8 +225,8 @@ class XiaoxiangAbnormalFollowupTest(unittest.TestCase):
                 self.assertEqual(ana_ws.cell(5, 1).value, '汇总')
                 self.assertEqual(ana_ws.cell(5, 1).fill.fgColor.rgb[-6:], '00B0F0')
                 self.assertEqual(ana_ws.cell(5, 3).value, 6)  # 总跑单骑手 6 人
-                self.assertEqual(ana_ws.cell(5, 8).value, 3)  # 异常骑手人数：李四、重名甲、王五
-                self.assertEqual(ana_ws.cell(5, 9).value, 2)  # 在职状态异常：重名甲、王五
+                self.assertEqual(ana_ws.cell(5, 8).value, 5)  # 异常骑手人数：李四、赵六、钱七、重名甲、王五
+                self.assertEqual(ana_ws.cell(5, 9).value, 4)  # 在职状态异常：赵六、钱七、重名甲、王五
                 self.assertEqual(ana_ws.cell(5, 10).value, 1)  # 3天以上未出勤：李四
                 self.assertEqual(ana_ws.cell(5, 13).value, 1)  # 首跑仅计蓝橙当月入职（张三），王五不计入
                 self.assertEqual(ana_ws.cell(6, 2).value, '小象超市-大亚湾店-HZ1004')

@@ -25,6 +25,7 @@ interface PenaltyDetailItem {
   violatorId: string;
   violatorName: string;
   violationDate: string;
+  penaltyObject?: string;
   penaltyAmount: number;
   goodsDamageAmount: number;
   deductAmount?: number;
@@ -42,6 +43,7 @@ interface PenaltyQueryResponse {
   stats: {
     total_raw: number;
     excluded_partner: number;
+    partner_rows?: number;
     valid_rows: number;
     counts: Record<string, number>;
   };
@@ -56,6 +58,7 @@ interface PenaltyQueryResponse {
     cities: string[];
     sites: string[];
     city_sites: Record<string, string[]>;
+    penalty_objects?: string[];
   };
   pagination: {
     page: number;
@@ -71,7 +74,7 @@ interface LighthousePenaltyQueryPanelProps {
   active?: boolean;
 }
 
-const DEFAULT_CATEGORIES = ['客诉', '督导扣罚', '刷单', '保温包', '违规补时', '虚假点送达'] as const;
+const DEFAULT_CATEGORIES = ['客诉', '督导扣罚', '刷单', '保温包', '违规补时', '虚假点送达', '其他'] as const;
 
 function currentMonthStr(): string {
   const now = new Date();
@@ -97,6 +100,7 @@ export const LighthousePenaltyQueryPanel: React.FC<LighthousePenaltyQueryPanelPr
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
   const [city, setCity] = useState<string>('');
   const [site, setSite] = useState<string>('');
+  const [penaltyObject, setPenaltyObject] = useState<string>('');
   const [violatorId, setViolatorId] = useState<string>('');
   const [violatorName, setViolatorName] = useState<string>('');
   const [orderId, setOrderId] = useState<string>('');
@@ -118,6 +122,7 @@ export const LighthousePenaltyQueryPanel: React.FC<LighthousePenaltyQueryPanelPr
       if (selectedCategories.length > 0) params.set('categories', selectedCategories.join(','));
       if (city.trim()) params.set('city', city.trim());
       if (site.trim()) params.set('site', site.trim());
+      if (penaltyObject.trim()) params.set('penalty_object', penaltyObject.trim());
       if (violatorId.trim()) params.set('violator_id', violatorId.trim());
       if (violatorName.trim()) params.set('violator_name', violatorName.trim());
       if (orderId.trim()) params.set('order_id', orderId.trim());
@@ -127,7 +132,7 @@ export const LighthousePenaltyQueryPanel: React.FC<LighthousePenaltyQueryPanelPr
       if (overrides?.refresh) params.set('refresh', 'true');
       return params.toString();
     },
-    [month, selectedCategories, city, site, violatorId, violatorName, orderId, judgeOrderId, page, pageSize],
+    [month, selectedCategories, city, site, penaltyObject, violatorId, violatorName, orderId, judgeOrderId, page, pageSize],
   );
 
   const runQuery = useCallback(
@@ -198,6 +203,7 @@ export const LighthousePenaltyQueryPanel: React.FC<LighthousePenaltyQueryPanelPr
     setSelectedCategories([]);
     setCity('');
     setSite('');
+    setPenaltyObject('');
     setViolatorId('');
     setViolatorName('');
     setOrderId('');
@@ -245,7 +251,7 @@ export const LighthousePenaltyQueryPanel: React.FC<LighthousePenaltyQueryPanelPr
           <div>
             <h2 className="text-base font-semibold text-slate-900">灯塔查询 · 扣款明细</h2>
             <p className="text-xs text-slate-500">
-              按月实时拉取小象灯塔扣罚明细（自动剔除合作商记录并分类，5 分钟服务端缓存）
+              按月实时拉取小象灯塔全量扣罚明细（与灯塔页面行数一致，5 分钟服务端缓存）
               {data?.fetched_at ? ` · 最近同步：${data.fetched_at}` : ''}
             </p>
           </div>
@@ -385,6 +391,22 @@ export const LighthousePenaltyQueryPanel: React.FC<LighthousePenaltyQueryPanelPr
           </label>
 
           <label className="flex flex-col gap-1 text-xs text-slate-600">
+            <span className="font-medium">扣罚对象</span>
+            <select
+              value={penaltyObject}
+              onChange={e => setPenaltyObject(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-violet-500 focus:outline-none"
+            >
+              <option value="">全部对象</option>
+              {(data?.options?.penalty_objects || ['配送员', '合作商']).map(obj => (
+                <option key={obj} value={obj}>
+                  {obj}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="flex flex-col gap-1 text-xs text-slate-600">
             <span className="font-medium">违规人 ID</span>
             <input
               type="text"
@@ -468,11 +490,14 @@ export const LighthousePenaltyQueryPanel: React.FC<LighthousePenaltyQueryPanelPr
       {data && (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-            <div className="text-[11px] text-slate-500">命中条数 / 当月有效总数</div>
+            <div className="text-[11px] text-slate-500">命中条数 / 当月全量总数</div>
             <div className="mt-1 text-lg font-semibold text-slate-900">
               {data.summary.matched_rows.toLocaleString()}
               <span className="ml-1 text-xs font-normal text-slate-400">
-                / {data.stats.valid_rows.toLocaleString()}（已剔除合作商 {data.stats.excluded_partner}）
+                / {data.stats.valid_rows.toLocaleString()}
+                {typeof data.stats.partner_rows === 'number'
+                  ? `（含合作商 ${data.stats.partner_rows}）`
+                  : ''}
               </span>
             </div>
           </div>
@@ -504,7 +529,7 @@ export const LighthousePenaltyQueryPanel: React.FC<LighthousePenaltyQueryPanelPr
             <thead className="bg-slate-50 text-slate-700">
               <tr>
                 {[
-                  '扣罚分类', '违规日期', '城市', '站点名称', '违规人ID', '违规人姓名',
+                  '扣罚分类', '违规日期', '城市', '站点名称', '扣罚对象', '违规人ID', '违规人姓名',
                   '扣罚金额', '货损金额', '扣款金额', '一级类目', '二级类目', '三级类目', '四级类目',
                   '判责单类型', '判责单号', '订单号', '违规来源', '违规次数', '扣罚ID', '创建时间', '备注',
                 ].map(col => (
@@ -542,6 +567,7 @@ export const LighthousePenaltyQueryPanel: React.FC<LighthousePenaltyQueryPanelPr
                     <td className="whitespace-nowrap px-3 py-2">{item.violationDate || '—'}</td>
                     <td className="whitespace-nowrap px-3 py-2">{item.cityName || '—'}</td>
                     <td className="whitespace-nowrap px-3 py-2">{item.siteName || '—'}</td>
+                    <td className="whitespace-nowrap px-3 py-2">{item.penaltyObject || '—'}</td>
                     <td className="whitespace-nowrap px-3 py-2 font-mono">{item.violatorId || '—'}</td>
                     <td className="whitespace-nowrap px-3 py-2 font-medium text-slate-900">
                       {item.violatorName || '—'}

@@ -52,35 +52,33 @@ class RiderIdentityFourTierTests(unittest.TestCase):
             resolver = rider_identity.load_identity_resolver(root)
             kw = processor.XIAOXIANG_STATION_KEYWORD_MAP
 
-            # Tier 1: Lighthouse wins over LanOrange & apply
+            # Lighthouse only (by exact rider ID)
             self.assertEqual(
                 resolver.resolve_idcard('1001', '小象超市-荣盛店-CZ4002', '甲一', 'APPLY-1001', kw),
                 'LH-CARD-1001',
             )
-            # Tier 2: LanOrange by rider ID
+            self.assertEqual(resolver.resolve_phone('1001', '13999999999'), '13800001001')
+            # LanOrange & apply fallback must NOT be used
             self.assertEqual(
                 resolver.resolve_idcard('1002', '小象超市-荣盛店-CZ4002', '乙二', 'APPLY-1002', kw),
-                'LC-CARD-1002',
+                '',
             )
-            # Tier 3a: LanOrange by station(keyword/store-station swap) + name
+            self.assertEqual(resolver.resolve_phone('1002', '13999999999'), '')
             self.assertEqual(
                 resolver.resolve_idcard('1003', '小象超市-荣盛店-CZ4002', '丙三', 'APPLY-1003', kw),
-                'LC-CARD-1003',
+                '',
             )
-            # Tier 3b: LanOrange by keyword map ('小象超市-金山湖店-HZ1005' -> '惠州金山湖站') + name
             self.assertEqual(
                 resolver.resolve_idcard('1004', '小象超市-金山湖店-HZ1005', '丁四', 'APPLY-1004', kw),
-                'LC-CARD-1004',
+                '',
             )
-            # Tier 3 ambiguity -> skip to Tier 4 (application fallback)
             self.assertEqual(
                 resolver.resolve_idcard('1006', '小象超市-云梯店-CZ4001', '重名君', 'APPLY-1006', kw),
-                'APPLY-1006',
+                '',
             )
-            # Non-Xiaoxiang project row ignored -> Tier 4 fallback
             self.assertEqual(
                 resolver.resolve_idcard('1005', '小象超市-荣盛店-CZ4002', '外项人', 'APPLY-1005', kw),
-                'APPLY-1005',
+                '',
             )
 
 
@@ -162,13 +160,13 @@ class MinSalaryWithLanOrangeTests(unittest.TestCase):
             daily.save(root / '配送费_2026-12-21.xlsx')
             daily.close()
 
-            # 新蓝橙骑手档案（骑手ID 不同，依靠站点关键字 '荣盛站' + 姓名 '张发军' 命中）
-            lc_arch = Workbook()
-            ws_lc = lc_arch.active
-            ws_lc.append(['项目', '城市', '站点', '骑手ID', '姓名', '身份证号', '骑手类型', '在职状态', '招聘来源', '是否寒暑假工', '入职日期'])
-            ws_lc.append(['小象超市', '潮州', '荣盛站', '999999', '张发军', '53300119970308097X', '兼职', '在职', '站点自招', '否', '2026-12-01'])
-            lc_arch.save(root / '全部城市新蓝橙骑手档案1229.xlsx')
-            lc_arch.close()
+            # 灯塔骑手档案（按骑手ID提供明文身份证与手机号，覆写申请名单与配送所得表）
+            lh_arch = Workbook()
+            ws_lh = lh_arch.active
+            ws_lh.append(['所属站点', '骑手ID', '姓名', '身份证号', '手机号', '在职状态', '离职时间'])
+            ws_lh.append(['小象超市-荣盛店-CZ4002', 836896, '张发军', '53300119970308097X', '13800138000', '已离职', '2026-12-22 10:00:00'])
+            lh_arch.save(root / '灯塔骑手档案1229.xlsx')
+            lh_arch.close()
 
             # 兼职价格档案（单价 5.5 < 薪资方案 6）
             price_wb = Workbook()
@@ -197,8 +195,9 @@ class MinSalaryWithLanOrangeTests(unittest.TestCase):
                 ws_out = wb_out['配送所得表']
                 headers = [ws_out.cell(3, c).value for c in range(1, ws_out.max_column + 1)]
                 row4 = {headers[c - 1]: ws_out.cell(4, c).value for c in range(1, ws_out.max_column + 1) if headers[c - 1]}
-                # 身份证由新蓝橙(站点关键字+姓名)补全
+                # 身份证与手机号全部由灯塔骑手档案按骑手ID覆写（不使用申请名单手填手机号）
                 self.assertEqual(row4['收款人身份证号码'], '53300119970308097X')
+                self.assertEqual(row4['收款人手机号码'], '13800138000')
                 # 蓝橙单价=5.5 < 原薪资方案=6 -> 回调为 5.5，备注写入变更记录（不包含申请名单备注）
                 self.assertEqual(row4['蓝橙单价'], 5.5)
                 self.assertEqual(row4['薪资方案'], 5.5)

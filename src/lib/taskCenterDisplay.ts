@@ -442,6 +442,7 @@ const XIAOXIANG_DATASETS = new Set([
   'rider_order_detail',
   'xiaoxiang_attendance_detail',
   'xiaoxiang_penalty_detail',
+  'xiaoxiang_penalty_raw',
   'xiaoxiang_activity_site',
   'xiaoxiang_activity_person',
 ]);

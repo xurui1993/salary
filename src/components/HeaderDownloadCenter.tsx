@@ -101,7 +101,8 @@ const DATASET_NAMES: Record<string, string> = {
   xiaoxiang_rider_monthly: '骑手月数据',
   rider_order_detail: '配送单明细',
   xiaoxiang_attendance_detail: '考勤明细',
-  xiaoxiang_penalty_detail: '扣罚明细',
+  xiaoxiang_penalty_detail: '问题单扣罚',
+  xiaoxiang_penalty_raw: '扣款明细',
   xiaoxiang_activity_site: '活动站维度',
   xiaoxiang_activity_person: '活动人维度',
 };

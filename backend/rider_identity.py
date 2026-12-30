@@ -1,11 +1,7 @@
-"""Xiaoxiang rider identity resolution across Lighthouse, LanOrange, and application roster.
+"""Xiaoxiang rider identity resolution from Lighthouse rider archive only.
 
-Priority for ID card resolution:
-1. Lighthouse rider archive (by rider ID)
-2. LanOrange rider archive (by rider ID, unique only)
-3. LanOrange rider archive (by station + name, unique only; station supports exact,
-   keyword map, and station_core normalization matching LanOrange price lookup)
-4. Application roster fallback
+Priority for ID card and phone resolution (exact rider ID only; no LanOrange or apply fallback):
+1. Lighthouse rider archive (by rider ID, plaintext only)
 """
 from __future__ import annotations
 
@@ -54,7 +50,16 @@ def norm_rider_id(value) -> str:
 
 def norm_idcard(value) -> str:
     text = _text(value).strip("'\"")
-    return re.sub(r'\s+', '', text).upper()
+    text = re.sub(r'\s+', '', text).upper()
+    return '' if '*' in text else text
+
+
+def norm_phone(value) -> str:
+    text = _text(value).strip("'\"")
+    if text.endswith('.0') and text[:-2].isdigit():
+        text = text[:-2]
+    text = re.sub(r'\s+', '', text)
+    return '' if '*' in text else text
 
 
 def norm_name(value) -> str:
@@ -159,7 +164,7 @@ def resolve_lanorange_site_name_card(
 
 
 class IdentityResolver:
-    """Four-tier Xiaoxiang rider identity resolver."""
+    """Exact rider-ID identity resolver for Xiaoxiang (Lighthouse rider archive only)."""
 
     def __init__(
         self,
@@ -197,36 +202,16 @@ class IdentityResolver:
         keyword_map: dict[str, str] | None = None,
     ) -> str:
         rid = norm_rider_id(rider_id)
-        # 1. Lighthouse archive (by rider ID)
-        if rid:
-            lh_card = norm_idcard(self.lighthouse_by_rid.get(rid, {}).get('idcard', ''))
-            if lh_card:
-                return lh_card
-            # 2. LanOrange archive (by rider ID, unique only)
-            lc_card = self.lanorange_card_by_rid.get(rid, '')
-            if lc_card:
-                return lc_card
-        # 3. LanOrange archive (by station + name, unique only, with keyword/core station fallback)
-        if station and name:
-            sn_card = resolve_lanorange_site_name_card(
-                station,
-                name,
-                self._lc_cards_by_site_name,
-                sites_by_core=self.lanorange_sites_by_core,
-                keyword_map=keyword_map,
-            )
-            if sn_card:
-                return sn_card
-        # 4. Application roster fallback
-        return norm_idcard(apply_idcard)
+        if not rid:
+            return ''
+        # Lighthouse rider archive only (by exact rider ID)
+        return norm_idcard(self.lighthouse_by_rid.get(rid, {}).get('idcard', ''))
 
     def resolve_phone(self, rider_id: str = '', apply_phone: str = '') -> str:
         rid = norm_rider_id(rider_id)
-        if rid:
-            lh_phone = _text(self.lighthouse_by_rid.get(rid, {}).get('phone', ''))
-            if lh_phone:
-                return lh_phone
-        return _text(apply_phone)
+        if not rid:
+            return ''
+        return norm_phone(self.lighthouse_by_rid.get(rid, {}).get('phone', ''))
 
 
 def load_identity_resolver(folder, read_excel=None) -> IdentityResolver:
@@ -277,53 +262,30 @@ def load_identity_resolver(folder, read_excel=None) -> IdentityResolver:
             continue
 
         is_lc = _is_lanorange_archive(path, frame.columns)
+        if is_lc:
+            continue
         rid_col = _exact_or_contains_column(frame, ('骑手ID', '骑手id', '骑手编号'), ('骑手ID', '骑手id', '骑手编号'))
         name_col = _exact_or_contains_column(frame, ('姓名', '骑手姓名'), ('姓名', '骑手姓名'))
         id_col = _exact_or_contains_column(frame, ('身份证号', '身份证号码', '身份证'), ('身份证号', '身份证'))
         phone_col = _exact_or_contains_column(frame, ('手机号', '手机号码', '电话号'), ('手机号', '手机号码', '电话号'))
         station_col = _exact_or_contains_column(frame, ('所属站点', '站点名称', '站点', '团队名称'), ('所属站点', '站点名称', '站点'))
-        proj_col = _exact_or_contains_column(frame, ('项目',), ())
 
-        if is_lc:
-            if id_col is None:
+        if rid_col is None:
+            continue
+        for _, row in frame.iterrows():
+            rid = norm_rider_id(row[rid_col])
+            if not rid:
                 continue
-            for _, row in frame.iterrows():
-                if proj_col is not None:
-                    proj = _text(row[proj_col])
-                    if proj and '小象' not in proj:
-                        continue
-                card = norm_idcard(row[id_col])
-                if not card:
-                    continue
-                rid = norm_rider_id(row[rid_col]) if rid_col is not None else ''
-                if rid:
-                    lc_cards_by_rid[rid].add(card)
-                site_raw = _text(row[station_col]) if station_col is not None else ''
-                site_key = norm_site(site_raw)
-                r_name = norm_name(row[name_col]) if name_col is not None else ''
-                if site_key:
-                    core = station_core(site_key)
-                    if core:
-                        lc_sites_by_core[core].add(site_key)
-                    if r_name:
-                        lc_cards_by_site_name[(site_key, r_name)].add(card)
-        else:
-            if rid_col is None:
-                continue
-            for _, row in frame.iterrows():
-                rid = norm_rider_id(row[rid_col])
-                if not rid:
-                    continue
-                info = lighthouse_by_rid.setdefault(rid, {})
-                for key, column, cleaner in (
-                    ('name', name_col, _text),
-                    ('idcard', id_col, norm_idcard),
-                    ('phone', phone_col, _text),
-                    ('station', station_col, _text),
-                ):
-                    value = cleaner(row[column]) if column is not None else ''
-                    if value and not info.get(key):
-                        info[key] = value
+            info = lighthouse_by_rid.setdefault(rid, {})
+            for key, column, cleaner in (
+                ('name', name_col, _text),
+                ('idcard', id_col, norm_idcard),
+                ('phone', phone_col, norm_phone),
+                ('station', station_col, _text),
+            ):
+                value = cleaner(row[column]) if column is not None else ''
+                if value and not info.get(key):
+                    info[key] = value
 
     return IdentityResolver(
         lighthouse_by_rid=lighthouse_by_rid,

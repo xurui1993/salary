@@ -144,7 +144,8 @@ def _norm_city(value) -> str:
 def _id_card_key(value) -> str:
     if value is None:
         return ''
-    return re.sub(r'\s+', '', str(value)).upper()
+    text = re.sub(r'\s+', '', str(value)).upper()
+    return '' if '*' in text else text
 
 
 def _city_from_station_name(station_name: str) -> str:
@@ -922,19 +923,8 @@ def generate_xiaoxiang_abnormal_followup(
         xx_info = xx_arch_by_rider.get(rider) or {}
         rider_name = rec['name'] or xx_info.get('name', '')
         team_name = rec['team']
-        # 身份证号三级匹配：1) 灯塔小象骑手档案 → 2) 新蓝橙骑手档案(骑手ID) → 3) 新蓝橙骑手档案(站点+姓名唯一，支持蓝橙单价同款关键字/核心名兼容) → 空
+        # 身份证号仅从灯塔小象骑手档案按骑手ID精确匹配（缺失即空，不再回退新蓝橙）
         card = xx_info.get('card', '')
-        if not card:
-            card = lc_card_by_rider_id.get(rider, '')
-        if not card and rider_name:
-            from rider_identity import resolve_lanorange_site_name_card
-            card = resolve_lanorange_site_name_card(
-                team_name,
-                rider_name,
-                lc_cards_by_site_name,
-                sites_by_core=lc_sites_by_core,
-                keyword_map=_xx_station_kw_map,
-            )
         city = resolve_city(t_key, team_name, card)
 
         lc_vals = lc_arch_lookup.get(card) if card else None

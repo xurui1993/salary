@@ -2160,7 +2160,7 @@ class DownloadManager:
             elif ds in (
                 'detail_orders',
                 'detail_kesu', 'detail_reviews', 'xiaoxiang_attendance_detail',
-                'xiaoxiang_penalty_detail',
+                'xiaoxiang_penalty_detail', 'xiaoxiang_penalty_raw',
                 'xiaoxiang_activity_site', 'xiaoxiang_activity_person',
             ):
                 lanes.add('xiaoxiang_lighthouse')
