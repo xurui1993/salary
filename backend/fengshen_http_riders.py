@@ -618,45 +618,8 @@ class RiderHttpCollector:
                 "endAt": plan.end, "exportType": 2, "fields": fields}
         if not detail_export_scope(body, plan, teams):
             raise _fail("骑手明细导出范围核对失败，未提交导出")
-        switch = self.client.request_json("POST", DETAIL_SWITCH,
-                                          body={"params": {"name": "windgod_export_roll_back_switch"}})
-        switch_value = _xtop_data(switch)
-        if type(switch_value) is not int or switch_value not in (0, 1):
-            raise _fail("平台骑手明细导出方式未知，未提交导出")
-        if switch_value == 0:
-            if not getattr(self, "direct_warned", False):
-                self.direct_warned = True
-                self.log("[导出] 平台当前为同步直出模式；将校验整段日期覆盖，残缺文件不会生成成品")
-            return _cache_and_return(self._download_sync("rider_detail", plan, output, body=body, teams=teams, agencies=agencies))
-        baseline = set(self._tasks())
-        self.client.assert_city(plan.agency_id)
-        started = self.clock()
-        receipt = {"transport": "http", "status": "awaiting_acknowledgement", "start": plan.start,
-                   "end": plan.end, "agency_id": plan.agency_id, "city": plan.city,
-                   "selected_team_ids": sorted(teams), "existing_task_ids": sorted(baseline), "fields": fields,
-                   "submitted_at": dt.datetime.fromtimestamp(started, _TZ).isoformat(), "request_observed": True}
-        atomic_json(output / "detail_submission.json", receipt)
-        payload, _ = self.client.submit_once(DETAIL_EXPORT, {"params": {"param": body}}, output / "detail_http_submission.json",
-                                             {"kind": "rider_detail", "agency_id": plan.agency_id, "request": body})
-        data = _xtop_data(payload)
-        code = data.get("code") if isinstance(data, dict) else None
-        no_data = detail_no_data_message(payload)
-        if no_data:
-            raise _fail(f"平台在 {plan.start} 至 {plan.end} 没有骑手明细数据：{no_data}；"
-                        "未生成文件，请确认日期或等待平台数据恢复", "preparing", "not_submitted")
-        if code == 4 and type(code) is int:
-            # The official UI explicitly routes this acknowledgement to its
-            # synchronous endpoint. A network timeout never takes this branch.
-            receipt.update(status="direct_export_required", response_code=payload.get("code"), http_status=200)
-            atomic_json(output / "detail_submission.json", receipt)
-            return _cache_and_return(self._download_sync("rider_detail", plan, output, body=body, teams=teams, agencies=agencies))
-        identity = detail_task_id(payload)
-        receipt.update(status="acknowledged", task_id=identity, http_status=200, response_code=payload.get("code"))
-        atomic_json(output / "detail_submission.json", receipt)
-        atomic_json(output / "detail_task.json", {"task_id": identity, "start": plan.start, "end": plan.end,
-                                                  "selected_team_ids": sorted(teams)})
-        self.log("[导出] 骑手数据明细已提交，正在查询原任务；不会重复提交")
-        return _cache_and_return(self._wait_detail(plan, output, teams, agencies, baseline, started, identity, fields))
+        # 统一走同步直出 + 单站 2000 行按日期自动二分合并，不再提交慢速异步导出。
+        return _cache_and_return(self._download_sync("rider_detail", plan, output, body=body, teams=teams, agencies=agencies))
 
     def _wait_detail(self, plan, output, teams, agencies, baseline, started, identity, fields=None):
         deadline = self.clock() + self.wait_seconds

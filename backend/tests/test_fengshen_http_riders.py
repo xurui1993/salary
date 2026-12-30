@@ -73,24 +73,19 @@ class DetailCoverageTests(unittest.TestCase):
             self.assertIn("没有骑手明细数据", str(raised.exception))
             client.submit_once.assert_not_called()
 
-    def test_platform_no_data_after_submit_is_not_reported_as_ambiguous_task(self):
+    def test_detail_uses_direct_sync_export_without_async_submit(self):
         from types import SimpleNamespace
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as temporary:
             client = Mock(spec=FengshenHttpClient, cancelled=threading.Event())
-            client.request_json.side_effect = [
-                {"code": 200, "data": {"totalCount": 1}},
-                {"code": 200, "data": 1},
-                {"code": 200, "data": {"list": [], "totalCount": 0, "pageNum": 1, "pageSize": 10}},
-            ]
-            client.submit_once.return_value = (
-                {"code": 200, "data": {"code": 2, "message": "没有搜索到任何数据"}}, {})
+            client.request_json.return_value = {"code": 200, "result": {"code": 200, "data": {"totalCount": 12}}}
             collector = RiderHttpCollector(client)
             collector._fields = Mock(return_value=["validCompleteCount"])
+            collector._download_sync = Mock(return_value={"status": "validated", "rows": 12})
             plan = SimpleNamespace(city="深圳", agency_id="2", start="2026-11-01", end="2026-11-15", month="2026-11")
-            with self.assertRaises(HttpTransportError) as raised:
-                collector._detail(plan, Path(temporary), {"1": "站点"}, {"1": "2"})
-            self.assertIn("没有搜索到任何数据", str(raised.exception))
-            self.assertNotIn("任务编号", str(raised.exception))
+            result = collector._detail(plan, Path(temporary), {"1": "站点"}, {"1": "2"})
+            self.assertEqual(result["status"], "validated")
+            collector._download_sync.assert_called_once()
+            client.submit_once.assert_not_called()
 
 
 class RiderHttpRecoveryTests(unittest.TestCase):
