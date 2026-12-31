@@ -36,6 +36,7 @@ LABELS = {
     "delivery_waybill": "运单数据",
     "receive_account": "骑手风神绑定", "rider_detail": "骑手数据明细", "rider_info": "骑手信息",
     "payment_binding": "骑手支付绑定", "goods_rent": "物资租用登记",
+    "salary_plan_binding": "薪资方案绑定",
     "abnormal_followup": "异常骑手跟进", "abnormal_riders": "异常骑手整理",
     "xiaoxiang_abnormal_followup": "小象异常骑手跟进",
     "deduction_rebind": "扣款方案换绑情况",
@@ -48,7 +49,7 @@ WORKBOOK_TITLES = {"abnormal_followup": "异常骑手跟进明细表",
                    "abnormal_riders": "异常骑手整理明细表",
                    "deduction_rebind": "扣款方案换绑情况"}
 _MONTHLY_WORKBOOKS = MONTHLY | {"payment_binding"}
-_NO_PERIOD_WORKBOOKS = frozenset({"rider_info", "goods_rent", "invitation_records", "invitation_summary",
+_NO_PERIOD_WORKBOOKS = frozenset({"rider_info", "goods_rent", "salary_plan_binding", "invitation_records", "invitation_summary",
                                    "abnormal_riders", "baize_employees",
                                    "rider_archive", "xiaoxiang_activity_site", "xiaoxiang_activity_person"}) | frozenset(MDR_DATASETS)
 _DETAIL_WORKBOOKS = frozenset({"detail_orders", "detail_kesu", "detail_reviews"})
@@ -166,7 +167,7 @@ def artifact_scope(item):
         return '全量', ''
     if key in MDR_DATASETS and key not in MDR_PRICE_DATASETS and key not in MDR_MONTH_DATASETS:
         return '全量', ''
-    if key in ('rider_info','goods_rent','rider_archive',
+    if key in ('rider_info','goods_rent','salary_plan_binding','rider_archive',
                'xiaoxiang_activity_site','xiaoxiang_activity_person'):
         return '当前快照', ''
     return item.get('start',''), item.get('end','')
@@ -253,7 +254,7 @@ def archive_filename(city, dataset, start, end, suffix=".csv", stamp=None, varia
         return f"{city}{title}{first.isoformat()}至{last.isoformat()}{marker}_{generated}{suffix}"
     if dataset in MDR_DATASETS and dataset not in MDR_PRICE_DATASETS and dataset not in MDR_MONTH_DATASETS:
         period = '全量'
-    elif dataset in ("rider_info", "goods_rent"):
+    elif dataset in ("rider_info", "goods_rent", "salary_plan_binding"):
         period = "快照"
     else:
         first, last = dt.date.fromisoformat(start), dt.date.fromisoformat(end)
@@ -338,8 +339,9 @@ def write_download_summary(run_dir, run):
                       '（按附件数据日期筛选，按日期+骑手id去重，保留较新通知）')
         elif dataset in ('xiaoxiang_activity_site', 'xiaoxiang_activity_person'):
             period = '平台活动全部活动汇总（导出时刻快照，不按日期筛选）'
-        elif dataset in ("rider_info", "goods_rent"):
+        elif dataset in ("rider_info", "goods_rent", "salary_plan_binding"):
             period = ("当前人员快照（所选日期不是历史人员范围）" if dataset == "rider_info"
+                      else "当前薪资方案绑定快照（生效中/待生效/待确认；站点按「是否含取分离」勾选过滤）" if dataset == "salary_plan_binding"
                       else "当前全历史快照（不按租用日期筛选；站点按「是否含取分离」勾选过滤）")
         elif dataset == 'abnormal_riders':
             period = '账号全部可访问数据（全部状态、不按日期筛选）整理生成；含异常汇总/新蓝橙骑手档案/汇总'

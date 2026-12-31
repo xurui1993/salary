@@ -41,6 +41,7 @@ TEAMS_URL = "https://httpizza.ele.me/xtop/xtop.lpd.intelligentConfig.getTeamsAll
 INFO_QUERY = "https://app2-edu.ele.me/kunkka-svr/ehr/staff/knight/list"
 INFO_EXPORT = "https://app2-edu.ele.me/kunkka-svr/ehr/staff/download"
 GOODS_RENT_URL = "https://httpizza.ele.me/xtop/xtop.knight.task.mng.growth.knightRentPizza.exportRentRecord/1.0"
+SALARY_PLAN_BINDING_URL = "https://httpizza.ele.me/xtop/xtop.lpd.price.mng.team.salary.bind.queryList/1.0"
 INFO_CHECK = "https://app2-edu.ele.me/kunkka-svr/exportStaff/needCheck"
 INFO_SEND = "https://app2-edu.ele.me/kunkka-svr/exportStaff/sendVerifyCode"
 API_METHODS = {
@@ -53,13 +54,14 @@ API_METHODS = {
     DETAIL_OSS: "POST", DETAIL_SWITCH: "POST", INDICATORS: "POST", TEAMS_URL: "POST",
     INFO_QUERY: "GET", INFO_CHECK: "GET", INFO_SEND: "POST",
     GOODS_RENT_URL: "POST",
+    SALARY_PLAN_BINDING_URL: "POST",
     INVITE_AUTH:'GET',INVITE_TEAMS:'GET',INVITE_QUERY:'GET',GRAY_URL:'POST',ATTENDANCE_EXPORT:'POST',
 }
 # Only reads may be repeated after an explicit authentication rejection.
 # Creating an export is never retried by the transport, even after re-login.
 READ_ONLY_URLS = frozenset({AGENCIES_URL, DAILY_QUERY_URL, MONTHLY_QUERY_URL, QUERY_URL, TASKS_URL, TASK_URL,
                           RECEIVE_QUERY, DETAIL_QUERY, DETAIL_LIST, DETAIL_OSS, DETAIL_SWITCH, INDICATORS,
-                          TEAMS_URL, INFO_QUERY, INFO_CHECK, GOODS_RENT_URL, ENUMERATE_URL,
+                          TEAMS_URL, INFO_QUERY, INFO_CHECK, GOODS_RENT_URL, SALARY_PLAN_BINDING_URL, ENUMERATE_URL,
                           INVITE_AUTH,INVITE_TEAMS,INVITE_QUERY,GRAY_URL})
 DETAIL_DIRECT_EXPORT = "https://httpizza.ele.me/xtop/xtop.metrics.owl.carrierDriver.analysis.pizza.export/1.0"
 FILE_METHODS = {DAILY_DOWNLOAD_URL: "GET", RECEIVE_EXPORT: "GET", INFO_EXPORT: "POST",

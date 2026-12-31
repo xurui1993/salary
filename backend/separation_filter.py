@@ -19,7 +19,7 @@ MARK = '取分离'
 COLUMNS = {
     'delivery_fee': '团队名称', 'penalty': '团队名称', 'receive_account': '团队名称',
     'rider_detail': '团队名称', 'rider_info': '部门', 'problem': '团队名称',
-    'fraud': '站点名称', 'rider_monthly': '骑手所属站点名称',
+    'fraud': '站点名称', 'rider_monthly': '骑手所属站点名称', 'salary_plan_binding': '站点名称',
 }
 
 

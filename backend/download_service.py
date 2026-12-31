@@ -83,6 +83,7 @@ DATASETS = {
     "fraud": "欺诈单", "problem": "问题单", "delivery_waybill": "运单数据",
     "receive_account": "骑手风神绑定", "rider_detail": "骑手数据明细", "rider_info": "骑手信息导出",
     "payment_binding": "骑手支付绑定（生成表）", "goods_rent": "物资租用登记",
+    "salary_plan_binding": "薪资方案绑定",
     "abnormal_followup": "异常骑手跟进（生成表）",
     "xiaoxiang_abnormal_followup": "小象异常骑手跟进（生成表）",
     "abnormal_riders": "异常骑手整理（生成表）",
@@ -90,7 +91,7 @@ DATASETS = {
     **{key: '新蓝橙' + value['label'] for key, value in MDR_DATASETS.items()},
 }
 MONTHLY_DATASETS = frozenset({"rider_monthly", "receive_account"})
-SNAPSHOT_DATASETS = frozenset({"rider_info", "goods_rent"})
+SNAPSHOT_DATASETS = frozenset({"rider_info", "goods_rent", "salary_plan_binding"})
 # 异常骑手跟进（生成表）自动关联的来源资料，勾选该项时随任务一并采集。
 FOLLOWUP_DEPENDENCIES = ('payment_binding', 'rider_monthly', 'goods_rent',
                          'lcmdr_part_price', 'lcmdr_archive')
@@ -106,8 +107,8 @@ XIAOXIANG_FOLLOWUP_DEPENDENCIES = (
     'lcmdr_archive',
     BAIZE_DATASET,
 )
-# 扣款方案换绑情况（生成表）仅依赖风神骑手数据明细与月度 UB 账单，免短信验证与外部登录。
-DEDUCTION_REBIND_DEPENDENCIES = ('rider_detail', 'rider_monthly')
+# 扣款方案换绑情况（生成表）依赖风神骑手数据明细、薪资方案绑定与月度 UB 账单，免短信验证与外部登录。
+DEDUCTION_REBIND_DEPENDENCIES = ('rider_detail', 'salary_plan_binding', 'rider_monthly')
 GENERATOR_DEPENDENCIES = {'abnormal_followup': FOLLOWUP_DEPENDENCIES,
                           'xiaoxiang_abnormal_followup': XIAOXIANG_FOLLOWUP_DEPENDENCIES,
                           'abnormal_riders': ABNORMAL_RIDERS_DEPENDENCIES,
@@ -119,6 +120,7 @@ NATIVE_FORMATTED_DATASETS = frozenset({
     'payment_binding',
     'abnormal_riders',
     'deduction_rebind',
+    'salary_plan_binding',
     'rider_monthly',
     'invitation_summary',
     'delivery_waybill',
@@ -824,6 +826,10 @@ def _open_runner(config, log, cancelled, notify):
                     def goods_rent(self, plan, raw):
                         self.client.select_city(plan.agency_id)
                         return self._riders.goods_rent(plan, raw)
+
+                    def salary_plan_binding(self, plan, raw):
+                        self.client.select_city(plan.agency_id)
+                        return self._riders.salary_plan_binding(plan, raw)
 
                     def resume_detail(self, plan, raw, source_dir):
                         self.client.select_city(plan.agency_id)
@@ -2848,6 +2854,17 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                         source = _rider_source_file(info, directory, "goods_rent", rent_plan)
                         return [publish(source, output, item(city, "goods_rent"))]
                     run_step([item(city, "goods_rent")], goods_rent)
+                if "salary_plan_binding" in city_selected:
+                    bind_plan = SimpleNamespace(**vars(plan), month=plan.start[:7],
+                                                **{key: config[key] for key in ('include_separation', 'exclude_separation') if key in config})
+                    def salary_plan_binding():
+                        directory = raw / "salary_plan_binding"
+                        context.update(raw=directory, kind="salary_plan_binding")
+                        info = runner.salary_plan_binding(bind_plan, directory)
+                        set_phase("validating")
+                        source = _rider_source_file(info, directory, "salary_plan_binding", bind_plan)
+                        return [publish(source, output, item(city, "salary_plan_binding"))]
+                    run_step([item(city, "salary_plan_binding")], salary_plan_binding)
                 if "rider_detail" in city_selected:
                     detail_plan = SimpleNamespace(**vars(plan), month=plan.start[:7])
                     def rider_detail():
@@ -3008,6 +3025,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
 
                         def deduction_rebind_step(month=month, first=first, last=last, rebind_desc=rebind_desc):
                             detail_file = _find_rebind_source("rider_detail", city, month)
+                            binding_file = _find_rebind_source("salary_plan_binding", city, month)
                             ub_file = _find_rebind_source("rider_monthly", city, month)
                             generated_dir = raw / "deduction_rebind" / month
                             generated_dir.mkdir(parents=True, exist_ok=True)
@@ -3015,7 +3033,8 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                             set_phase("generating")
                             generated, _stats = generate_deduction_rebind(
                                 detail_file, ub_file, city, month, first, last,
-                                generated_dir, stamp=config.get('archive_created_at'),
+                                generated_dir, binding_file=binding_file,
+                                stamp=config.get('archive_created_at'),
                                 cancelled=cancelled, log=progress_log)
                             return [publish(generated, output, rebind_desc)]
                         run_step([rebind_desc], deduction_rebind_step)

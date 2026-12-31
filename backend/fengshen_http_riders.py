@@ -17,7 +17,7 @@ from openpyxl import Workbook, load_workbook
 
 from download_rider_sources import _checked_info, _plan_for_kind
 from fengshen_bill import atomic_json, nested_value
-from fengshen_http import GOODS_RENT_URL, HttpTransportError
+from fengshen_http import GOODS_RENT_URL, SALARY_PLAN_BINDING_URL, HttpTransportError
 from rider_sources import (DETAIL_EXPORT, DETAIL_LIST_QUERY, EXPORT_VERIFICATION_CHECK,
                            NAMES, QUERIES, TEAMS_URL, detail_export_scope,
                            detail_task_id, label, target_teams, team_agencies,
@@ -399,6 +399,204 @@ class RiderHttpCollector:
         atomic_json(output / "source_receipt.json", result)
         scope = '全部站点' if include is None else '仅取分离站点' if include else '排除取分离站点'
         self.log(f'[完成] {plan.city} · {plan.start[:7]} 物资租用登记：{rows} 条（{scope}），原文件已校验保存')
+        return result
+
+    def salary_plan_binding(self, plan, raw):
+        """UB 薪资配置台 -> 薪资方案绑定：分页直采生效中/待生效/待确认记录并导出规范化 XLSX。"""
+        import xlsxwriter
+        from fengshen_bill import column_width, display_width
+
+        self._checkpoint()
+        self.client.select_city(plan.agency_id)
+        self.client.assert_city(plan.agency_id)
+        from separation_filter import filter_direction
+        include = filter_direction(vars(plan))
+
+        status_map = {
+            "EFFECTIVE": "生效中",
+            "WAIT_EFFECTIVE": "待生效",
+            "WAIT_CONFIRM": "待确认",
+            "INIT": "待确认",
+            "DROP": "已失效",
+            "STOP": "已失效",
+        }
+        headers = [
+            "城市", "绑定ID", "骑手ID", "骑手姓名", "站点ID", "站点名称",
+            "基础薪资方案名称ID", "扣款方案名称ID",
+            "绑定人", "绑定时间", "生效时间", "失效时间", "生效状态", "确认时间",
+        ]
+
+        def _fmt_plan(name, rule_id):
+            n = str(name or "").strip()
+            rid = str(rule_id or "").strip()
+            if n and rid and rid.lower() != "none":
+                return f"{n}({rid})"
+            return n or (f"({rid})" if rid and rid.lower() != "none" else "")
+
+        def _parse_dt(val):
+            text = str(val or "").strip()
+            if not text or text.lower() == "none":
+                return None
+            norm = text.replace("T", " ").replace("/", "-")
+            for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+                try:
+                    return dt.datetime.strptime(norm[:19], fmt)
+                except ValueError:
+                    continue
+            return text
+
+        def _maybe_int(val):
+            text = str(val or "").strip()
+            if text.isdigit() and len(text) <= 15:
+                return int(text)
+            return text
+
+        page_size = 100
+        records = []
+        seen_ids = set()
+        # 风神 salary.bind.queryList 的 status 数组仅支持单值查询，传多值会返回空，因此按三种目标状态分别分页拉取
+        for query_status in ("EFFECTIVE", "WAIT_EFFECTIVE", "WAIT_CONFIRM"):
+            page_num = 1
+            total = None
+            while True:
+                self._checkpoint()
+                body = {"params": {"request": {
+                    "pageNum": page_num,
+                    "pageSize": page_size,
+                    "status": [query_status],
+                }}}
+                payload = self.client.request_json("POST", SALARY_PLAN_BINDING_URL, body=body)
+                result_box = payload.get("result") if isinstance(payload, dict) else None
+                if not isinstance(result_box, dict) or result_box.get("success") is False:
+                    raise _fail("薪资方案绑定接口返回异常，未发布文件")
+                batch = result_box.get("data") or []
+                if total is None:
+                    total = int(result_box.get("total") or 0)
+                for item in batch:
+                    if not isinstance(item, dict):
+                        continue
+                    agency = str(item.get("agencyId") or "").strip()
+                    if agency and agency != str(plan.agency_id):
+                        continue
+                    bind_id = str(item.get("id") or "").strip()
+                    if bind_id and bind_id in seen_ids:
+                        continue
+                    if bind_id:
+                        seen_ids.add(bind_id)
+                    team_name = str(item.get("teamName") or "").strip()
+                    if include is not None and not kept(team_name, include):
+                        continue
+                    raw_status = str(item.get("status") or "").strip()
+                    status_label = status_map.get(raw_status, raw_status)
+                    creator_name = str(item.get("creatorName") or "").strip()
+                    creator_id = str(item.get("creatorId") or "").strip()
+                    binder = f"{creator_name}({creator_id})" if creator_name and creator_id else (creator_name or creator_id)
+                    records.append([
+                        plan.city,
+                        bind_id,
+                        _maybe_int(item.get("knightId")),
+                        str(item.get("knightName") or "").strip(),
+                        _maybe_int(item.get("teamId")),
+                        team_name,
+                        _fmt_plan(item.get("salaryRuleName"), item.get("salaryRuleId")),
+                        _fmt_plan(item.get("withholdRuleName"), item.get("withholdRuleId")),
+                        binder,
+                        _parse_dt(item.get("createdAt")),
+                        _parse_dt(item.get("startTimeView") or item.get("startTime")),
+                        _parse_dt(item.get("endTimeView") or item.get("endTime")),
+                        status_label,
+                        _parse_dt(item.get("confirmTime")),
+                    ])
+                if not batch or len(batch) < page_size or (total and page_num * page_size >= total):
+                    break
+                page_num += 1
+                if page_num > 500:
+                    raise _fail("薪资方案绑定分页超过安全上限，已停止拉取")
+
+        output = Path(raw).resolve()
+        output.mkdir(parents=True, exist_ok=True)
+        target = output / f"salary_plan_binding_{plan.start}_{plan.end}.xlsx"
+        book = xlsxwriter.Workbook(str(target), {
+            "constant_memory": True,
+            "strings_to_formulas": False,
+            "strings_to_urls": False,
+            "remove_timezone": True,
+        })
+        try:
+            ws = book.add_worksheet("薪资方案绑定")
+            ws.set_default_row(18)
+            hdr_fmt = book.add_format({
+                "bg_color": "#F8CBAD", "font_name": "微软雅黑", "font_size": 10,
+                "bold": True, "align": "center", "valign": "vcenter", "border": 1,
+            })
+            txt_fmt = book.add_format({
+                "font_name": "微软雅黑", "font_size": 10,
+                "align": "center", "valign": "vcenter", "border": 1,
+            })
+            int_fmt = book.add_format({
+                "font_name": "微软雅黑", "font_size": 10,
+                "align": "center", "valign": "vcenter", "border": 1, "num_format": "0",
+            })
+            dt_fmt = book.add_format({
+                "font_name": "微软雅黑", "font_size": 10,
+                "align": "center", "valign": "vcenter", "border": 1, "num_format": "yyyy-mm-dd hh:mm:ss",
+            })
+            widths = [max(10.0, column_width(display_width(h))) for h in headers]
+            for row in records[:2000]:
+                for idx, val in enumerate(row):
+                    if isinstance(val, dt.datetime):
+                        w = 21.0
+                    else:
+                        w = column_width(display_width(val))
+                    if w > widths[idx]:
+                        widths[idx] = w
+            for idx, w in enumerate(widths):
+                ws.set_column(idx, idx, min(w, 46.0))
+            ws.freeze_panes(1, 0)
+            ws.write_row(0, 0, headers, hdr_fmt)
+            ws.set_row(0, 22)
+            for r_idx, row in enumerate(records, start=1):
+                for c_idx, val in enumerate(row):
+                    if val is None or val == "":
+                        ws.write_blank(r_idx, c_idx, None, txt_fmt)
+                    elif isinstance(val, dt.datetime):
+                        ws.write_datetime(r_idx, c_idx, val, dt_fmt)
+                    elif isinstance(val, int) and not isinstance(val, bool):
+                        ws.write_number(r_idx, c_idx, val, int_fmt)
+                    else:
+                        ws.write_string(r_idx, c_idx, str(val), txt_fmt)
+            if records:
+                ws.autofilter(0, 0, len(records), len(headers) - 1)
+        finally:
+            book.close()
+
+        digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        info = {
+            "rows": len(records),
+            "status": "validated" if records else "empty",
+            "scope": "target_city",
+            "city": plan.city,
+            "agency_id": plan.agency_id,
+            "requested_start": plan.start,
+            "requested_end": plan.end,
+            "requested_month": plan.month,
+            "all_target_teams": include is None,
+            "separation_mode": "all" if include is None else "include" if include else "exclude",
+            "snapshot_only": True,
+            "time_basis": "current_snapshot",
+            "path": target.name,
+            "bytes": target.stat().st_size,
+            "sha256": digest,
+        }
+        result = {
+            **info, "dataset": "salary_plan_binding", "kind": "salary_plan_binding",
+            "start": plan.start, "end": plan.end, "month": plan.month,
+            "target_city_only": True, "binding_generated": False,
+            "payroll_executed": False, "transport": "http",
+        }
+        atomic_json(output / "source_receipt.json", result)
+        scope = '全部站点' if include is None else '仅取分离站点' if include else '排除取分离站点'
+        self.log(f'[完成] {plan.city} · {plan.start[:7]} 薪资方案绑定：{len(records)} 条（{scope}），已校验保存')
         return result
 
     def _validate_goods_rent(self, path, selected):

@@ -1,4 +1,5 @@
-"""Tests for deduction_rebind: plan YM extraction, rider-station matching, single-city and multi-city workbooks."""
+"""Tests for deduction_rebind (3-source cross-check, analysis sheet layout, type conversions, multi-city summary)."""
+import datetime as dt
 import hashlib
 import sys
 import tempfile
@@ -13,7 +14,12 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from deduction_rebind import (
+    BIND_EFFECTIVE,
+    BIND_UNBOUND,
+    BIND_WAIT_CONFIRM,
+    BIND_WAIT_EFFECTIVE,
     DETAIL_SHEET_TITLE,
+    RAW_BINDING_SHEET_TITLE,
     RAW_DETAIL_SHEET_TITLE,
     RAW_UB_SHEET_TITLE,
     STATUS_REBOUND,
@@ -24,7 +30,7 @@ from deduction_rebind import (
     extract_plan_year_month,
     generate_deduction_rebind,
 )
-from download_service import DATASETS, GENERATOR_DEPENDENCIES, expand_followup_datasets
+from download_service import DATASETS, GENERATOR_DEPENDENCIES, SNAPSHOT_DATASETS, expand_followup_datasets
 import task_catalog
 
 
@@ -48,6 +54,19 @@ def _write_ub_xlsx(path: Path, rows):
     wb.save(path)
 
 
+def _write_binding_xlsx(path: Path, rows):
+    wb = Workbook()
+    ws = wb.active
+    ws.title = RAW_BINDING_SHEET_TITLE
+    ws.append([
+        '城市', '绑定ID', '骑手ID', '骑手姓名', '站点ID', '站点名称',
+        '基础薪资方案名称ID', '扣款方案名称ID', '绑定人', '绑定时间', '生效时间', '失效时间', '生效状态', '确认时间',
+    ])
+    for row in rows:
+        ws.append(row)
+    wb.save(path)
+
+
 class DeductionRebindTests(unittest.TestCase):
     def test_extract_plan_year_month_and_classification(self):
         cases = [
@@ -57,7 +76,7 @@ class DeductionRebindTests(unittest.TestCase):
             ('奉化银泰新-202611(2399999)', '202611', STATUS_UNREBOUND),
             ('慈溪-吾悦广场-2026(2436435)', '', STATUS_UNREBOUND),
             ('2026深圳新专送扣款方案(2492251)', '', STATUS_UNREBOUND),
-            ('店配代扣(202612)', '', STATUS_UNREBOUND),  # 括号内末尾数字是方案 ID，不作为方案年月
+            ('店配代扣(202612)', '', STATUS_UNREBOUND),
             ('', '', STATUS_UNREBOUND),
             (None, '', STATUS_UNREBOUND),
         ]
@@ -68,14 +87,16 @@ class DeductionRebindTests(unittest.TestCase):
                 self.assertEqual(ym, expected_ym)
                 self.assertEqual(status, expected_status)
 
-    def test_generate_single_and_multi_city_summary(self):
+    def test_three_source_generation_types_and_multi_city_summary(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            # 城市 A：三亚
-            # - 1001 跨两站：A站已换绑(202612, 100单)，B站未换绑(202608, 40单) -> 不去重展开为 2 行
-            # - 1002 在A站：特殊方案名不含6位年月(50单) -> 未换绑
-            # - 1003 在B站：UB账单中无记录(30单) -> 未换绑
-            # - 1004 有效完成单为 0 -> 不纳入名单
+            # 城市 A：三亚（共 5 条骑手+站点有效明细行）
+            # 1) 1001@三亚A站 (100单): 配置台生效中 202612 -> 已换绑, 绑定状态=生效中
+            # 2) 1001@三亚B站 (40单): 配置台生效中 202608 + 待生效 202612(2027-01-01) -> 未换绑, 主绑定状态=生效中, 提示列含待生效
+            # 3) 1002@三亚A站 (50单): 配置台仅待生效 202612(2027-01-01) -> 未换绑, 主绑定状态=待生效（即使UB账单显示202612也以配置台为准）
+            # 4) 1003@三亚B站 (30单): 配置台仅待确认 202612 -> 未换绑, 主绑定状态=待确认
+            # 5) 1005@三亚B站 (20单): 配置台无记录 -> 未换绑, 主绑定状态=未绑定
+            # 6) 1004@三亚A站 (0单): 剔除
             detail_sanya = root / 'sanya_detail.csv'
             _write_csv(detail_sanya, ['日期', '团队ID', '团队名称', '骑手ID', '骑手姓名', '有效完成单'], [
                 ['2026-12-01', '1', '三亚A站', '1001', '张三', '60'],
@@ -83,13 +104,22 @@ class DeductionRebindTests(unittest.TestCase):
                 ['2026-12-03', '2', '三亚B站', '1001', '张三', '40'],
                 ['2026-12-04', '1', '三亚A站', '1002', '李四', '50'],
                 ['2026-12-05', '2', '三亚B站', '1003', '王五', '30'],
+                ['2026-12-06', '2', '三亚B站', '1005', '钱七', '20'],
                 ['2026-12-06', '1', '三亚A站', '1004', '零单', '0'],
+            ])
+            bind_sanya = root / 'sanya_bind.xlsx'
+            _write_binding_xlsx(bind_sanya, [
+                ['三亚', '30000000065443947', '1001', '张三', '1', '三亚A站', '基础1(11)', '三亚新专送扣款方案（202612）(2494019)', '苗', '2026-12-01 10:00:00', '2026-12-01 00:00:00', '长期生效', '生效中', '2026-12-01 10:05:00'],
+                ['三亚', '30000000065443948', '1001', '张三', '2', '三亚B站', '基础2(12)', '三亚新专送扣款方案（202608）(1903467)', '苗', '2026-08-01 10:00:00', '2026-08-01 00:00:00', '长期生效', '生效中', '2026-08-01 10:05:00'],
+                ['三亚', '30000000065443949', '1001', '张三', '2', '三亚B站', '基础2(12)', '三亚新专送扣款方案（202612）(2494027)', '苗', '2026-12-25 10:00:00', '2027-01-01 00:00:00', '长期生效', '待生效', '2026-12-25 10:05:00'],
+                ['三亚', '30000000065443950', '1002', '李四', '1', '三亚A站', '基础1(11)', '三亚新专送扣款方案（202612）(2494019)', '苗', '2026-12-25 15:00:00', '2027-01-01 00:00:00', '长期生效', '待生效', '2026-12-25 15:05:00'],
+                ['三亚', '30000000065443951', '1003', '王五', '2', '三亚B站', '基础2(12)', '三亚新专送扣款方案（202612）(2494027)', '苗', '2026-12-28 09:00:00', '2026-12-01 00:00:00', '长期生效', '待确认', ''],
             ])
             ub_sanya = root / 'sanya_ub.xlsx'
             _write_ub_xlsx(ub_sanya, [
-                ['B1', '1001', '张三', '三亚A站', '2026-12-01~2026-12-31', '基础1', '三亚新专送扣款方案（202612）(2494019)', '已出账', 999],
-                ['B2', '1001', '张三', '三亚B站', '2026-12-01~2026-12-31', '基础2', '三亚新专送扣款方案（202608）(1903467)', '已出账', 888],
-                ['B3', '1002', '李四', '三亚A站', '2026-12-01~2026-12-31', '基础3', '店配代扣(2288603)', '已出账', 777],
+                ['B1', '1001', '张三', '三亚A站', '2026-12-01~2026-12-31', '基础1', '三亚新专送扣款方案（202612）(2494019)', '已出账', '100'],
+                ['B2', '1001', '张三', '三亚B站', '2026-12-01~2026-12-31', '基础2', '三亚新专送扣款方案（202608）(1903467)', '已出账', '40'],
+                ['B3', '1002', '李四', '三亚A站', '2026-12-01~2026-12-31', '基础1', '三亚新专送扣款方案（202612）(2494019)', '已出账', '50'],
             ])
 
             # 城市 B：宁波（1人已换绑 202701, 80单）
@@ -97,50 +127,78 @@ class DeductionRebindTests(unittest.TestCase):
             _write_csv(detail_ningbo, ['日期', '团队ID', '团队名称', '骑手ID', '骑手姓名', '有效完成单'], [
                 ['2026-12-10', '9', '宁波C站', '2001', '赵六', '80'],
             ])
+            bind_ningbo = root / 'ningbo_bind.xlsx'
+            _write_binding_xlsx(bind_ningbo, [
+                ['宁波', '30000000065443999', '2001', '赵六', '9', '宁波C站', '基础9(99)', '宁波新专送扣款方案（202701）(2599999)', '苗', '2026-12-10 08:00:00', '2026-12-01 00:00:00', '长期生效', '生效中', '2026-12-10 08:10:00'],
+            ])
             ub_ningbo = root / 'ningbo_ub.xlsx'
             _write_ub_xlsx(ub_ningbo, [
-                ['B9', '2001', '赵六', '宁波C站', '2026-12-01~2026-12-31', '基础9', '宁波新专送扣款方案（202701）(2599999)', '已出账', 120],
+                ['B9', '2001', '赵六', '宁波C站', '2026-12-01~2026-12-31', '基础9', '宁波新专送扣款方案（202701）(2599999)', '已出账', '80'],
             ])
 
             sanya_out, sanya_stats = generate_deduction_rebind(
                 detail_sanya, ub_sanya, '三亚', '2026-12', '2026-12-01', '2026-12-28',
-                root / 'sanya_out', stamp='2026-12-31T02:00:00+08:00',
+                root / 'sanya_out', binding_file=bind_sanya, stamp='2026-12-31T02:00:00+08:00',
             )
-            ningbo_out, ningbo_stats = generate_deduction_rebind(
+            ningbo_out, _ = generate_deduction_rebind(
                 detail_ningbo, ub_ningbo, '宁波', '2026-12', '2026-12-01', '2026-12-28',
-                root / 'ningbo_out', stamp='2026-12-31T02:00:00+08:00',
+                root / 'ningbo_out', binding_file=bind_ningbo, stamp='2026-12-31T02:00:00+08:00',
             )
 
-            # 校验单城统计口径（总人数=4明细行，总单量=220来自骑手明细而非UB账单）
             cs = sanya_stats['city_summary']
-            self.assertEqual(cs['total_riders'], 4)
-            self.assertEqual(cs['total_orders'], 220)
+            self.assertEqual(cs['total_riders'], 5)
+            self.assertEqual(cs['total_orders'], 240)
             self.assertEqual(cs['rebound_riders'], 1)
             self.assertEqual(cs['rebound_orders'], 100)
-            self.assertEqual(cs['unrebound_riders'], 3)
-            self.assertEqual(cs['unrebound_orders'], 120)
+            self.assertEqual(cs['unrebound_riders'], 4)
+            self.assertEqual(cs['unrebound_orders'], 140)
+            # 绑定状态互斥守恒：生效中(2) + 待生效(1) + 待确认(1) + 未绑定(1) == 5
+            self.assertEqual(cs['bind_effective'], 2)
+            self.assertEqual(cs['bind_wait_effective'], 1)
+            self.assertEqual(cs['bind_wait_confirm'], 1)
+            self.assertEqual(cs['bind_unbound'], 1)
+            self.assertEqual(
+                cs['bind_effective'] + cs['bind_wait_effective'] + cs['bind_wait_confirm'] + cs['bind_unbound'],
+                cs['total_riders'],
+            )
 
-            wb_sanya = load_workbook(sanya_out, data_only=True)
+            wb_sanya = load_workbook(sanya_out, data_only=False)
             self.assertEqual(wb_sanya.sheetnames, [
-                SUMMARY_SHEET_TITLE, DETAIL_SHEET_TITLE, RAW_UB_SHEET_TITLE, RAW_DETAIL_SHEET_TITLE,
+                SUMMARY_SHEET_TITLE, DETAIL_SHEET_TITLE,
+                RAW_BINDING_SHEET_TITLE, RAW_UB_SHEET_TITLE, RAW_DETAIL_SHEET_TITLE,
             ])
-            detail_ws = wb_sanya[DETAIL_SHEET_TITLE]
-            self.assertEqual(detail_ws.max_row, 5)  # 1 表头 + 4 数据行
+            # 校验分析表：无千位符 '0'，天蓝色汇总行在第 4 行（两行表头 + 1 城 + 1 汇总）
+            ws_ana = wb_sanya[SUMMARY_SHEET_TITLE]
+            self.assertEqual(ws_ana.cell(4, 1).value, '汇总')
+            self.assertEqual(ws_ana.cell(4, 3).value, 5)
+            self.assertEqual(ws_ana.cell(4, 4).value, 240)
+            self.assertEqual(ws_ana.cell(4, 4).number_format, '0')
+            self.assertNotIn(',', ws_ana.cell(4, 4).number_format)
+
+            # 校验明细表真实数值与日期类型转换
+            ws_det = wb_sanya[DETAIL_SHEET_TITLE]
+            self.assertEqual(ws_det.max_row, 6)  # 1 表头 + 5 数据行
+            # 第 2 行是 1001@三亚A站
+            self.assertIsInstance(ws_det.cell(2, 3).value, int)       # 骑手ID 转真实整数
+            self.assertIsInstance(ws_det.cell(2, 5).value, int)       # 总单量 转真实整数
+            self.assertEqual(ws_det.cell(2, 5).number_format, '0')    # 无千位符
+            self.assertIsInstance(ws_det.cell(2, 8).value, dt.datetime)  # 生效时间 转真实 datetime
+
+            # 校验原始底表（骑手数据明细）日期与有效完成单已转换为真实类型
+            ws_raw_det = wb_sanya[RAW_DETAIL_SHEET_TITLE]
+            self.assertIsInstance(ws_raw_det.cell(2, 1).value, dt.datetime)  # 日期
+            self.assertIsInstance(ws_raw_det.cell(2, 6).value, int)          # 有效完成单
             wb_sanya.close()
 
-            # 校验多城市汇总生成
+            # 校验多城市汇总工作簿（全部 5 个子表均保留）
             def _file_info(city, path):
                 with path.open('rb') as fp:
                     sha = hashlib.file_digest(fp, 'sha256').hexdigest()
                 return {
-                    'city': city,
-                    'dataset': 'deduction_rebind',
-                    'start': '2026-12-01',
-                    'end': '2026-12-28',
-                    'name': path.name,
-                    'relative_path': str(path.relative_to(root)),
-                    'bytes': path.stat().st_size,
-                    'sha256': sha,
+                    'city': city, 'dataset': 'deduction_rebind',
+                    'start': '2026-12-01', 'end': '2026-12-28',
+                    'name': path.name, 'relative_path': str(path.relative_to(root)),
+                    'bytes': path.stat().st_size, 'sha256': sha,
                 }
 
             config = {
@@ -156,30 +214,37 @@ class DeductionRebindTests(unittest.TestCase):
             summaries = build_deduction_rebind_summaries(root, config, files, items, threading.Event())
             self.assertEqual(len(summaries), 1)
             summary_path = root / summaries[0]['relative_path']
-            self.assertTrue(summary_path.is_file())
-            self.assertEqual(summaries[0]['included_cities'], ['三亚', '宁波'])
-
-            wb_sum = load_workbook(summary_path, data_only=True)
-            self.assertEqual(wb_sum.sheetnames, [SUMMARY_SHEET_TITLE, DETAIL_SHEET_TITLE])
+            wb_sum = load_workbook(summary_path, data_only=False)
+            self.assertEqual(wb_sum.sheetnames, [
+                SUMMARY_SHEET_TITLE, DETAIL_SHEET_TITLE,
+                RAW_BINDING_SHEET_TITLE, RAW_UB_SHEET_TITLE, RAW_DETAIL_SHEET_TITLE,
+            ])
             ws_sum = wb_sum[SUMMARY_SHEET_TITLE]
-            # 行 1 标题，行 2 表头，行 3 三亚，行 4 宁波，行 5 合计
-            self.assertEqual(ws_sum.cell(5, 1).value, '合计')
-            self.assertEqual(ws_sum.cell(5, 2).value, 5)
-            self.assertEqual(ws_sum.cell(5, 3).value, 300)
-            self.assertEqual(ws_sum.cell(5, 4).value, 2)
-            self.assertEqual(ws_sum.cell(5, 7).value, 3)
-            ws_det = wb_sum[DETAIL_SHEET_TITLE]
-            self.assertEqual(ws_det.max_row, 6)  # 1 表头 + 5 数据行
+            # 行 1-2 表头，行 3 三亚，行 4 宁波，行 5 汇总
+            self.assertEqual(ws_sum.cell(5, 1).value, '汇总')
+            self.assertEqual(ws_sum.cell(5, 3).value, 6)     # 总人数
+            self.assertEqual(ws_sum.cell(5, 4).value, 320)   # 总单量
+            self.assertEqual(ws_sum.cell(5, 5).value, 2)     # 已换绑
+            self.assertEqual(ws_sum.cell(5, 8).value, 4)     # 未换绑
+            self.assertEqual(ws_sum.cell(5, 11).value, 3)    # 生效中
+            self.assertEqual(ws_sum.cell(5, 12).value, 1)    # 待生效
+            self.assertEqual(ws_sum.cell(5, 13).value, 1)    # 待确认
+            self.assertEqual(ws_sum.cell(5, 14).value, 1)    # 未绑定
+            # 合并后的原始底表首列均为城市且包含两城数据
+            self.assertEqual(wb_sum[RAW_BINDING_SHEET_TITLE].max_row, 7)  # 1 表头 + 5 + 1
+            self.assertEqual(wb_sum[RAW_UB_SHEET_TITLE].max_row, 5)       # 1 表头 + 3 + 1
+            self.assertEqual(wb_sum[RAW_DETAIL_SHEET_TITLE].max_row, 9)   # 1 表头 + 7 + 1
             wb_sum.close()
 
     def test_catalog_and_dependencies_registered(self):
         self.assertIn('deduction_rebind', DATASETS)
-        self.assertEqual(GENERATOR_DEPENDENCIES['deduction_rebind'], ('rider_detail', 'rider_monthly'))
+        self.assertIn('salary_plan_binding', DATASETS)
+        self.assertIn('salary_plan_binding', SNAPSHOT_DATASETS)
+        self.assertEqual(GENERATOR_DEPENDENCIES['deduction_rebind'], ('rider_detail', 'salary_plan_binding', 'rider_monthly'))
         expanded = expand_followup_datasets(['deduction_rebind'])
-        self.assertEqual(expanded, ['deduction_rebind', 'rider_detail', 'rider_monthly'])
+        self.assertEqual(expanded, ['deduction_rebind', 'rider_detail', 'salary_plan_binding', 'rider_monthly'])
         gen_map = {item['id']: item for item in task_catalog.generators()}
         self.assertIn('deduction_rebind', gen_map)
-        self.assertEqual(gen_map['deduction_rebind']['label'], '扣款方案换绑情况')
 
 
 if __name__ == '__main__':

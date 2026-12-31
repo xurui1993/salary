@@ -371,7 +371,7 @@ export const GENERATION_REPORT_CARDS: GenerationReportCardMeta[] = [
     title: '扣款方案换绑情况',
     systems: ['风神'],
     granularity: '按城市 · 按月拆分',
-    summary: '按骑手数据明细（有效完成单 > 0）关联风神月度UB账单，统计扣款方案是否已换绑至202612及以后版本，输出城市/站点汇总与明细。',
+    summary: '以 UB 薪资方案绑定（生效中 >= 202612）为主口径并对照风神月度 UB 账单，输出城市/站点汇总（含绑定状态）、明细及三份原始底表。',
     requiresCityAndDate: true,
   },
   {
@@ -1096,6 +1096,12 @@ const DATASET_CARD_META_MAP: Record<string, Omit<DatasetCardMeta, 'id'>> = {
     tone: 'snapshot',
     desc: '工服、餐箱及电池领用扣款表',
   },
+  salary_plan_binding: {
+    title: '薪资方案绑定',
+    scopeTag: '城市·快照',
+    tone: 'snapshot',
+    desc: '直采 UB 薪资配置台薪资方案绑定（生效中/待生效/待确认），含扣款方案、生效时间与生效状态',
+  },
   payment_binding: {
     title: '支付绑定',
     scopeTag: '生成·按月',
@@ -1112,7 +1118,7 @@ const DATASET_CARD_META_MAP: Record<string, Omit<DatasetCardMeta, 'id'>> = {
     title: '扣款方案换绑情况',
     scopeTag: '生成·按月',
     tone: 'monthly',
-    desc: '按骑手数据明细关联风神月度UB账单，统计扣款方案是否已换绑至202612及以后版本，输出城市/站点汇总与明细',
+    desc: '以 UB 薪资方案绑定（生效中>=202612）为主口径并对照风神 UB 账单，输出城市/站点汇总（含绑定状态）、明细与原始底表',
   },
   xiaoxiang_abnormal_followup: {
     title: '小象异常跟进',
@@ -1830,7 +1836,7 @@ export interface FengshenDatasetCategoryDef {
 
 export const FENGSHEN_DATASET_CATEGORIES: FengshenDatasetCategoryDef[] = [
   { id: 'all', label: '全部资料', datasetIds: [] },
-  { id: 'settlement', label: '账单结算', datasetIds: ['delivery_fee', 'penalty', 'rider_monthly', 'receive_account'] },
+  { id: 'settlement', label: '账单结算', datasetIds: ['delivery_fee', 'penalty', 'rider_monthly', 'receive_account', 'salary_plan_binding'] },
   { id: 'attendance', label: '明细与出勤', datasetIds: ['rider_detail', 'attendance_detail', 'invitation_records'] },
   { id: 'orders', label: '风控与运单', datasetIds: ['fraud', 'delivery_waybill'] },
   { id: 'profile', label: '档案与物资', datasetIds: ['rider_info', 'goods_rent'] },

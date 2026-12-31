@@ -168,6 +168,7 @@ export const DATASET_CONFIG_CATALOG: DatasetCatalogItem[] = [
   { id: 'rider_info', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '城市·快照', defaultTitle: '骑手信息导出', defaultDesc: '在网骑手身份、站点与入职表' },
   { id: 'goods_rent', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '城市·快照', defaultTitle: '物资租用登记', defaultDesc: '工服、餐箱及电池领用扣款表' },
   { id: 'delivery_waybill', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '城市·账期', defaultTitle: '运单数据', defaultDesc: '按运单终态时间导出城市运单明细，支持全城送标品筛选' },
+  { id: 'salary_plan_binding', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '城市·快照', defaultTitle: '薪资方案绑定', defaultDesc: '直采 UB 薪资配置台薪资方案绑定（生效中/待生效/待确认），含基础薪资与扣款方案及生效状态' },
 
   // 蓝橙数据
   { id: 'lcmdr_archive', category: 'lanorange_mdr', categoryLabel: '蓝橙数据', scopeTag: '城市·全量', defaultTitle: '骑手档案', defaultDesc: '蓝橙系统骑手在职与离职人事档案明细' },
@@ -197,7 +198,7 @@ export const DATASET_CONFIG_CATALOG: DatasetCatalogItem[] = [
   // 风神/蓝橙专项成品生成项
   { id: 'payment_binding', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '生成·按月', defaultTitle: '支付绑定', defaultDesc: '自动关联风神收薪绑定与新蓝橙、发薪档案，输出支付绑定及多城汇总' },
   { id: 'abnormal_followup', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '生成·按月', defaultTitle: '异常跟进骑手', defaultDesc: '以支付绑定为基准，关联物资、UB账单与新蓝橙价格档案，输出异常跟进骑手待跟进表' },
-  { id: 'deduction_rebind', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '生成·按月', defaultTitle: '扣款方案换绑情况', defaultDesc: '按骑手数据明细关联风神月度UB账单，统计扣款方案是否已换绑至202612及以后版本，输出城市/站点汇总与明细' },
+  { id: 'deduction_rebind', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '生成·按月', defaultTitle: '扣款方案换绑情况', defaultDesc: '以 UB 薪资方案绑定（生效中>=202612）为主口径并对照风神 UB 账单，输出城市/站点汇总分析（含绑定状态）、明细与原始底表' },
   { id: 'abnormal_riders', category: 'lanorange_mdr', categoryLabel: '蓝橙数据', scopeTag: '生成·全量', defaultTitle: '异常名单', defaultDesc: '固定全城全量汇总新蓝橙离职、请假与骑手档案（免选城市与月份）' },
 ];
 
