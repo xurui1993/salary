@@ -442,7 +442,7 @@ class DownloadManager:
         payroll_export_all_city_send = config.get('_payroll_export_all_city_send') is True
         payroll_suppress_dated_delivery = config.get('_payroll_suppress_dated_delivery') is True
         resume_batch_cache = config.get('_resume_batch_cache') is True
-        business_intent = {key: config[key] for key in ('task_kind', 'generation_target', 'parent_batch_id', 'parent_workspace') if key in config}
+        business_intent = {key: config[key] for key in ('task_kind', 'generation_target', 'parent_batch_id', 'parent_workspace', 'followup_mode') if key in config}
         if config.get('include_separation') is True: business_intent['include_separation'] = True
         if 'exclude_separation' in config: business_intent['exclude_separation'] = config['exclude_separation']
         if config.get('payroll_agencies'): business_intent['payroll_agencies'] = config['payroll_agencies']
@@ -528,7 +528,7 @@ class DownloadManager:
                 else:
                     raise DownloadArchiveError("无法分配唯一归档目录，请稍后重试；已有任务未改变")
                 run = {"id": run_id, "status": "queued", "created_at": created_at,
-                       **{key: config[key] for key in ('task_kind', 'generation_target', 'parent_batch_id', 'parent_workspace') if key in config},
+                       **{key: config[key] for key in ('task_kind', 'generation_target', 'parent_batch_id', 'parent_workspace', 'followup_mode') if key in config},
                        **{key: config[key] for key in ('include_separation', 'exclude_separation') if key in config},
                        **({'lanorange_by_city': True} if config.get('lanorange_by_city') else {}),
                        **({'lanorange_full_delivery': True} if config.get('lanorange_full_delivery') else {}),
@@ -1220,7 +1220,7 @@ class DownloadManager:
             if config.get('xiaoxiang_all_dates'): requested_config['xiaoxiang_all_dates'] = True
             if config.get('waybill_all_city_send'): requested_config['waybill_all_city_send'] = True
             if config.get('merchant_by_city'): requested_config['merchant_by_city'] = True
-            for option in ('include_separation', 'exclude_separation', 'payroll_agencies', 'task_kind', 'generation_target', 'parent_batch_id', 'parent_workspace', 'order_export_concurrency'):
+            for option in ('include_separation', 'exclude_separation', 'followup_mode', 'payroll_agencies', 'task_kind', 'generation_target', 'parent_batch_id', 'parent_workspace', 'order_export_concurrency'):
                 if option in config: requested_config[option] = config[option]
             requested_config.update(cities=selected_cities, datasets=selected_datasets,
                                     retry_of=run_id, retry_items=sorted(items, key=_key))

@@ -381,6 +381,41 @@ class FollowupDailyPriceTests(unittest.TestCase):
         updated = sd.update_job(created['id'], {'followup_mode': 'fulltime'}, owner='tester', db_path=db_path)
         self.assertEqual(updated['followup_mode'], 'fulltime')
 
+    def test_download_job_manager_preserves_followup_mode_in_config_and_items(self):
+        from download_jobs import DownloadManager
+
+        def noop_executor(*_args, **_kwargs):
+            return []
+
+        mgr = DownloadManager(
+            db_path=self.root / 'jobs' / 'jobs.sqlite3',
+            output_root=self.root / 'jobs_out',
+            executor_fn=noop_executor,
+        )
+        self.addCleanup(mgr.shutdown)
+        run = mgr.create(
+            'tester',
+            {
+                'cities': ['三亚'],
+                'datasets': ['abnormal_followup'],
+                'start': '2026-10-01',
+                'end': '2026-10-31',
+                'months': ['2026-10'],
+                'task_kind': 'generate',
+                'generation_target': 'abnormal_followup',
+                'exclude_separation': True,
+                'followup_mode': 'parttime',
+            },
+        )
+        self.assertEqual(run.get('followup_mode'), 'parttime')
+        item_datasets = {item['dataset'] for item in run['items']}
+        self.assertEqual(
+            item_datasets,
+            {'abnormal_followup', 'payment_binding', 'lcmdr_part_price', 'lcmdr_archive'},
+        )
+        self.assertNotIn('rider_monthly', item_datasets)
+        self.assertNotIn('goods_rent', item_datasets)
+
 
 if __name__ == '__main__':
     unittest.main()
