@@ -86,6 +86,7 @@ DATASETS = {
     "abnormal_followup": "异常骑手跟进（生成表）",
     "xiaoxiang_abnormal_followup": "小象异常骑手跟进（生成表）",
     "abnormal_riders": "异常骑手整理（生成表）",
+    "deduction_rebind": "扣款方案换绑情况（生成表）",
     **{key: '新蓝橙' + value['label'] for key, value in MDR_DATASETS.items()},
 }
 MONTHLY_DATASETS = frozenset({"rider_monthly", "receive_account"})
@@ -105,15 +106,19 @@ XIAOXIANG_FOLLOWUP_DEPENDENCIES = (
     'lcmdr_archive',
     BAIZE_DATASET,
 )
+# 扣款方案换绑情况（生成表）仅依赖风神骑手数据明细与月度 UB 账单，免短信验证与外部登录。
+DEDUCTION_REBIND_DEPENDENCIES = ('rider_detail', 'rider_monthly')
 GENERATOR_DEPENDENCIES = {'abnormal_followup': FOLLOWUP_DEPENDENCIES,
                           'xiaoxiang_abnormal_followup': XIAOXIANG_FOLLOWUP_DEPENDENCIES,
-                          'abnormal_riders': ABNORMAL_RIDERS_DEPENDENCIES}
+                          'abnormal_riders': ABNORMAL_RIDERS_DEPENDENCIES,
+                          'deduction_rebind': DEDUCTION_REBIND_DEPENDENCIES}
 # 已有专属业务排版的生成表与成品表，发布时保留原生排版，禁止二次覆盖导致跨城市排版不一致与耗时飙升。
 NATIVE_FORMATTED_DATASETS = frozenset({
     'abnormal_followup',
     'xiaoxiang_abnormal_followup',
     'payment_binding',
     'abnormal_riders',
+    'deduction_rebind',
     'rider_monthly',
     'invitation_summary',
     'delivery_waybill',
@@ -949,7 +954,7 @@ def _requested_items(config):
             periods = [(config["start"], config["end"])]
             if kind in MONTHLY_DATASETS:
                 periods = [(MonthlyBillRequest(month).start, MonthlyBillRequest(month).end) for month in config["months"]]
-            elif kind in ('payment_binding', 'abnormal_followup'):
+            elif kind in ('payment_binding', 'abnormal_followup', 'deduction_rebind'):
                 from binding_download import month_periods
                 periods = [(first, last) for _, first, last in month_periods(config['start'], config['end'])]
             items.extend({"city": city, "dataset": kind, "start": first, "end": last} for first, last in periods)
@@ -1280,7 +1285,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
         try:
             if path != target:
                 step_created.append(target)
-                if config.get('result_layout') == 3 and description['dataset'] in ('payment_binding','abnormal_followup','abnormal_riders','invitation_summary'):
+                if config.get('result_layout') == 3 and description['dataset'] in ('payment_binding','abnormal_followup','abnormal_riders','invitation_summary','deduction_rebind'):
                     os.replace(path,target)
                     target_hash = source_hash
                 else:
@@ -2976,6 +2981,44 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                         exchange.clear()
                                 return [publish(generated, output, followup_desc)]
                             run_step([followup_desc], abnormal)
+                if "deduction_rebind" in city_selected:
+                    from binding_download import month_periods as _rebind_month_periods
+                    from deduction_rebind import generate_deduction_rebind
+
+                    def _find_rebind_source(dataset, city_name=city, month_key=None):
+                        for entry in files:
+                            if entry.get('dataset') != dataset:
+                                continue
+                            if entry.get('city') != city_name:
+                                continue
+                            if dataset == "rider_monthly" and entry.get('start', '')[:7] != month_key:
+                                continue
+                            source = (root / entry['relative_path']).resolve()
+                            if source.is_file():
+                                return source
+                        raise BillCollectionError(
+                            f"扣款方案换绑情况缺少来源资料：{DATASETS.get(dataset, dataset)}")
+
+                    for month, first, last in _rebind_month_periods(config['start'], config['end']):
+                        if (city, month) in failed_batch_keys:
+                            continue
+                        rebind_desc = item(city, "deduction_rebind", first, last)
+                        if _item_key(rebind_desc) not in requested_keys:
+                            continue
+
+                        def deduction_rebind_step(month=month, first=first, last=last, rebind_desc=rebind_desc):
+                            detail_file = _find_rebind_source("rider_detail", city, month)
+                            ub_file = _find_rebind_source("rider_monthly", city, month)
+                            generated_dir = raw / "deduction_rebind" / month
+                            generated_dir.mkdir(parents=True, exist_ok=True)
+                            context.update(raw=generated_dir, kind="deduction_rebind")
+                            set_phase("generating")
+                            generated, _stats = generate_deduction_rebind(
+                                detail_file, ub_file, city, month, first, last,
+                                generated_dir, stamp=config.get('archive_created_at'),
+                                cancelled=cancelled, log=progress_log)
+                            return [publish(generated, output, rebind_desc)]
+                        run_step([rebind_desc], deduction_rebind_step)
             detail_cities = {value["city"] for value in requested if value["dataset"] == "rider_detail"}
             detail_files = {entry.get("city"): entry for entry in files if entry.get("dataset") == "rider_detail"}
             detail_items = [value for value in requested if value["dataset"] == "rider_detail"]

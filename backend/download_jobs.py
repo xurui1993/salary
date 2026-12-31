@@ -230,7 +230,7 @@ def _initial_items(config):
                     first = dt.date.fromisoformat(month + "-01")
                     last = first.replace(day=calendar.monthrange(first.year, first.month)[1])
                     periods.append((first.isoformat(), last.isoformat()))
-            elif dataset in ('payment_binding', 'abnormal_followup'):
+            elif dataset in ('payment_binding', 'abnormal_followup', 'deduction_rebind'):
                 from binding_download import month_periods
                 periods = [(first, last) for _, first, last in month_periods(config['start'], config['end'])]
             for start, end in periods:
@@ -1896,6 +1896,10 @@ class DownloadManager:
                         and len(summary_config.get('cities', ())) > 1
                         and not only_followup
                     )
+                    want_deduction_rebind_summary = (
+                        'deduction_rebind' in summary_config.get('datasets', ())
+                        and len(summary_config.get('cities', ())) > 1
+                    )
                     platform_summaries = []
                     if want_binding_summary:
                         full_dir = run_dir / '原始资料' / '支付绑定平台表'
@@ -2021,6 +2025,13 @@ class DownloadManager:
                                                                       current['items'], cancelled, report=log):
                                 files.append(self._file_entry(run, info, config))
                                 log('[汇总] 多城市风神骑手月度UB账单已按城市生成子表')
+                    if want_deduction_rebind_summary:
+                        from deduction_rebind import build_deduction_rebind_summaries
+                        log("[汇总] 正在合并多城市扣款方案换绑情况成品")
+                        for info in build_deduction_rebind_summaries(run_dir, summary_config, files,
+                                                                     current['items'], cancelled, report=log):
+                            files.append(self._file_entry(run, info, config))
+                            log('[汇总] 多城市扣款方案换绑情况已按月合并')
                     summary_active = False
         except Exception as exc:
             if summary_active:

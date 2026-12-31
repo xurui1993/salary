@@ -38,13 +38,15 @@ LABELS = {
     "payment_binding": "骑手支付绑定", "goods_rent": "物资租用登记",
     "abnormal_followup": "异常骑手跟进", "abnormal_riders": "异常骑手整理",
     "xiaoxiang_abnormal_followup": "小象异常骑手跟进",
+    "deduction_rebind": "扣款方案换绑情况",
     **{key: '新蓝橙' + value['label'] for key, value in MDR_DATASETS.items()},
 }
-MONTHLY = frozenset({"rider_monthly", "receive_account", "abnormal_followup", "xiaoxiang_abnormal_followup"})
+MONTHLY = frozenset({"rider_monthly", "receive_account", "abnormal_followup", "xiaoxiang_abnormal_followup", "deduction_rebind"})
 # 生成工作簿按「城市 + 业务月份 + 名称 + 生成日期MMDD」命名。
 WORKBOOK_TITLES = {"abnormal_followup": "异常骑手跟进明细表",
                    "xiaoxiang_abnormal_followup": "小象异常骑手跟进明细表",
-                   "abnormal_riders": "异常骑手整理明细表"}
+                   "abnormal_riders": "异常骑手整理明细表",
+                   "deduction_rebind": "扣款方案换绑情况"}
 _MONTHLY_WORKBOOKS = MONTHLY | {"payment_binding"}
 _NO_PERIOD_WORKBOOKS = frozenset({"rider_info", "goods_rent", "invitation_records", "invitation_summary",
                                    "abnormal_riders", "baize_employees",

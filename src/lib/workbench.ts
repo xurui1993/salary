@@ -341,7 +341,7 @@ export function inferDatasetSystemTag(datasetId: string, mode?: string): '风神
 }
 
 export interface GenerationReportCardMeta {
-  id: 'payment_binding' | 'abnormal_followup' | 'xiaoxiang_abnormal_followup' | 'abnormal_riders' | 'problem';
+  id: 'payment_binding' | 'abnormal_followup' | 'deduction_rebind' | 'xiaoxiang_abnormal_followup' | 'abnormal_riders' | 'problem';
   title: string;
   systems: ('风神' | '新蓝橙' | '小象灯塔' | '商翼')[];
   granularity: string;
@@ -364,6 +364,14 @@ export const GENERATION_REPORT_CARDS: GenerationReportCardMeta[] = [
     systems: ['风神', '新蓝橙'],
     granularity: '按城市 · 按月拆分',
     summary: '以支付绑定为基准，关联物资租用、月度UB账单、新蓝橙价格与骑手档案，定位异常待跟进名单。',
+    requiresCityAndDate: true,
+  },
+  {
+    id: 'deduction_rebind',
+    title: '扣款方案换绑情况',
+    systems: ['风神'],
+    granularity: '按城市 · 按月拆分',
+    summary: '按骑手数据明细（有效完成单 > 0）关联风神月度UB账单，统计扣款方案是否已换绑至202612及以后版本，输出城市/站点汇总与明细。',
     requiresCityAndDate: true,
   },
   {
@@ -1100,6 +1108,12 @@ const DATASET_CARD_META_MAP: Record<string, Omit<DatasetCardMeta, 'id'>> = {
     tone: 'monthly',
     desc: '以支付绑定为基准，关联物资、UB账单与新蓝橙价格档案，输出异常待跟进表',
   },
+  deduction_rebind: {
+    title: '扣款方案换绑情况',
+    scopeTag: '生成·按月',
+    tone: 'monthly',
+    desc: '按骑手数据明细关联风神月度UB账单，统计扣款方案是否已换绑至202612及以后版本，输出城市/站点汇总与明细',
+  },
   xiaoxiang_abnormal_followup: {
     title: '小象异常跟进',
     scopeTag: '生成·按月',
@@ -1822,7 +1836,7 @@ export const FENGSHEN_DATASET_CATEGORIES: FengshenDatasetCategoryDef[] = [
   { id: 'profile', label: '档案与物资', datasetIds: ['rider_info', 'goods_rent'] },
 ];
 
-const FENGSHEN_REPORT_ORDER = ['payment_binding', 'abnormal_followup', 'abnormal_riders', 'problem'];
+const FENGSHEN_REPORT_ORDER = ['payment_binding', 'abnormal_followup', 'deduction_rebind', 'abnormal_riders', 'problem'];
 
 export function sortFengshenDatasetsWithReportsLast<T extends { id: string }>(datasets: T[]): T[] {
   const reportIndex = new Map(FENGSHEN_REPORT_ORDER.map((id, index) => [id, index]));

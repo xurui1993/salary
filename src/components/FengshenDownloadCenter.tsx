@@ -204,6 +204,7 @@ const DATASET_LABELS: Record<string, string> = {
   receive_account: '风神绑定', rider_detail: '骑手详情', rider_info: '骑手信息导出', fraud: '欺诈单', problem: '问题单',
   payment_binding: '支付绑定（生成表）', goods_rent: '物资租用登记',
   abnormal_followup: '异常跟进骑手（生成表）',
+  deduction_rebind: '扣款方案换绑情况',
   abnormal_riders: '异常名单（生成表）',
 };
 const MONTHLY_DATASETS = new Set(['rider_monthly', 'receive_account']);

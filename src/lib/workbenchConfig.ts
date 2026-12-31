@@ -197,6 +197,7 @@ export const DATASET_CONFIG_CATALOG: DatasetCatalogItem[] = [
   // 风神/蓝橙专项成品生成项
   { id: 'payment_binding', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '生成·按月', defaultTitle: '支付绑定', defaultDesc: '自动关联风神收薪绑定与新蓝橙、发薪档案，输出支付绑定及多城汇总' },
   { id: 'abnormal_followup', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '生成·按月', defaultTitle: '异常跟进骑手', defaultDesc: '以支付绑定为基准，关联物资、UB账单与新蓝橙价格档案，输出异常跟进骑手待跟进表' },
+  { id: 'deduction_rebind', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '生成·按月', defaultTitle: '扣款方案换绑情况', defaultDesc: '按骑手数据明细关联风神月度UB账单，统计扣款方案是否已换绑至202612及以后版本，输出城市/站点汇总与明细' },
   { id: 'abnormal_riders', category: 'lanorange_mdr', categoryLabel: '蓝橙数据', scopeTag: '生成·全量', defaultTitle: '异常名单', defaultDesc: '固定全城全量汇总新蓝橙离职、请假与骑手档案（免选城市与月份）' },
 ];
 
