@@ -58,6 +58,7 @@ def _make_monthly_row(**overrides) -> dict:
         'site_name': '小象超市-万丰店-SZ0318',
         'transport_push_order_cnt': '1622',
         'transport_end_order_cnt': '1612',
+        'subscribe_partner_advance_arrive_order_cnt': '2',
         'supplier_overtime_order_cnt': '78',
         'supplier_serious_overtime_order_cnt': '39',
         'supplier_transport_ontime_rate': '0.950678',
@@ -157,6 +158,18 @@ class XiaoxiangPenaltyTest(unittest.TestCase):
                 self.assertEqual(ws_sum.cell(2, 17).value, -99.7)
                 self.assertEqual(ws_sum.cell(3, 17).value, -20.0)
                 self.assertEqual(ws_sum.cell(4, 17).value, -100.0)
+
+                ws_sum_ot = wb_sum['准时率']
+                self.assertEqual(
+                    [c.value for c in ws_sum_ot[1]],
+                    [
+                        '骑手ID', '骑手姓名', '站点名称', '推配送单量', '总单量',
+                        '合作商配送超时单量', '合作商预约单提前送达单量', '合作商配送准时率', '剔除编号',
+                    ],
+                )
+                self.assertEqual(ws_sum_ot.cell(2, 4).value, 1622)
+                self.assertEqual(ws_sum_ot.cell(2, 7).value, 2)
+                self.assertEqual(ws_sum_ot.cell(2, 9).value, 'ZSL2026123000001')
             finally:
                 wb_sum.close()
 
@@ -167,6 +180,19 @@ class XiaoxiangPenaltyTest(unittest.TestCase):
                 self.assertEqual(ws_dd.max_row, 2)
                 self.assertEqual(ws_dd.cell(2, 11).value, '合作商')
                 self.assertEqual(ws_dd.cell(1, 17).fill.start_color.rgb, 'FFFFFF00')
+
+                ws_det_ot = wb_det['准时率']
+                self.assertEqual(
+                    [c.value for c in ws_det_ot[1]],
+                    [
+                        '骑手ID', '骑手姓名', '站点名称', '推配送单量', '总单量',
+                        '合作商配送超时单量', '合作商预约单提前送达单量', '合作商配送准时率', '剔除编号',
+                        '是否剔除', '剔除原因',
+                    ],
+                )
+                ws_board = wb_det['剔除看板']
+                self.assertIn("COUNTIF('准时率'!$C:$C,$A3)", str(ws_board['O3'].value))
+                self.assertIn("COUNTIFS('准时率'!$C:$C,$A3,'准时率'!$J:$J,\"是\")", str(ws_board['V3'].value))
             finally:
                 wb_det.close()
 

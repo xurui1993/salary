@@ -86,33 +86,27 @@ OTHER_CATEGORY = '其他'
 ONTIME_SHEET_NAME = '准时率'
 BRUSH_DEDUCT_AMOUNT = Decimal('-20.00')
 
-# 准时率子表列（同步自月维度骑手分析，保留全部有效骑手，末尾新增唯一「剔除编号」）
+# 准时率子表精简 9 列（公式闭环：准时率 = 1 - (超时 + 预约提前送达) / 推配送单量；末尾含唯一「剔除编号」）
 ONTIME_COLUMNS = (
     ('rider_id', '骑手ID'),
     ('rider_name', '骑手姓名'),
     ('site_name', '站点名称'),
+    ('transport_push_order_cnt', '推配送单量'),
     ('transport_end_order_cnt', '总单量'),
     ('supplier_overtime_order_cnt', '合作商配送超时单量'),
-    ('supplier_serious_overtime_order_cnt', '合作商配送严重超时单量'),
+    ('subscribe_partner_advance_arrive_order_cnt', '合作商预约单提前送达单量'),
     ('supplier_transport_ontime_rate', '合作商配送准时率'),
-    ('supplier_serious_overtime_rate', '合作商配送严重超时率'),
-    ('supplier_illegal_point_finish_cnt', '合作商违规点送达单量'),
-    ('supplier_illegal_point_finish_rate', '合作商违规点送达率'),
-    ('fast_30min_delivery_order_rate', '30分钟送达率'),
     ('exclude_code', '剔除编号'),
 )
 _ONTIME_INT_KEYS = frozenset({
     'rider_id',
+    'transport_push_order_cnt',
     'transport_end_order_cnt',
     'supplier_overtime_order_cnt',
-    'supplier_serious_overtime_order_cnt',
-    'supplier_illegal_point_finish_cnt',
+    'subscribe_partner_advance_arrive_order_cnt',
 })
 _ONTIME_RATE_KEYS = frozenset({
     'supplier_transport_ontime_rate',
-    'supplier_serious_overtime_rate',
-    'supplier_illegal_point_finish_rate',
-    'fast_30min_delivery_order_rate',
 })
 
 # 分类扫描的原始文本字段（在删列前执行分类）
