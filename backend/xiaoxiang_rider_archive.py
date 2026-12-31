@@ -11,7 +11,9 @@ from pathlib import Path
 import json
 import os
 import re
+import tempfile
 import threading
+import time
 import uuid
 
 from openpyxl import Workbook
@@ -21,6 +23,7 @@ import requests
 
 import xiaoxiang_lighthouse
 from excel_styles import prepared_write_only_rows, style_applier
+from fengshen_auth import dpapi
 from fengshen_bill import BillCollectionError, column_width, display_width
 from xiaoxiang_board import DAILY_CENTER, DAILY_FONT, DAILY_HEADER_FILL
 from xiaoxiang_lighthouse import LighthouseError, SessionExpired
@@ -36,9 +39,14 @@ LIST_PAGE_LIMIT = 200
 LIST_FULL_LIMIT = 5000
 LIST_PAGE_GUARD = 50
 SENS_BATCH_LIMIT = 50
-RESIGN_LOOKBACK_DAYS = 60
+ACTIVE_SENS_WORKERS = 6
+RESIGN_LOOKBACK_DAYS = 90
 RESIGN_STATUS_RESIGNED = 100
-RESIGN_SENS_WORKERS = 6
+RESIGN_SENS_WORKERS = 14
+RESIGN_CACHE_ENTROPY = b'aegis-xiaoxiang-resigned-sens-v1'
+RESIGN_CACHE_TTL_DAYS = 180
+RESIGN_CACHE_LIMIT = 4 * 1024 * 1024
+_CACHE_LOCK = threading.Lock()
 _MIS_COOKIE = 'moa_token'
 _MIS_FIELD = re.compile(r'"mis"\s*:\s*"([^"]+)"')
 
@@ -215,21 +223,74 @@ def query_rider_rows(session, supplier_id=xiaoxiang_lighthouse.SUPPLIER_ID, oper
     return deduped
 
 
-def query_sens_infos(session, rider_ids, supplier_id=xiaoxiang_lighthouse.SUPPLIER_ID, operator=None):
-    """批量明文手机号与身份证号；平台单批上限 50 人。"""
+def _clone_session(session, referer=None):
+    """若为真实 requests.Session 则克隆独立实例用于并发线程；若为测试 Mock 则原样复用且不额外关闭。"""
+    if not isinstance(session, requests.Session):
+        return session, False
+    cloned = requests.Session()
+    cloned.headers.update(session.headers)
+    if referer:
+        cloned.headers['Referer'] = referer
+    for cookie in session.cookies:
+        cloned.cookies.set(cookie.name, cookie.value, domain=cookie.domain, path=cookie.path)
+    return cloned, True
+
+
+def query_sens_infos(session, rider_ids, supplier_id=xiaoxiang_lighthouse.SUPPLIER_ID,
+                     operator=None, cancelled=None):
+    """批量明文手机号与身份证号；平台单批上限 50 人，真实会话多批自动并发。"""
     operator = operator or ''
-    result = {}
-    for start in range(0, len(rider_ids), SENS_BATCH_LIMIT):
-        batch = rider_ids[start:start + SENS_BATCH_LIMIT]
+    batches = [rider_ids[start:start + SENS_BATCH_LIMIT]
+               for start in range(0, len(rider_ids), SENS_BATCH_LIMIT)]
+    if not batches:
+        return {}
+
+    def _fetch_batch(sess, batch):
+        if cancelled is not None and cancelled.is_set():
+            raise LighthouseError('骑手档案已取消')
         payload = {'sensRiderIds': batch, 'registerId': None, 'needMobile': True, 'needIdentityId': True,
                    'supplierId': str(supplier_id), 'checkSupplierAccess': True, 'operator': operator}
-        data = _api_post(session, SENS_PATH, payload, '骑手联系方式')
+        data = _api_post(sess, SENS_PATH, payload, '骑手联系方式')
         infos = data.get('riderSensInfos')
         if not isinstance(infos, list):
             raise LighthouseError('骑手联系方式数据结构无效，页面可能已改版；未发布文件')
-        for info in infos:
-            if isinstance(info, dict) and isinstance(info.get('id'), int):
-                result[info['id']] = info
+        return infos
+
+    result = {}
+    if len(batches) == 1 or not isinstance(session, requests.Session):
+        for batch in batches:
+            for info in _fetch_batch(session, batch):
+                if isinstance(info, dict) and isinstance(info.get('id'), int):
+                    result[info['id']] = info
+        return result
+
+    local = threading.local()
+    created = []
+    lock = threading.Lock()
+
+    def _worker_sess():
+        sess = getattr(local, 'session', None)
+        if sess is None:
+            sess, _ = _clone_session(session)
+            local.session = sess
+            with lock:
+                created.append(sess)
+        return sess
+
+    workers = max(1, min(ACTIVE_SENS_WORKERS, len(batches)))
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(_fetch_batch, _worker_sess(), batch) for batch in batches]
+            for fut in as_completed(futures):
+                for info in fut.result():
+                    if isinstance(info, dict) and isinstance(info.get('id'), int):
+                        result[info['id']] = info
+    finally:
+        for sess in created:
+            try:
+                sess.close()
+            except Exception:
+                pass
     return result
 
 
@@ -328,7 +389,11 @@ def _mask_matches(plaintext, masked):
 
 
 def _find_exact_apply_id(session, resign_row, supplier_id, operator):
-    """通过骑手录入列表精确匹配单据 ID：优先 mis 完全一致，次选姓名+打码身份证+打码手机完全一致。"""
+    """通过骑手录入列表精确匹配单据 ID：
+    1. mis 完全一致；
+    2. 姓名 + 打码身份证 + 打码手机 完全一致；
+    3. 姓名 + 18位打码身份证 完全一致（兼容入职后更换手机号场景，最终明文仍做掩码强校验）。
+    """
     name = str(resign_row.get('name') or '').strip()
     if not name:
         return None
@@ -369,6 +434,9 @@ def _find_exact_apply_id(session, resign_row, supplier_id, operator):
                 continue
             if isinstance(rec.get('id'), int):
                 return rec['id']
+        for rec in candidates:
+            if str(rec.get('identityId') or '').strip() == resign_masked_id and isinstance(rec.get('id'), int):
+                return rec['id']
 
     return None
 
@@ -397,60 +465,178 @@ def _query_single_resigned_sens(session, resign_row, supplier_id, operator):
     return result
 
 
+def resigned_sens_cache_file() -> Path:
+    """离职骑手明文加密缓存文件路径（与灯塔会话同目录，跟随工作区隔离）。"""
+    return xiaoxiang_lighthouse.session_file().with_name('xiaoxiang_resigned_sens_cache.dpapi')
+
+
+def load_resigned_sens_cache(path=None) -> dict:
+    """读取并解密离职骑手明文缓存；文件不存在或解密失败时安全返回空字典。"""
+    target = Path(path) if path is not None else resigned_sens_cache_file()
+    if not target.exists():
+        return {}
+    try:
+        if target.is_symlink() or target.stat().st_size > RESIGN_CACHE_LIMIT:
+            return {}
+        data = json.loads(dpapi(target.read_bytes(), decrypt=True, entropy=RESIGN_CACHE_ENTROPY))
+        if not isinstance(data, dict) or data.get('source') != 'xiaoxiang_resigned_sens_v1':
+            return {}
+        entries = data.get('entries')
+        return entries if isinstance(entries, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_resigned_sens_cache(entries: dict, path=None) -> bool:
+    """将离职骑手明文缓存用 DPAPI 加密后原子落盘（自动清理超期条目）。"""
+    target = Path(path) if path is not None else resigned_sens_cache_file()
+    cutoff = int(time.time()) - RESIGN_CACHE_TTL_DAYS * 86400
+    pruned = {
+        k: v for k, v in entries.items()
+        if isinstance(v, dict) and (v.get('ts') or 0) >= cutoff and _is_clear_text(v.get('id'))
+    }
+    payload = json.dumps(
+        {'source': 'xiaoxiang_resigned_sens_v1', 'entries': pruned},
+        ensure_ascii=True, separators=(',', ':'),
+    ).encode('utf-8')
+    if len(payload) > RESIGN_CACHE_LIMIT:
+        return False
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=target.parent, suffix='.encrypted.part', delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(dpapi(payload, entropy=RESIGN_CACHE_ENTROPY))
+        os.replace(temporary, target)
+        return True
+    except Exception:
+        return False
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def _cache_entry_matches(entry, resign_row):
+    """校验缓存条目与当前离职记录的打码身份证及手机号是否一致。"""
+    if not isinstance(entry, dict):
+        return None
+    rmask_id = str(resign_row.get('identityId') or '').strip()
+    rmask_mob = str(resign_row.get('mobile') or '').strip()
+    clear_id = str(entry.get('id') or '').strip()
+    clear_mob = str(entry.get('mob') or '').strip()
+    if entry.get('mi') != rmask_id or not _mask_matches(clear_id, rmask_id):
+        return None
+    if rmask_mob and entry.get('mm') != rmask_mob:
+        return None
+    out = {'identityId': clear_id}
+    if clear_mob and _mask_matches(clear_mob, rmask_mob):
+        out['mobile'] = clear_mob
+    return out
+
+
 def query_resigned_sens_infos(state, resign_rows, supplier_id=xiaoxiang_lighthouse.SUPPLIER_ID,
-                              operator=None, cancelled=None, session=None):
-    """并发补查离职骑手明文身份证与手机号；拿不到明文时不回退打码值。"""
+                              operator=None, cancelled=None, session=None,
+                              use_cache=None, cache_path=None):
+    """并发补查离职骑手明文身份证与手机号；优先命中本地 DPAPI 加密缓存，拿不到明文时不回退打码值。"""
     operator = operator or ''
     total = len(resign_rows)
     if total == 0:
-        return {}, {'total': 0, 'resolved_id': 0, 'missing_id': 0, 'resolved_mobile': 0}
+        return {}, {'total': 0, 'resolved_id': 0, 'missing_id': 0, 'resolved_mobile': 0,
+                    'cache_hits': 0, 'fetched': 0}
+
+    enable_cache = (session is None) if use_cache is None else bool(use_cache)
+    cache_entries = {}
+    if enable_cache:
+        with _CACHE_LOCK:
+            cache_entries = load_resigned_sens_cache(cache_path)
 
     results = {}
-    if session is not None:
-        for row in resign_rows:
-            if cancelled is not None and cancelled.is_set():
-                raise LighthouseError('骑手档案已取消')
-            rid = row.get('riderId')
-            if isinstance(rid, int):
-                results[rid] = _query_single_resigned_sens(session, row, supplier_id, operator)
-    else:
-        local = threading.local()
-        created_sessions = []
-        sessions_lock = threading.Lock()
+    to_fetch = []
+    cache_hits = 0
+    now_ts = int(time.time())
+    for row in resign_rows:
+        rid = row.get('riderId')
+        if not isinstance(rid, int):
+            continue
+        if enable_cache:
+            ckey = '{}:{}'.format(supplier_id, rid)
+            hit = _cache_entry_matches(cache_entries.get(ckey), row)
+            if hit is not None:
+                results[rid] = hit
+                cache_entries[ckey]['ts'] = now_ts
+                cache_hits += 1
+                continue
+        to_fetch.append(row)
 
-        def _worker_session():
-            sess = getattr(local, 'session', None)
-            if sess is None:
-                sess = xiaoxiang_lighthouse.session_from_state(state)
-                sess.headers.update({'Origin': xiaoxiang_lighthouse.BASE,
-                                     'Referer': xiaoxiang_lighthouse.BASE + '/riders/riderApply.html'})
-                local.session = sess
-                with sessions_lock:
-                    created_sessions.append(sess)
-            return sess
+    newly_fetched = {}
+    if to_fetch:
+        if session is not None:
+            for row in to_fetch:
+                if cancelled is not None and cancelled.is_set():
+                    raise LighthouseError('骑手档案已取消')
+                rid = row.get('riderId')
+                if isinstance(rid, int):
+                    info = _query_single_resigned_sens(session, row, supplier_id, operator)
+                    results[rid] = info
+                    newly_fetched[rid] = (row, info)
+        else:
+            local = threading.local()
+            created_sessions = []
+            sessions_lock = threading.Lock()
 
-        def _task(row):
-            if cancelled is not None and cancelled.is_set():
-                raise LighthouseError('骑手档案已取消')
-            rid = row.get('riderId')
-            if not isinstance(rid, int):
-                return None, {}
-            return rid, _query_single_resigned_sens(_worker_session(), row, supplier_id, operator)
+            def _worker_session():
+                sess = getattr(local, 'session', None)
+                if sess is None:
+                    sess = xiaoxiang_lighthouse.session_from_state(state)
+                    sess.headers.update({'Origin': xiaoxiang_lighthouse.BASE,
+                                         'Referer': xiaoxiang_lighthouse.BASE + '/riders/riderApply.html'})
+                    local.session = sess
+                    with sessions_lock:
+                        created_sessions.append(sess)
+                return sess
 
-        workers = max(1, min(RESIGN_SENS_WORKERS, total))
-        try:
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                futures = [pool.submit(_task, row) for row in resign_rows]
-                for fut in as_completed(futures):
-                    rid, info = fut.result()
-                    if rid is not None:
-                        results[rid] = info
-        finally:
-            for sess in created_sessions:
-                try:
-                    sess.close()
-                except Exception:
-                    pass
+            def _task(row):
+                if cancelled is not None and cancelled.is_set():
+                    raise LighthouseError('骑手档案已取消')
+                rid = row.get('riderId')
+                if not isinstance(rid, int):
+                    return None, row, {}
+                return rid, row, _query_single_resigned_sens(_worker_session(), row, supplier_id, operator)
+
+            workers = max(1, min(RESIGN_SENS_WORKERS, len(to_fetch)))
+            try:
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    futures = [pool.submit(_task, row) for row in to_fetch]
+                    for fut in as_completed(futures):
+                        rid, row, info = fut.result()
+                        if rid is not None:
+                            results[rid] = info
+                            newly_fetched[rid] = (row, info)
+            finally:
+                for sess in created_sessions:
+                    try:
+                        sess.close()
+                    except Exception:
+                        pass
+
+    if enable_cache and (newly_fetched or cache_hits):
+        dirty = False
+        for rid, (row, info) in newly_fetched.items():
+            if _is_clear_text(info.get('identityId')):
+                ckey = '{}:{}'.format(supplier_id, rid)
+                cache_entries[ckey] = {
+                    'mi': str(row.get('identityId') or '').strip(),
+                    'mm': str(row.get('mobile') or '').strip(),
+                    'id': info['identityId'],
+                    'mob': info.get('mobile') or '',
+                    'ts': now_ts,
+                }
+                dirty = True
+        if dirty:
+            with _CACHE_LOCK:
+                merged = load_resigned_sens_cache(cache_path)
+                merged.update(cache_entries)
+                save_resigned_sens_cache(merged, cache_path)
 
     resolved_id = sum(1 for v in results.values() if v.get('identityId'))
     resolved_mobile = sum(1 for v in results.values() if v.get('mobile'))
@@ -459,6 +645,8 @@ def query_resigned_sens_infos(state, resign_rows, supplier_id=xiaoxiang_lighthou
         'resolved_id': resolved_id,
         'missing_id': total - resolved_id,
         'resolved_mobile': resolved_mobile,
+        'cache_hits': cache_hits,
+        'fetched': len(to_fetch),
     }
     return results, stats
 
@@ -670,24 +858,50 @@ def generate_rider_archive(directory, log=None, cancelled=None,
                             'Referer': xiaoxiang_lighthouse.BASE + '/riders/list.html'})
     log('[下载] 正在查询小象灯塔{}（全部站点在职 + 近{}天已离职快照）'.format(title, RESIGN_LOOKBACK_DAYS))
     try:
-        rows = query_rider_rows(session, supplier_id, operator)
-        log('[进度] 在职骑手 {} 人'.format(len(rows)))
-        attr_names = query_attr_names(session, supplier_id, operator)
-        ids = [row['id'] for row in rows if isinstance(row.get('id'), int)]
-        sens = query_sens_infos(session, ids, supplier_id, operator)
-        log('[进度] 在职明文联系方式 {} 人'.format(len(sens)))
+        # 阶段 1：并行拉取在职列表、近 N 天离职列表、人员属性字典
+        def _fetch_resigned():
+            sub_sess, owned = _clone_session(session, xiaoxiang_lighthouse.BASE + '/riders/resign.html')
+            try:
+                return query_resigned_rows(sub_sess, supplier_id, operator, lookback_days=RESIGN_LOOKBACK_DAYS)
+            finally:
+                if owned:
+                    sub_sess.close()
 
+        def _fetch_attrs():
+            sub_sess, owned = _clone_session(session)
+            try:
+                return query_attr_names(sub_sess, supplier_id, operator)
+            finally:
+                if owned:
+                    sub_sess.close()
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f_active = pool.submit(query_rider_rows, session, supplier_id, operator)
+            f_resigned = pool.submit(_fetch_resigned)
+            f_attrs = pool.submit(_fetch_attrs)
+            rows = f_active.result()
+            resigned_unique, resigned_total_raw = f_resigned.result()
+            attr_names = f_attrs.result()
+
+        log('[进度] 在职骑手 {} 人'.format(len(rows)))
+        ids = [row['id'] for row in rows if isinstance(row.get('id'), int)]
         active_ids = set(ids)
-        resigned_unique, resigned_total_raw = query_resigned_rows(
-            session, supplier_id, operator, lookback_days=RESIGN_LOOKBACK_DAYS
-        )
         resigned_to_resolve = [r for r in resigned_unique if r.get('riderId') not in active_ids]
-        resigned_sens, resign_stats = query_resigned_sens_infos(
-            state, resigned_to_resolve, supplier_id, operator, cancelled=cancelled
-        )
-        log('[进度] 近{}天已离职记录 {} 条（去重 {} 人，剔除重入职后需补查 {} 人，明文身份证成功 {} 人，缺失 {} 人）'.format(
+
+        # 阶段 2：并行拉取在职明文联系方式与离职明文联系方式（离职优先命中 DPAPI 加密缓存）
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_sens = pool.submit(query_sens_infos, session, ids, supplier_id, operator)
+            f_resigned_sens = pool.submit(
+                query_resigned_sens_infos, state, resigned_to_resolve, supplier_id, operator, cancelled
+            )
+            sens = f_sens.result()
+            resigned_sens, resign_stats = f_resigned_sens.result()
+
+        log('[进度] 在职明文联系方式 {} 人'.format(len(sens)))
+        log('[进度] 近{}天已离职记录 {} 条（去重 {} 人，剔除重入职后需补查 {} 人，缓存命中 {} 人，联网补查 {} 人，明文身份证成功 {} 人，缺失 {} 人）'.format(
             RESIGN_LOOKBACK_DAYS, resigned_total_raw, len(resigned_unique),
-            resign_stats['total'], resign_stats['resolved_id'], resign_stats['missing_id']
+            resign_stats['total'], resign_stats.get('cache_hits', 0), resign_stats.get('fetched', 0),
+            resign_stats['resolved_id'], resign_stats['missing_id']
         ))
     except SessionExpired:
         from xiaoxiang_source_auth import AUTH

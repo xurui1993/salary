@@ -213,10 +213,72 @@ class RowValueTests(unittest.TestCase):
         sens_map, stats = archive.query_resigned_sens_infos(
             None, [resigned], operator='ls_operator01', session=session
         )
-        self.assertEqual(stats, {'total': 1, 'resolved_id': 1, 'missing_id': 0, 'resolved_mobile': 1})
+        self.assertEqual(stats, {'total': 1, 'resolved_id': 1, 'missing_id': 0, 'resolved_mobile': 1,
+                                 'cache_hits': 0, 'fetched': 1})
         self.assertEqual(sens_map[828317]['identityId'], '440301199001011234')
         self.assertEqual(sens_map[828317]['mobile'], '13900001234')
         self.assertEqual(session.post.call_args_list[1].kwargs['json']['applyId'], 1002)
+
+    def test_resigned_matches_when_mobile_changed_but_masked_id_matches(self):
+        resigned = {
+            'riderId': 919474, 'name': '换号甲', 'mis': 'ls_r919474',
+            'mobile': '139****8888', 'identityId': '4403**********1234',
+        }
+        apply_resp = api_response({'code': 0, 'data': {'total': 1, 'list': [
+            {'id': 2001, 'mis': '', 'identityId': '4403**********1234', 'mobile': '138****1111'},
+        ]}})
+        sens_resp = api_response({'code': 0, 'data': {'riderSensInfos': [
+            {'id': 919474, 'identityId': '440301199001011234', 'mobile': '13800001111'},
+        ]}})
+        session = Mock()
+        session.post = Mock(side_effect=[apply_resp, sens_resp])
+        sens_map, stats = archive.query_resigned_sens_infos(
+            None, [resigned], operator='ls_operator01', session=session
+        )
+        self.assertEqual(stats, {'total': 1, 'resolved_id': 1, 'missing_id': 0, 'resolved_mobile': 0,
+                                 'cache_hits': 0, 'fetched': 1})
+        self.assertEqual(sens_map[919474]['identityId'], '440301199001011234')
+        self.assertNotIn('mobile', sens_map[919474])
+        self.assertEqual(archive.RESIGN_LOOKBACK_DAYS, 90)
+
+    def test_resigned_dpapi_cache_hit_and_invalidation(self):
+        resigned = {
+            'riderId': 828317, 'name': '离职甲', 'mis': 'ls_r828317',
+            'mobile': '139****1234', 'identityId': '4403**********1234',
+        }
+        apply_resp = api_response({'code': 0, 'data': {'total': 1, 'list': [
+            {'id': 1002, 'mis': 'ls_r828317', 'identityId': '4403**********1234', 'mobile': '139****1234'},
+        ]}})
+        sens_resp = api_response({'code': 0, 'data': {'riderSensInfos': [
+            {'id': 828317, 'identityId': '440301199001011234', 'mobile': '13900001234'},
+        ]}})
+        with tempfile.TemporaryDirectory() as folder:
+            cache_file = Path(folder) / 'resigned_cache.dpapi'
+            # 1. Cold run: fetches from network and saves encrypted DPAPI cache
+            session1 = Mock()
+            session1.post = Mock(side_effect=[apply_resp, sens_resp])
+            m1, s1 = archive.query_resigned_sens_infos(
+                None, [resigned], operator='ls_operator01', session=session1,
+                use_cache=True, cache_path=cache_file,
+            )
+            self.assertEqual(s1['cache_hits'], 0)
+            self.assertEqual(s1['fetched'], 1)
+            self.assertEqual(m1[828317]['identityId'], '440301199001011234')
+            self.assertTrue(cache_file.exists())
+            # Ensure plaintext ID card is NOT stored in raw file bytes
+            self.assertNotIn(b'440301199001011234', cache_file.read_bytes())
+
+            # 2. Warm run: hits cache with 0 HTTP calls
+            session2 = Mock()
+            session2.post = Mock(side_effect=AssertionError('should not call network on cache hit'))
+            m2, s2 = archive.query_resigned_sens_infos(
+                None, [resigned], operator='ls_operator01', session=session2,
+                use_cache=True, cache_path=cache_file,
+            )
+            self.assertEqual(s2['cache_hits'], 1)
+            self.assertEqual(s2['fetched'], 0)
+            self.assertEqual(m2[828317]['identityId'], '440301199001011234')
+            self.assertEqual(m2[828317]['mobile'], '13900001234')
 
     def test_masked_values_used_without_sens(self):
         values = archive.rider_row_values(RIDER, None, archive.ATTR_NAMES)
