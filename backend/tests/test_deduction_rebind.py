@@ -153,13 +153,15 @@ class DeductionRebindTests(unittest.TestCase):
             self.assertEqual(cs['rebound_riders'], 3)
             self.assertEqual(cs['unrebound_riders'], 2)
             self.assertEqual(cs['unrebound_orders'], 50)
-            # 绑定状态互斥守恒：生效中(2) + 待生效(1) + 待确认(1) + 未绑定(1) == 5
-            self.assertEqual(cs['bind_effective'], 2)
-            self.assertEqual(cs['bind_wait_effective'], 1)
-            self.assertEqual(cs['bind_wait_confirm'], 1)
-            self.assertEqual(cs['bind_unbound'], 1)
+            # 换绑状态分布互斥守恒：已换绑-生效中(1) + 已换绑-待生效(2) + 已换绑-未确认(1) + 未换绑(1) == 5
+            self.assertEqual(cs['rebind_effective'], 1)
+            self.assertEqual(cs['rebind_wait_effective'], 2)
+            self.assertEqual(cs['rebind_unconfirmed'], 1)
+            self.assertEqual(cs['rebind_unrebound'], 1)
+            self.assertEqual(cs['rebind_effective'] + cs['rebind_wait_effective'], cs['rebound_riders'])
+            self.assertEqual(cs['rebind_unconfirmed'] + cs['rebind_unrebound'], cs['unrebound_riders'])
             self.assertEqual(
-                cs['bind_effective'] + cs['bind_wait_effective'] + cs['bind_wait_confirm'] + cs['bind_unbound'],
+                cs['rebind_effective'] + cs['rebind_wait_effective'] + cs['rebind_unconfirmed'] + cs['rebind_unrebound'],
                 cs['total_riders'],
             )
 
@@ -168,23 +170,27 @@ class DeductionRebindTests(unittest.TestCase):
             self.assertEqual(wb_sanya.sheetnames, [
                 SUMMARY_SHEET_TITLE, DETAIL_SHEET_TITLE, RAW_BINDING_SHEET_TITLE,
             ])
-            # 校验分析表第 1 行合并表头全部完整
+            # 校验分析表第 1-2 行合并表头与换绑状态列完全同步
             ws_ana = wb_sanya[SUMMARY_SHEET_TITLE]
             self.assertEqual(ws_ana.cell(1, 1).value, '城市')
             self.assertEqual(ws_ana.cell(1, 2).value, '站点')
             self.assertEqual(ws_ana.cell(1, 3).value, '12月总人数')
             self.assertEqual(ws_ana.cell(1, 4).value, '扣款方案换绑情况（生效中/待生效>=202612）')
-            self.assertEqual(ws_ana.cell(1, 8).value, '绑定状态分布')
+            self.assertEqual(ws_ana.cell(1, 8).value, '换绑状态分布')
+            self.assertEqual(
+                [ws_ana.cell(2, c).value for c in range(8, 12)],
+                [STATUS_REBOUND_EFFECTIVE, STATUS_REBOUND_WAIT_EFFECTIVE, STATUS_REBOUND_UNCONFIRMED, STATUS_UNREBOUND],
+            )
             # 校验汇总行（第 4 行）
             self.assertEqual(ws_ana.cell(4, 1).value, '汇总')
             self.assertEqual(ws_ana.cell(4, 3).value, 5)
             self.assertEqual(ws_ana.cell(4, 3).number_format, '0')
             self.assertEqual(ws_ana.cell(4, 4).value, 3)   # 已换绑人数（含生效中+待生效）
             self.assertEqual(ws_ana.cell(4, 6).value, 2)   # 未换绑人数（含未确认+未换绑）
-            self.assertEqual(ws_ana.cell(4, 8).value, 2)   # 生效中人数
-            self.assertEqual(ws_ana.cell(4, 9).value, 1)   # 待生效人数
-            self.assertEqual(ws_ana.cell(4, 10).value, 1)  # 待确认人数
-            self.assertEqual(ws_ana.cell(4, 11).value, 1)  # 未绑定人数
+            self.assertEqual(ws_ana.cell(4, 8).value, 1)   # 已换绑-生效中
+            self.assertEqual(ws_ana.cell(4, 9).value, 2)   # 已换绑-待生效
+            self.assertEqual(ws_ana.cell(4, 10).value, 1)  # 已换绑-未确认
+            self.assertEqual(ws_ana.cell(4, 11).value, 1)  # 未换绑
 
             # 校验明细表 4 种换绑状态及真实数值/日期类型转换
             ws_det = wb_sanya[DETAIL_SHEET_TITLE]
@@ -235,16 +241,16 @@ class DeductionRebindTests(unittest.TestCase):
             ws_sum = wb_sum[SUMMARY_SHEET_TITLE]
             self.assertEqual(ws_sum.cell(1, 2).value, '站点')
             self.assertEqual(ws_sum.cell(1, 4).value, '扣款方案换绑情况（生效中/待生效>=202612）')
-            self.assertEqual(ws_sum.cell(1, 8).value, '绑定状态分布')
+            self.assertEqual(ws_sum.cell(1, 8).value, '换绑状态分布')
             # 行 1-2 表头，行 3 三亚，行 4 宁波，行 5 汇总
             self.assertEqual(ws_sum.cell(5, 1).value, '汇总')
             self.assertEqual(ws_sum.cell(5, 3).value, 6)    # 总人数
             self.assertEqual(ws_sum.cell(5, 4).value, 4)    # 已换绑（三亚3 + 宁波1）
             self.assertEqual(ws_sum.cell(5, 6).value, 2)    # 未换绑（三亚2，含1名未确认）
-            self.assertEqual(ws_sum.cell(5, 8).value, 3)    # 生效中
-            self.assertEqual(ws_sum.cell(5, 9).value, 1)    # 待生效
-            self.assertEqual(ws_sum.cell(5, 10).value, 1)   # 待确认
-            self.assertEqual(ws_sum.cell(5, 11).value, 1)   # 未绑定
+            self.assertEqual(ws_sum.cell(5, 8).value, 2)    # 已换绑-生效中（三亚1 + 宁波1）
+            self.assertEqual(ws_sum.cell(5, 9).value, 2)    # 已换绑-待生效（三亚2）
+            self.assertEqual(ws_sum.cell(5, 10).value, 1)   # 已换绑-未确认（三亚1）
+            self.assertEqual(ws_sum.cell(5, 11).value, 1)   # 未换绑（三亚1）
             # 合并后的原始底表仅保留薪资方案绑定（不再含风神UB账单）
             self.assertEqual(wb_sum[RAW_BINDING_SHEET_TITLE].max_row, 7)  # 1 表头 + 5 + 1
             wb_sum.close()

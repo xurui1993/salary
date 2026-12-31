@@ -50,13 +50,13 @@ DETAIL_HEADERS = [
 # 异常跟进表风格：两行分组合并表头（11 列：A-K）
 # A1:A2 城市, B1:B2 站点 (黄)
 # C1:C2 {M}月总人数 (绿)
-# D1:G1 扣款方案换绑情况（生效中>=202612） (黄): 已换绑人数, 已换绑占比, 未换绑人数, 未换绑占比
-# H1:K1 绑定状态分布 (橙): 生效中人数, 待生效人数, 待确认人数, 未绑定人数
+# D1:G1 扣款方案换绑情况（生效中/待生效>=202612） (黄): 已换绑人数, 已换绑占比, 未换绑人数, 未换绑占比
+# H1:K1 换绑状态分布 (橙): 已换绑-生效中, 已换绑-待生效, 已换绑-未确认, 未换绑
 ANALYSIS_DATA_COLUMNS = 11
 ANALYSIS_SUB_HEADERS = (
     '已换绑人数', '已换绑占比',
     '未换绑人数', '未换绑占比',
-    '生效中人数', '待生效人数', '待确认人数', '未绑定人数',
+    STATUS_REBOUND_EFFECTIVE, STATUS_REBOUND_WAIT_EFFECTIVE, STATUS_REBOUND_UNCONFIRMED, STATUS_UNREBOUND,
 )
 ANALYSIS_HEADER_FILLS = (
     ((0, 1), '#FFFF00'),
@@ -613,21 +613,21 @@ def _empty_bucket():
         'rebound_riders': 0,
         'unrebound_riders': 0,
         'unrebound_orders': 0,
-        'bind_effective': 0,
-        'bind_wait_effective': 0,
-        'bind_wait_confirm': 0,
-        'bind_unbound': 0,
+        'rebind_effective': 0,
+        'rebind_wait_effective': 0,
+        'rebind_unconfirmed': 0,
+        'rebind_unrebound': 0,
     }
 
 
 def _aggregate_stats(detail_rows, city):
-    """汇总城市级统计与团队/站点级统计（严格满足互斥总人数守恒）。"""
+    """汇总城市级统计与团队/站点级统计（严格满足换绑状态 4 列互斥守恒）。"""
     city_bucket = _empty_bucket()
     station_buckets = {}
     for row in detail_rows:
         orders = int(row['total_orders'])
-        is_ok = row['rebind_status'] in REBOUND_COUNTED_STATUSES
-        b_status = row['bind_status']
+        r_status = row['rebind_status']
+        is_ok = r_status in REBOUND_COUNTED_STATUSES
         for bucket in (city_bucket, station_buckets.setdefault(row['team_name'], _empty_bucket())):
             bucket['total_riders'] += 1
             bucket['total_orders'] += orders
@@ -636,14 +636,14 @@ def _aggregate_stats(detail_rows, city):
             else:
                 bucket['unrebound_riders'] += 1
                 bucket['unrebound_orders'] += orders
-            if b_status == BIND_EFFECTIVE:
-                bucket['bind_effective'] += 1
-            elif b_status == BIND_WAIT_EFFECTIVE:
-                bucket['bind_wait_effective'] += 1
-            elif b_status == BIND_WAIT_CONFIRM:
-                bucket['bind_wait_confirm'] += 1
+            if r_status == STATUS_REBOUND_EFFECTIVE:
+                bucket['rebind_effective'] += 1
+            elif r_status == STATUS_REBOUND_WAIT_EFFECTIVE:
+                bucket['rebind_wait_effective'] += 1
+            elif r_status == STATUS_REBOUND_UNCONFIRMED:
+                bucket['rebind_unconfirmed'] += 1
             else:
-                bucket['bind_unbound'] += 1
+                bucket['rebind_unrebound'] += 1
 
     city_summary = {'city': city, **city_bucket}
     station_rows = [
@@ -765,7 +765,7 @@ def _write_summary_sheet(book, formats, city_summaries, station_rows, month):
     ws.merge_range(0, 1, 1, 1, '站点', hdr[1])
     ws.merge_range(0, 2, 1, 2, f'{month_label}总人数', hdr[2])
     ws.merge_range(0, 3, 0, 6, '扣款方案换绑情况（生效中/待生效>=202612）', hdr[3])
-    ws.merge_range(0, 7, 0, 10, '绑定状态分布', hdr[7])
+    ws.merge_range(0, 7, 0, 10, '换绑状态分布', hdr[7])
 
     for offset, title in enumerate(ANALYSIS_SUB_HEADERS):
         col = 3 + offset
@@ -795,10 +795,10 @@ def _write_summary_sheet(book, formats, city_summaries, station_rows, month):
         ws.write_number(r_idx, 4, _ratio(rebound_r, total_r), pct_f)
         ws.write_number(r_idx, 5, unrebound_r, int_f)
         ws.write_number(r_idx, 6, _ratio(unrebound_r, total_r), pct_f)
-        ws.write_number(r_idx, 7, int(bucket['bind_effective']), int_f)
-        ws.write_number(r_idx, 8, int(bucket['bind_wait_effective']), int_f)
-        ws.write_number(r_idx, 9, int(bucket['bind_wait_confirm']), int_f)
-        ws.write_number(r_idx, 10, int(bucket['bind_unbound']), int_f)
+        ws.write_number(r_idx, 7, int(bucket['rebind_effective']), int_f)
+        ws.write_number(r_idx, 8, int(bucket['rebind_wait_effective']), int_f)
+        ws.write_number(r_idx, 9, int(bucket['rebind_unconfirmed']), int_f)
+        ws.write_number(r_idx, 10, int(bucket['rebind_unrebound']), int_f)
 
     totals = _empty_bucket()
     cur_row = 2
@@ -962,9 +962,9 @@ def generate_deduction_rebind(detail_file, ub_file, city, month, start, end, out
     report(
         f"[扣款方案换绑] {city} · {month}：总人数 {city_summary['total_riders']}、"
         f"总单量 {city_summary['total_orders']}、已换绑 {city_summary['rebound_riders']}、"
-        f"未换绑 {city_summary['unrebound_riders']}（生效中 {city_summary['bind_effective']} / "
-        f"待生效 {city_summary['bind_wait_effective']} / 待确认 {city_summary['bind_wait_confirm']} / "
-        f"未绑定 {city_summary['bind_unbound']}）"
+        f"未换绑 {city_summary['unrebound_riders']}（已换绑-生效中 {city_summary['rebind_effective']} / "
+        f"已换绑-待生效 {city_summary['rebind_wait_effective']} / 已换绑-未确认 {city_summary['rebind_unconfirmed']} / "
+        f"未换绑 {city_summary['rebind_unrebound']}）"
     )
     return target, stats
 
