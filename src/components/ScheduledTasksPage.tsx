@@ -31,6 +31,7 @@ export interface ScheduledJob {
   city_mode: 'all' | 'custom';
   cities: string[];
   datasets: string[];
+  followup_mode?: 'fulltime' | 'parttime';
   catch_up_missed: boolean;
   last_run_period: string;
   last_run_at: string;
@@ -130,6 +131,7 @@ interface JobFormDraft {
   city_mode: 'all' | 'custom';
   cities: string[];
   datasets: string[];
+  followup_mode: 'fulltime' | 'parttime';
   catch_up_missed: boolean;
 }
 
@@ -145,6 +147,7 @@ const EMPTY_DRAFT: JobFormDraft = {
   city_mode: 'all',
   cities: [],
   datasets: ['problem', 'payment_binding', 'abnormal_followup'],
+  followup_mode: 'fulltime',
   catch_up_missed: true,
 };
 
@@ -239,6 +242,7 @@ export function ScheduledTasksPage({
       city_mode: job.city_mode,
       cities: [...job.cities],
       datasets: [...job.datasets],
+      followup_mode: job.followup_mode === 'parttime' ? 'parttime' : 'fulltime',
       catch_up_missed: job.catch_up_missed,
     });
     setModalOpen(true);
@@ -980,6 +984,30 @@ export function ScheduledTasksPage({
                     ))}
                   </div>
                 </div>
+
+                {draft.datasets.includes('abnormal_followup') && (
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <span className="font-medium text-[var(--wbx-text-secondary)]">异常跟进分析模式</span>
+                    <div className="flex flex-wrap items-center gap-4">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="radio"
+                          checked={draft.followup_mode === 'fulltime'}
+                          onChange={() => setDraft(prev => ({ ...prev, followup_mode: 'fulltime' }))}
+                        />
+                        <span>全职（完整异常跟进，采集全部 5 项关联资料）</span>
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="radio"
+                          checked={draft.followup_mode === 'parttime'}
+                          onChange={() => setDraft(prev => ({ ...prev, followup_mode: 'parttime' }))}
+                        />
+                        <span>兼职（仅分析发薪未绑与兼职无单价，不下载 UB 账单与物资租用）</span>
+                      </label>
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center gap-5 sm:col-span-2 pt-1">
                   <label className="inline-flex items-center gap-1.5 cursor-pointer text-[var(--wbx-text-secondary)]">

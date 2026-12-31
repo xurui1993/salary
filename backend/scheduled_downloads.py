@@ -272,6 +272,7 @@ def _connect(db_path: Path | None = None):
                     city_mode TEXT NOT NULL DEFAULT 'all',
                     cities_json TEXT NOT NULL DEFAULT '[]',
                     datasets_json TEXT NOT NULL DEFAULT '[]',
+                    followup_mode TEXT NOT NULL DEFAULT 'fulltime',
                     catch_up_missed INTEGER NOT NULL DEFAULT 1,
                     owner TEXT NOT NULL DEFAULT '',
                     last_run_period TEXT NOT NULL DEFAULT '',
@@ -319,6 +320,9 @@ def _connect(db_path: Path | None = None):
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_hist_backup_lookup ON historical_backups(city, month, dataset, created_at DESC)"
             )
+            cols = {r['name'] for r in conn.execute("PRAGMA table_info(scheduled_jobs)").fetchall()}
+            if 'followup_mode' not in cols:
+                conn.execute("ALTER TABLE scheduled_jobs ADD COLUMN followup_mode TEXT NOT NULL DEFAULT 'fulltime'")
             yield conn
     finally:
         conn.close()
@@ -339,6 +343,7 @@ def _row_to_job(row: sqlite3.Row, now_sh: dt.datetime | None = None) -> dict:
         'city_mode': row['city_mode'],
         'cities': json.loads(row['cities_json'] or '[]'),
         'datasets': json.loads(row['datasets_json'] or '[]'),
+        'followup_mode': (row['followup_mode'] if 'followup_mode' in row.keys() and row['followup_mode'] else 'fulltime'),
         'catch_up_missed': bool(row['catch_up_missed']),
         'owner': row['owner'],
         'last_run_period': row['last_run_period'],
@@ -469,6 +474,8 @@ def _validate_job_payload(payload: dict) -> dict:
     datasets = list(dict.fromkeys(datasets))
     if not datasets:
         raise ValueError('请至少选择 1 项需要定时采集的资料')
+    from abnormal_followup import normalize_followup_mode
+    followup_mode = normalize_followup_mode(payload.get('followup_mode'))
     return {
         'name': name,
         'description': description,
@@ -481,6 +488,7 @@ def _validate_job_payload(payload: dict) -> dict:
         'city_mode': city_mode,
         'cities': cities,
         'datasets': datasets,
+        'followup_mode': followup_mode,
         'catch_up_missed': bool(payload.get('catch_up_missed', True)),
     }
 
@@ -495,9 +503,9 @@ def create_job(payload: dict, owner: str = '', db_path: Path | None = None) -> d
             """INSERT INTO scheduled_jobs (
                 id, preset_key, name, description, enabled, schedule_type,
                 day_of_month, day_of_week, run_time, period_mode, city_mode,
-                cities_json, datasets_json, catch_up_missed, owner,
+                cities_json, datasets_json, followup_mode, catch_up_missed, owner,
                 created_at, updated_at
-            ) VALUES (?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            ) VALUES (?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 job_id,
                 clean['name'],
@@ -511,6 +519,7 @@ def create_job(payload: dict, owner: str = '', db_path: Path | None = None) -> d
                 clean['city_mode'],
                 json.dumps(clean['cities'], ensure_ascii=False),
                 json.dumps(clean['datasets'], ensure_ascii=False),
+                clean['followup_mode'],
                 int(clean['catch_up_missed']),
                 owner,
                 now_iso,
@@ -533,7 +542,7 @@ def update_job(job_id: str, payload: dict, owner: str = '', db_path: Path | None
                 name = ?, description = ?, enabled = ?, schedule_type = ?,
                 day_of_month = ?, day_of_week = ?, run_time = ?, period_mode = ?,
                 city_mode = ?, cities_json = ?, datasets_json = ?,
-                catch_up_missed = ?, owner = COALESCE(NULLIF(?, ''), owner),
+                followup_mode = ?, catch_up_missed = ?, owner = COALESCE(NULLIF(?, ''), owner),
                 updated_at = ?
             WHERE id = ?""",
             (
@@ -548,6 +557,7 @@ def update_job(job_id: str, payload: dict, owner: str = '', db_path: Path | None
                 clean['city_mode'],
                 json.dumps(clean['cities'], ensure_ascii=False),
                 json.dumps(clean['datasets'], ensure_ascii=False),
+                clean['followup_mode'],
                 int(clean['catch_up_missed']),
                 owner,
                 now_iso,
@@ -809,6 +819,8 @@ def trigger_job(
             }
             if len(target_period) == 7 and target_period[4] == '-':
                 payload['lanorange_months'] = [target_period]
+            if 'abnormal_followup' in ds_list and job.get('followup_mode') == 'parttime':
+                payload['followup_mode'] = 'parttime'
             if any(d in ('payment_binding', 'abnormal_followup', 'abnormal_riders') for d in ds_list) and all(
                 d in ('payment_binding', 'abnormal_followup', 'abnormal_riders') for d in ds_list
             ):

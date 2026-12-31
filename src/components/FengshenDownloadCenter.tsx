@@ -19,6 +19,7 @@ import type { TaskReturnTarget } from '../lib/taskWorkflow';
 import { buildTaskListFingerprint, computeAdaptivePollDelay } from '../lib/perfUtils';
 import {
   buildGenerateBatchPayloads,
+  type FollowupMode,
   buildUnifiedSubmissionPayloads,
   deriveSelectedMonthsFromRange,
   isWithinOrderWindow,
@@ -375,6 +376,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const [mdrSelectedProjects, setMdrSelectedProjects] = useState<string[]>([]);
   const [includeSeparation, setIncludeSeparation] = useState(false);
   const [excludeSeparation, setExcludeSeparation] = useState(true);
+  const [followupMode, setFollowupMode] = useState<FollowupMode>('fulltime');
   const scopeSelections = useRef<Record<string, {cities:string[];start:string;end:string;selectedMonths:string[];includeSeparation:boolean;excludeSeparation:boolean;allDates:boolean}>>({});
   const [runs, setRuns] = useState<DownloadRun[]>([]);
   const [cityPickerOpen, setCityPickerOpen] = useState(false);
@@ -1676,6 +1678,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
         shanghaiToday(),
         {
           excludeSeparation,
+          followupMode: activeReport.id === 'abnormal_followup' ? followupMode : undefined,
           refreshHistory: activeReport.id === 'problem' ? refreshHistory : undefined,
           selectedMonths:
             activeReport.scope === 'city_month' && reportActiveMonths.length > 0
@@ -2202,6 +2205,11 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                   excludeSeparation={excludeSeparation}
                   onExcludeSeparation={value => {
                     setExcludeSeparation(value);
+                    setDuplicateApproval('');
+                  }}
+                  followupMode={followupMode}
+                  onFollowupMode={value => {
+                    setFollowupMode(value);
                     setDuplicateApproval('');
                   }}
                   refreshHistory={refreshHistory}

@@ -313,6 +313,8 @@ export function summarizeSelectedReportsScope(
   };
 }
 
+export type FollowupMode = 'fulltime' | 'parttime';
+
 export interface GenerateRunPayload {
   task_kind: 'generate';
   generation_target: string;
@@ -323,6 +325,7 @@ export interface GenerateRunPayload {
   include_separation?: boolean;
   exclude_separation?: boolean;
   refresh_history?: boolean;
+  followup_mode?: FollowupMode;
 }
 
 export interface GenerateBatchOptions {
@@ -330,6 +333,7 @@ export interface GenerateBatchOptions {
   excludeSeparation?: boolean;
   refreshHistory?: boolean;
   selectedMonths?: string[];
+  followupMode?: FollowupMode;
 }
 
 export function buildGenerateBatchPayloads(
@@ -362,6 +366,10 @@ export function buildGenerateBatchPayloads(
         : {};
     const refreshField: Partial<GenerateRunPayload> =
       report.id === 'problem' && options.refreshHistory ? { refresh_history: true } : {};
+    const followupModeField: Partial<GenerateRunPayload> =
+      report.id === 'abnormal_followup' && options.followupMode === 'parttime'
+        ? { followup_mode: 'parttime' }
+        : {};
 
     if (isAll) {
       payloads.push({
@@ -389,6 +397,7 @@ export function buildGenerateBatchPayloads(
           start: chunk.start,
           end: chunk.end,
           ...separationField,
+          ...followupModeField,
         });
       }
       continue;
@@ -404,6 +413,7 @@ export function buildGenerateBatchPayloads(
       end: computed?.end || end,
       ...separationField,
       ...refreshField,
+      ...followupModeField,
     });
   }
   return payloads;

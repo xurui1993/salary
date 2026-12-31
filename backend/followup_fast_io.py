@@ -18,7 +18,20 @@ from openpyxl.utils import column_index_from_string, get_column_letter
 from download_archive import archive_filename
 from fast_xlsx import CalamineWorkbook
 from fengshen_bill import BillCollectionError, column_width, display_width
-from followup_workbook import GROUPS, HEADERS, HEADER_STYLES, MERGES, SHEETS, WIDTHS
+from followup_workbook import (
+    GROUPS,
+    HEADERS,
+    HEADER_STYLES,
+    MERGES,
+    PARTTIME_GROUPS,
+    PARTTIME_HEADERS,
+    PARTTIME_HEADER_STYLES,
+    PARTTIME_MERGES,
+    PARTTIME_SHEETS,
+    PARTTIME_WIDTHS,
+    SHEETS,
+    WIDTHS,
+)
 from generation_performance import capture_tables, shared_cache, stage
 from parttime_source import ID_COLUMNS, SourceError, label as ub_label
 import price_archive
@@ -181,8 +194,6 @@ class _CachedPriceIndex:
     invalid_dates: int
     by_month: dict[str, tuple[int, dict[str, list[tuple]]]]
     has_city: bool
-    id_col: int
-    price_col: int
     nbytes: int
 
 
@@ -193,7 +204,8 @@ class _CachedArchiveIndex:
 
 
 def _load_price_index(path_str: str) -> _CachedPriceIndex:
-    from abnormal_followup import _order_value
+    from abnormal_followup import _find_price_col
+    from price_matching import price_rider_column
 
     sheets, _ = _read_sheets_fast(Path(path_str))
     _, rows = _pick_sheet(sheets, price_archive.SHEET_SUFFIX)
@@ -201,18 +213,21 @@ def _load_price_index(path_str: str) -> _CachedPriceIndex:
         raise BillCollectionError("新蓝橙兼职价格档案缺少表头")
     header = rows[0]
     texts = [str(v).strip() if v is not None else "" for v in header]
-    date_idx = texts.index(price_archive.DATE_COLUMN) if price_archive.DATE_COLUMN in texts else None
+    date_idx = _find_price_col(texts, price_archive.DATE_COLUMN, "业务日期", "出勤日期")
     city_idx = texts.index("城市名称") if "城市名称" in texts else (texts.index("城市") if "城市" in texts else None)
     if date_idx is None:
         raise BillCollectionError("新蓝橙兼职价格档案缺少字段：日期")
-    positions = {}
-    for idx, t in enumerate(texts):
-        if t and t not in positions:
-            positions[t] = idx
-    missing_main = [name for name in ("身份证号", "兼职价格") if name not in positions]
+    price_col = _find_price_col(texts, "兼职价格", "价格", "单价", "蓝橙单价", "基础单价")
+    card_col = _find_price_col(texts, "身份证号", "身份证", "骑手身份证")
+    name_col = _find_price_col(texts, "骑手姓名", "姓名", "骑手名称")
+    rider_col = price_rider_column(texts)
+    missing_main = []
+    if price_col is None:
+        missing_main.append("兼职价格")
+    if card_col is None and rider_col is None and name_col is None:
+        missing_main.append("身份证号")
     if missing_main:
         raise BillCollectionError("新蓝橙兼职价格档案缺少字段：" + "、".join(missing_main))
-    id_col, price_col = positions["身份证号"], positions["兼职价格"]
 
     total_before = 0
     invalid_dates = 0
@@ -247,14 +262,12 @@ def _load_price_index(path_str: str) -> _CachedPriceIndex:
         invalid_dates=invalid_dates,
         by_month=frozen_months,
         has_city=city_idx is not None,
-        id_col=id_col,
-        price_col=price_col,
         nbytes=approx_bytes,
     )
 
 
 def _query_price_index(index: _CachedPriceIndex, month: str, city: str):
-    from abnormal_followup import _order_value
+    from abnormal_followup import _build_daily_price_index
 
     if city is not None and not index.has_city:
         raise BillCollectionError("蓝橙价格档案缺少字段：城市名称")
@@ -272,23 +285,14 @@ def _query_price_index(index: _CachedPriceIndex, month: str, city: str):
         "months": [month],
     }
     widths = [display_width(v) for v in index.header]
-    positive_ids = set()
-    id_col, price_col = index.id_col, index.price_col
     col_len = len(index.header)
     for row in kept_rows:
         for c_idx in range(min(len(row), col_len)):
             w = display_width(row[c_idx])
             if w > widths[c_idx]:
                 widths[c_idx] = w
-        p_val = _order_value(row[price_col] if price_col < len(row) else None)
-        if p_val is not None and p_val > 0:
-            ident = row[id_col] if id_col < len(row) else None
-            if ident is not None:
-                try:
-                    positive_ids.add(ident)
-                except TypeError:
-                    pass
-    return index.header, kept_rows, widths, stats, positive_ids
+    daily_price_index = _build_daily_price_index(index.header, kept_rows)
+    return index.header, kept_rows, widths, stats, daily_price_index
 
 
 def _load_archive_index(path_str: str) -> _CachedArchiveIndex:
@@ -711,18 +715,18 @@ def _extract_analysis_entries(main_rows: list[list], main_headers: tuple[str, ..
     for idx, name in enumerate(main_headers):
         if name not in h_map:
             h_map[name] = idx
-    active_col = next((idx for name, idx in h_map.items() if name.endswith(ACTIVE_DAYS_FIELD)), 11)
+    active_col = next((idx for name, idx in h_map.items() if name.endswith(ACTIVE_DAYS_FIELD)), 13)
     c_city = h_map[ANALYSIS_CITY_FIELD]
     c_team = h_map[ANALYSIS_TEAM_FIELD]
     c_rider = h_map["骑手ID"]
     c_coop = h_map["骑手类型"]
     c_status = h_map["在职状态"]
-    c_note = h_map[NOTE_FIELD]
-    c_sal = h_map[SALARY_BINDING_FIELD]
-    c_ded = h_map[DEDUCTION_BINDING_FIELD]
+    c_note = h_map.get(NOTE_FIELD)
+    c_sal = h_map.get(SALARY_BINDING_FIELD)
+    c_ded = h_map.get(DEDUCTION_BINDING_FIELD)
     c_price = h_map[PRICE_FLAG_FIELD]
     c_pay = h_map["发薪工具是否绑定"]
-    c_abn = h_map[ABNORMAL_FLAG_FIELD]
+    c_abn = h_map.get(ABNORMAL_FLAG_FIELD)
     c_join = h_map["入职日期"]
 
     first_day = date(int(str(month)[:4]), int(str(month)[5:7]), 1)
@@ -732,12 +736,12 @@ def _extract_analysis_entries(main_rows: list[list], main_headers: tuple[str, ..
         if not rider:
             continue
         running = (_order_value(r[active_col]) or 0) > 0
-        s_abn = str(r[c_abn] or "").strip()
-        s_note = str(r[c_note] or "").strip()
+        s_abn = str(r[c_abn] or "").strip() if c_abn is not None and c_abn < len(r) else ""
+        s_note = str(r[c_note] or "").strip() if c_note is not None and c_note < len(r) else ""
         s_coop = str(r[c_coop] or "").strip()
         s_status = str(r[c_status] or "").strip()
-        s_sal = str(r[c_sal] or "").strip()
-        s_ded = str(r[c_ded] or "").strip()
+        s_sal = str(r[c_sal] or "").strip() if c_sal is not None and c_sal < len(r) else ""
+        s_ded = str(r[c_ded] or "").strip() if c_ded is not None and c_ded < len(r) else ""
         s_price = str(r[c_price] or "").strip()
         s_pay = str(r[c_pay] or "").strip()
         flagged = s_abn == "是"
@@ -764,7 +768,7 @@ def _extract_analysis_entries(main_rows: list[list], main_headers: tuple[str, ..
     return entries
 
 
-def _write_analysis_xlsx(wb, ws, entries: list[dict], month: str, summary: bool, col_center_fmt):
+def _write_analysis_xlsx(wb, ws, entries: list[dict], month: str, summary: bool, col_center_fmt, *, parttime_only: bool = False):
     from abnormal_followup import (
         ANALYSIS_CITY_FIELD,
         ANALYSIS_DATA_COLUMNS,
@@ -778,36 +782,50 @@ def _write_analysis_xlsx(wb, ws, entries: list[dict], month: str, summary: bool,
         ANALYSIS_TOTAL,
         ANALYSIS_TOTAL_FILL,
         ANALYSIS_WIDTHS,
+        PARTTIME_ANALYSIS_DATA_COLUMNS,
+        PARTTIME_ANALYSIS_GROUP_TITLES,
+        PARTTIME_ANALYSIS_HEADER_FILLS,
+        PARTTIME_ANALYSIS_MERGES,
+        PARTTIME_ANALYSIS_SUB_HEADERS,
+        PARTTIME_ANALYSIS_WIDTHS,
         _analysis_groups,
         _zh_sort_key,
     )
 
+    data_columns = PARTTIME_ANALYSIS_DATA_COLUMNS if parttime_only else ANALYSIS_DATA_COLUMNS
+    group_defs = PARTTIME_ANALYSIS_GROUP_TITLES if parttime_only else ANALYSIS_GROUP_TITLES
+    sub_headers = PARTTIME_ANALYSIS_SUB_HEADERS if parttime_only else ANALYSIS_SUB_HEADERS
+    merges = PARTTIME_ANALYSIS_MERGES if parttime_only else ANALYSIS_MERGES
+    widths_map = PARTTIME_ANALYSIS_WIDTHS if parttime_only else ANALYSIS_WIDTHS
+    header_fills = PARTTIME_ANALYSIS_HEADER_FILLS if parttime_only else ANALYSIS_HEADER_FILLS
+
     month_label = f"{int(month[5:7])}月"
-    city_rows = sorted(_analysis_groups(entries, True), key=lambda r: _zh_sort_key(r["city"]))
+    city_rows = sorted(_analysis_groups(entries, True, parttime_only=parttime_only), key=lambda r: _zh_sort_key(r["city"]))
     station_rows = sorted(
-        _analysis_groups(entries, False),
+        _analysis_groups(entries, False, parttime_only=parttime_only),
         key=lambda r: (_zh_sort_key(r["city"]), _zh_sort_key(r["team"] or "")),
     )
-    totals = [0] * (ANALYSIS_DATA_COLUMNS - 2)
+    totals = [0] * (data_columns - 2)
     for row in station_rows:
         for offset, val in enumerate(row["counts"]):
             if val is not None and offset != ANALYSIS_RATIO_COLUMN - 3:
                 totals[offset] += val
     total_counts = list(totals)
     total_counts[ANALYSIS_RATIO_COLUMN - 3] = None
-    total_counts[8] = None
+    if not parttime_only:
+        total_counts[8] = None
     total_ratio = totals[1] / totals[0] if totals[0] else None
 
-    for c1 in range(1, ANALYSIS_DATA_COLUMNS + 1):
+    for c1 in range(1, data_columns + 1):
         letter = get_column_letter(c1)
-        w = ANALYSIS_WIDTHS.get(letter, ANALYSIS_DEFAULT_WIDTH)
+        w = widths_map.get(letter, ANALYSIS_DEFAULT_WIDTH)
         ws.set_column(c1 - 1, c1 - 1, w, col_center_fmt)
     ws.freeze_panes(2, 0)
     ws.set_row(0, 20)
     ws.set_row(1, 32)
 
     hdr_fmts = {}
-    for (first_c, last_c), argb in ANALYSIS_HEADER_FILLS:
+    for (first_c, last_c), argb in header_fills:
         fmt = wb.add_format({
             "font_name": "微软雅黑", "font_size": 10, "bold": True,
             "pattern": 1, "fg_color": _argb_to_hex(argb),
@@ -837,12 +855,12 @@ def _write_analysis_xlsx(wb, ws, entries: list[dict], month: str, summary: bool,
         "num_format": ANALYSIS_RATIO_FORMAT,
     })
 
-    group_titles = {col: text.replace("{month}", month_label) for col, text in ANALYSIS_GROUP_TITLES}
+    group_titles = {col: text.replace("{month}", month_label) for col, text in group_defs}
     group_titles[1] = ANALYSIS_CITY_FIELD
     group_titles[2] = "站点"
 
     # Write merged header blocks in row 1 & 2
-    for rng in ANALYSIS_MERGES:
+    for rng in merges:
         start_ref, end_ref = rng.split(":")
         c1 = column_index_from_string("".join(ch for ch in start_ref if ch.isalpha()))
         r1 = int("".join(ch for ch in start_ref if ch.isdigit()))
@@ -850,7 +868,7 @@ def _write_analysis_xlsx(wb, ws, entries: list[dict], month: str, summary: bool,
         r2 = int("".join(ch for ch in end_ref if ch.isdigit()))
         ws.merge_range(r1 - 1, c1 - 1, r2 - 1, c2 - 1, group_titles.get(c1, ""), hdr_fmts[c1])
 
-    for offset, text in enumerate(ANALYSIS_SUB_HEADERS):
+    for offset, text in enumerate(sub_headers):
         c1 = 3 + offset
         ws.write_string(1, c1 - 1, text, hdr_fmts[c1])
 
@@ -903,25 +921,44 @@ def _write_analysis_xlsx(wb, ws, entries: list[dict], month: str, summary: bool,
     return len(city_rows) + len(station_rows) if summary else len(station_rows)
 
 
-def _write_main_xlsx(wb, ws, main_rows: list[list], month: str, col_center_fmt):
+def _write_main_xlsx(wb, ws, main_rows: list[list], month: str, col_center_fmt, *, parttime_only: bool = False):
     month_label = f"{int(month[5:7])}月"
-    main_headers = tuple(h.replace("10月", month_label) for h in HEADERS)
+    base_headers = PARTTIME_HEADERS if parttime_only else HEADERS
+    base_groups = PARTTIME_GROUPS if parttime_only else GROUPS
+    base_merges = PARTTIME_MERGES if parttime_only else MERGES
+    base_widths = PARTTIME_WIDTHS if parttime_only else WIDTHS
+    base_styles = PARTTIME_HEADER_STYLES if parttime_only else HEADER_STYLES
 
-    # Compute autofit widths for col 16 (P: 异常原因, idx 15) and col 23 (W: 备注, idx 22)
-    p_longest = display_width(main_headers[15])
-    w_longest = display_width(main_headers[22])
+    main_headers = tuple(h.replace("10月", month_label) for h in base_headers)
+
+    k_longest = display_width(main_headers[10])
+    l_longest = display_width(main_headers[11])
+    r_longest = display_width(main_headers[17]) if not parttime_only else 0
+    y_longest = display_width(main_headers[24]) if not parttime_only else 0
     for r in main_rows:
-        if r[15] is not None:
-            w = display_width(r[15])
-            if w > p_longest:
-                p_longest = w
-        if r[22] is not None:
-            w = display_width(r[22])
-            if w > w_longest:
-                w_longest = w
-    col_widths = dict(WIDTHS)
-    col_widths["P"] = min(max(p_longest + 2, 10), 60)
-    col_widths["W"] = min(max(w_longest + 2, 10), 60)
+        if r[10] is not None:
+            w = display_width(r[10])
+            if w > k_longest:
+                k_longest = w
+        if r[11] is not None:
+            w = display_width(r[11])
+            if w > l_longest:
+                l_longest = w
+        if not parttime_only:
+            if r[17] is not None:
+                w = display_width(r[17])
+                if w > r_longest:
+                    r_longest = w
+            if r[24] is not None:
+                w = display_width(r[24])
+                if w > y_longest:
+                    y_longest = w
+    col_widths = dict(base_widths)
+    col_widths["K"] = min(max(k_longest + 2, 12), 40)
+    col_widths["L"] = min(max(l_longest + 2, 14), 60)
+    if not parttime_only:
+        col_widths["R"] = min(max(r_longest + 2, 10), 60)
+        col_widths["Y"] = min(max(y_longest + 2, 10), 60)
 
     for c1 in range(1, len(main_headers) + 1):
         letter = get_column_letter(c1)
@@ -956,10 +993,10 @@ def _write_main_xlsx(wb, ws, main_rows: list[list], month: str, col_center_fmt):
             style_cache[key] = wb.add_format(props)
         return style_cache[key]
 
-    group_texts = {addr: txt.replace("10月", month_label) for addr, txt in GROUPS}
+    group_texts = {addr: txt.replace("10月", month_label) for addr, txt in base_groups}
     merge_by_start = {}
     merged_coords = set()
-    for rng in MERGES:
+    for rng in base_merges:
         s_ref, e_ref = rng.split(":")
         c1 = column_index_from_string("".join(ch for ch in s_ref if ch.isalpha()))
         r1 = int("".join(ch for ch in s_ref if ch.isdigit()))
@@ -973,7 +1010,7 @@ def _write_main_xlsx(wb, ws, main_rows: list[list], month: str, col_center_fmt):
     # Row 1 & Row 2 group headers (keep non-empty anchor borders, avoid internal merge gridlines where unstyled)
     center_unbordered = wb.add_format({"font_name": "微软雅黑", "font_size": 10, "align": "center", "valign": "vcenter"})
     for addr, text in group_texts.items():
-        spec = HEADER_STYLES[addr]
+        spec = base_styles[addr]
         fmt = get_hdr_fmt(spec, bordered=True)
         if addr in merge_by_start:
             r1, c1, r2, c2 = merge_by_start[addr]
@@ -992,7 +1029,7 @@ def _write_main_xlsx(wb, ws, main_rows: list[list], month: str, col_center_fmt):
     # Row 3 column headers
     for cc, text in enumerate(main_headers, 1):
         addr = f"{get_column_letter(cc)}3"
-        fmt = get_hdr_fmt(HEADER_STYLES[addr], bordered=True)
+        fmt = get_hdr_fmt(base_styles[addr], bordered=True)
         ws.write_string(2, cc - 1, text, fmt)
 
     # Data rows (row 4..N, 0-based 3..N-1)
@@ -1013,14 +1050,16 @@ def _write_main_xlsx(wb, ws, main_rows: list[list], month: str, col_center_fmt):
         "align": "center", "valign": "vcenter", "border": 1, "num_format": "yyyy-mm-dd",
     })
 
+    date_cols = (15, 16) if parttime_only else (15, 32)
+    wrap_cols = (11,) if parttime_only else (11, 17, 24)
     for offset, row in enumerate(main_rows):
         r0 = 3 + offset
         for c0, val in enumerate(row):
             if c0 == 2 and type(val) is int:
                 ws.write_number(r0, c0, val, id_fmt)
-            elif c0 in (13, 30):
+            elif c0 in date_cols:
                 _write_cell_any(ws, r0, c0, val, date_fmt)
-            elif c0 in (15, 22) and val is not None:
+            elif c0 in wrap_cols and val is not None:
                 _write_cell_any(ws, r0, c0, val, wrap_fmt)
             else:
                 _write_cell_any(ws, r0, c0, val, cell_fmt)
@@ -1094,6 +1133,7 @@ def generate_abnormal_followup_fast(
     log=None,
     cancelled=None,
     stamp=None,
+    followup_mode="fulltime",
 ):
     from abnormal_followup import (
         ABNORMAL_STATUSES,
@@ -1101,18 +1141,27 @@ def generate_abnormal_followup_fast(
         ARCHIVE_DATE_FIELD,
         ARCHIVE_FIELDS,
         ARCHIVE_UNJOINED,
+        FOLLOWUP_MODE_PARTTIME,
         PARTTIME,
         RENTAL_DAY_FIELDS,
         RENTAL_SHORTAGES,
         UB_KEEP_HEADERS,
         _checkpoint,
         _detail_day,
+        _evaluate_parttime_daily_price,
         _numeric_rider_id,
         _order_value,
         _pay_binding_value,
         _rider_key,
         _team_key,
+        followup_filename_variant,
+        normalize_followup_mode,
     )
+    from price_matching import record_daily_name
+
+    mode = normalize_followup_mode(followup_mode)
+    parttime_only = mode == FOLLOWUP_MODE_PARTTIME
+    variant_label = followup_filename_variant(mode)
 
     month = str(month)
     mon_int = int(month[5:7])
@@ -1146,6 +1195,8 @@ def generate_abnormal_followup_fast(
         )
         members_dict = {}
         activity = {}
+        active_days = {}
+        daily_name_riders = {}
         latest_day = None
         invalid_dates = 0
         for r in d_rows:
@@ -1178,8 +1229,12 @@ def generate_abnormal_followup_fast(
             ent[1] += orders
             if day is None:
                 invalid_dates += 1
-            elif ent[2] is None or day > ent[2]:
-                ent[2] = day
+            else:
+                active_days.setdefault(key, set()).add(day)
+                if name is not None:
+                    record_daily_name(daily_name_riders, day.isoformat(), team, name, rider)
+                if ent[2] is None or day > ent[2]:
+                    ent[2] = day
         members = list(members_dict.values())
 
     # 2) Identity lookup from 骑手信息表 & binding status from 骑手绑定情况
@@ -1220,19 +1275,21 @@ def generate_abnormal_followup_fast(
             bind_statuses[c_str] = "" if st_val is None else str(st_val)
 
     _checkpoint(cancelled)
-    # 3) UB 18-col projection + binding pairs
-    with stage("read_ub"):
-        preamble, _, ub_titles, ub_rows, ub_widths, ub_pairs = _read_ub_fast(Path(ub_file), cancelled)
+    # 3) UB 18-col projection + binding pairs (全职模式需要)
+    ub_titles, ub_rows, ub_widths, ub_pairs = [], [], [], {}
+    if not parttime_only:
+        with stage("read_ub"):
+            preamble, _, ub_titles, ub_rows, ub_widths, ub_pairs = _read_ub_fast(Path(ub_file), cancelled)
 
     _checkpoint(cancelled)
     # 4) Price archive (cached across cities in worker process)
     cache = shared_cache()
     with stage("read_price"):
         if cache is not None and cache.reuse_tables:
-            price_idx = cache.immutable(price_file, ("followup_price_index_v1",), _load_price_index)
+            price_idx = cache.immutable(price_file, ("followup_price_index_v2",), _load_price_index)
         else:
             price_idx = _load_price_index(str(price_file))
-        price_hdr, price_rows, price_disp_widths, price_stats, positive_price_ids = _query_price_index(
+        price_hdr, price_rows, price_disp_widths, price_stats, daily_price_index = _query_price_index(
             price_idx, month, city
         )
         price_widths = [column_width(w) for w in price_disp_widths]
@@ -1251,46 +1308,19 @@ def generate_abnormal_followup_fast(
         archive_widths = [column_width(w) for w in archive_disp_widths]
 
     _checkpoint(cancelled)
-    # 6) Goods rental
-    with stage("read_rental"):
-        rental_hdr, rental_rows, rental_widths, rental_totals, r_before, r_revoked, _ = _read_rental_fast(
-            Path(goods_file), month
-        )
+    # 6) Goods rental (全职模式需要)
+    rental_hdr, rental_rows, rental_widths, rental_totals = [], [], [], {}
+    if not parttime_only:
+        with stage("read_rental"):
+            rental_hdr, rental_rows, rental_widths, rental_totals, r_before, r_revoked, _ = _read_rental_fast(
+                Path(goods_file), month
+            )
 
-    # 7) Assemble all 31 columns of main table in pure Python
+    # 7) Assemble main table columns (33 cols for fulltime, 17 cols for parttime)
     with stage("fill_main"):
         main_rows: list[list] = []
         abn_count = 0
         for team, rider, name in members:
-            row = [None] * 31
-            card = identity_map.get(rider)
-            row[0] = city
-            row[1] = team
-            row[2] = _numeric_rider_id(rider)
-            row[3] = name
-            row[4] = card
-            row[10] = _pay_binding_value(bind_statuses, card)
-
-            # Archive fields: 合作类型(5), 状态(6), 招聘来源(7), 是否寒暑假工(8), 合作日期(30)
-            arch_vals = archive_lookup.get(card)
-            if arch_vals is None:
-                row[5] = row[6] = row[7] = row[8] = ARCHIVE_UNJOINED
-                row[30] = ARCHIVE_UNJOINED
-            else:
-                row[5], row[6], row[7], row[8] = arch_vals[0], arch_vals[1], arch_vals[2], arch_vals[3]
-                j_day = _detail_day(arch_vals[4])
-                row[30] = datetime.combine(j_day, dtime.min) if j_day is not None else arch_vals[4]
-
-            # Price flag (col 9)
-            if str(row[5] or "").strip() == PARTTIME:
-                try:
-                    row[9] = "否" if card in positive_price_ids else "是"
-                except TypeError:
-                    row[9] = "是"
-            else:
-                row[9] = "否"
-
-            # Activity: 活跃天(11), 完单量(12), 最后出勤日(13)
             t_key = _team_key(team)
             act = activity.get((t_key, rider))
             days_cnt, orders_cnt, last_d = act if act is not None else (0, 0, None)
@@ -1298,11 +1328,66 @@ def generate_abnormal_followup_fast(
                 continue
             if isinstance(orders_cnt, float) and orders_cnt.is_integer():
                 orders_cnt = int(orders_cnt)
-            row[11] = int(days_cnt)
-            row[12] = orders_cnt
-            row[13] = datetime.combine(last_d, dtime.min) if last_d is not None else None
 
-            # Abnormal flags: 是否异常骑手(14), 异常原因(15), 薪资方案(23), 扣款方案(24)
+            card = identity_map.get(rider)
+            pay_binding = _pay_binding_value(bind_statuses, card)
+            arch_vals = archive_lookup.get(card)
+            if arch_vals is None:
+                a_type = a_status = a_source = a_vac = ARCHIVE_UNJOINED
+                join_val = ARCHIVE_UNJOINED
+            else:
+                a_type, a_status, a_source, a_vac = arch_vals[0], arch_vals[1], arch_vals[2], arch_vals[3]
+                j_day = _detail_day(arch_vals[4])
+                join_val = datetime.combine(j_day, dtime.min) if j_day is not None else arch_vals[4]
+
+            if str(a_type or "").strip() == PARTTIME:
+                rider_days = active_days.get((t_key, rider), set())
+                p_flag, p_val, p_missing = _evaluate_parttime_daily_price(
+                    rider_days, team, rider, name, card, daily_price_index, daily_name_riders
+                )
+            else:
+                p_flag, p_val, p_missing = "否", None, None
+
+            last_dt = datetime.combine(last_d, dtime.min) if last_d is not None else None
+
+            if parttime_only:
+                row = [
+                    city,
+                    team,
+                    _numeric_rider_id(rider),
+                    name,
+                    card,
+                    a_type,
+                    a_status,
+                    a_source,
+                    a_vac,
+                    p_flag,
+                    p_val,
+                    p_missing,
+                    pay_binding,
+                    int(days_cnt),
+                    orders_cnt,
+                    last_dt,
+                    join_val,
+                ]
+                main_rows.append(row)
+                continue
+
+            row = [None] * 33
+            row[0] = city
+            row[1] = team
+            row[2] = _numeric_rider_id(rider)
+            row[3] = name
+            row[4] = card
+            row[5], row[6], row[7], row[8] = a_type, a_status, a_source, a_vac
+            row[9], row[10], row[11] = p_flag, p_val, p_missing
+            row[12] = pay_binding
+            row[13] = int(days_cnt)
+            row[14] = orders_cnt
+            row[15] = last_dt
+            row[32] = join_val
+
+            # Abnormal flags: 是否异常骑手(16), 异常原因(17), 薪资方案(25), 扣款方案(26)
             flags = ub_pairs.get((t_key, rider))
             reasons = []
             st_text = str(row[6] or "").strip()
@@ -1318,33 +1403,33 @@ def generate_abnormal_followup_fast(
                 reasons.append("薪资方案未绑定")
             if ded_ok == "否":
                 reasons.append("扣款方案未绑定")
-            row[23] = sal_ok
-            row[24] = ded_ok
+            row[25] = sal_ok
+            row[26] = ded_ok
             if reasons:
                 abn_count += 1
-                row[14] = "是"
-                row[15] = "；".join(reasons)
+                row[16] = "是"
+                row[17] = "；".join(reasons)
             else:
-                row[14] = "否"
-                row[15] = ""
+                row[16] = "否"
+                row[17] = ""
 
-            # Rental days: 租车天数(20), 住宿天数(21), 备注(22), 是否需跟进城市维护(25)
+            # Rental days: 租车天数(22), 住宿天数(23), 备注(24), 是否需跟进城市维护(27)
             r_ent = rental_totals.get((t_key, rider))
             bike_days = (r_ent or {}).get("电动车", 0)
             dorm_days = (r_ent or {}).get("住宿", 0)
-            row[20] = bike_days
-            row[21] = dorm_days
+            row[22] = bike_days
+            row[23] = dorm_days
             shortages = []
-            if row[11] > bike_days:
+            if row[13] > bike_days:
                 shortages.append("租车天数少于出勤天数")
-            if row[11] > dorm_days:
+            if row[13] > dorm_days:
                 shortages.append("住宿天数少于出勤天数")
             note_txt = "；".join(shortages)
-            row[22] = note_txt or None
-            row[25] = "是" if note_txt else "否"
+            row[24] = note_txt or None
+            row[27] = "是" if note_txt else "否"
             main_rows.append(row)
 
-    # 8) Stream write all 10 sheets with XlsxWriter + compression(3)
+    # 8) Stream write sheets with XlsxWriter + compression(3)
     year, mon = (int(part) for part in month.split("-"))
     target = output_dir / archive_filename(
         city,
@@ -1353,6 +1438,7 @@ def generate_abnormal_followup_fast(
         f"{month}-{monthrange(year, mon)[1]:02d}",
         suffix=".xlsx",
         stamp=stamp,
+        variant=variant_label,
     )
     tmp_target = output_dir / (f".{target.stem}.tmp.xlsx")
 
@@ -1367,14 +1453,19 @@ def generate_abnormal_followup_fast(
             col_center_fmt = wb.add_format({
                 "font_name": "微软雅黑", "font_size": 10, "align": "center", "valign": "vcenter"
             })
+            target_sheets = PARTTIME_SHEETS if parttime_only else SHEETS
             ws_map = {}
-            for tmpl_title in SHEETS:
+            for tmpl_title in target_sheets:
                 real_title = tmpl_title.replace("10月", month_label)
                 ws_map[tmpl_title] = wb.add_worksheet(real_title)
 
-            main_headers = _write_main_xlsx(wb, ws_map["10月异常骑手跟进表"], main_rows, month, col_center_fmt)
+            main_headers = _write_main_xlsx(
+                wb, ws_map["10月异常骑手跟进表"], main_rows, month, col_center_fmt, parttime_only=parttime_only
+            )
             entries = _extract_analysis_entries(main_rows, main_headers, month)
-            station_cnt = _write_analysis_xlsx(wb, ws_map["分析表"], entries, month, False, col_center_fmt)
+            station_cnt = _write_analysis_xlsx(
+                wb, ws_map["分析表"], entries, month, False, col_center_fmt, parttime_only=parttime_only
+            )
 
             for tmpl_key, src_pack in (
                 ("10月骑手绑定情况", bind_sheet),
@@ -1384,21 +1475,23 @@ def generate_abnormal_followup_fast(
                 s_hdr, s_rows, s_widths, s_merges = src_pack
                 _write_sub_sheet_xlsx(wb, ws_map[tmpl_key], s_hdr, s_rows, s_widths, col_center_fmt, merges=s_merges)
 
-            _write_sub_sheet_xlsx(
-                wb,
-                ws_map["10月风神薪资方案绑定"],
-                ub_titles,
-                ub_rows,
-                ub_widths,
-                col_center_fmt,
-                wrap_header=True,
-                header_height=30,
-            )
+            if not parttime_only:
+                _write_sub_sheet_xlsx(
+                    wb,
+                    ws_map["10月风神薪资方案绑定"],
+                    ub_titles,
+                    ub_rows,
+                    ub_widths,
+                    col_center_fmt,
+                    wrap_header=True,
+                    header_height=30,
+                )
             _write_sub_sheet_xlsx(wb, ws_map["10月新蓝橙兼职价格档案"], price_hdr, price_rows, price_widths, col_center_fmt)
             _write_sub_sheet_xlsx(
                 wb, ws_map["10月新蓝橙骑手档案"], rider_archive.COLUMNS, archive_rows, archive_widths, col_center_fmt
             )
-            _write_sub_sheet_xlsx(wb, ws_map["10月电动车住宿租用"], rental_hdr, rental_rows, rental_widths, col_center_fmt)
+            if not parttime_only:
+                _write_sub_sheet_xlsx(wb, ws_map["10月电动车住宿租用"], rental_hdr, rental_rows, rental_widths, col_center_fmt)
 
             with compression(3):
                 wb.close()
@@ -1412,8 +1505,11 @@ def generate_abnormal_followup_fast(
                     pass
             tmp_target.unlink(missing_ok=True)
 
+    mode_note = f"（{variant_label}）"
     progress(
-        f"[异常骑手跟进] {city} · {month} 已生成：{len(main_rows)} 名骑手（异常 {abn_count} 人，{station_cnt} 个站点）→ {target.name}"
+        f"[异常骑手跟进{mode_note}] {city} · {month} 已生成：{len(main_rows)} 名骑手"
+        + (f"（{station_cnt} 个站点）" if parttime_only else f"（异常 {abn_count} 人，{station_cnt} 个站点）")
+        + f"→ {target.name}"
     )
     return target
 
@@ -1421,16 +1517,39 @@ def generate_abnormal_followup_fast(
 def build_followup_summaries_fast(root, config, files, items, cancelled):
     from abnormal_followup import (
         ANALYSIS_FIELD,
+        FOLLOWUP_MODE_PARTTIME,
         UB_HEADER_ROWS,
         _SUMMARY_HEADER_ROWS,
         _checkpoint,
         _detail_day,
         _numeric_rider_id,
         _sheet_suffix,
+        followup_filename_variant,
+        normalize_followup_mode,
     )
 
     if "abnormal_followup" not in config.get("datasets", ()) or len(config.get("cities", ())) < 2:
         return []
+    mode = normalize_followup_mode(config.get("followup_mode"))
+    parttime_only = mode == FOLLOWUP_MODE_PARTTIME
+    variant_label = followup_filename_variant(mode)
+    col_count = 17 if parttime_only else 33
+    date_cols = (15, 16) if parttime_only else (15, 32)
+    target_sheets = PARTTIME_SHEETS if parttime_only else SHEETS
+    sub_suffixes = (
+        ("骑手绑定情况", "骑手详情表", "骑手信息表", "新蓝橙兼职价格档案", "新蓝橙骑手档案")
+        if parttime_only
+        else (
+            "骑手绑定情况",
+            "骑手详情表",
+            "骑手信息表",
+            "风神薪资方案绑定",
+            "新蓝橙兼职价格档案",
+            "新蓝橙骑手档案",
+            "电动车住宿租用",
+        )
+    )
+
     root = Path(root).resolve()
     wanted = [v for v in items if v.get("dataset") == "abnormal_followup"]
     results = []
@@ -1462,16 +1581,6 @@ def build_followup_summaries_fast(root, config, files, items, cancelled):
         sub_rows: dict[str, list[tuple]] = {}
         sub_widths: dict[str, dict[int, float]] = {}
 
-        sub_suffixes = (
-            "骑手绑定情况",
-            "骑手详情表",
-            "骑手信息表",
-            "风神薪资方案绑定",
-            "新蓝橙兼职价格档案",
-            "新蓝橙骑手档案",
-            "电动车住宿租用",
-        )
-
         for idx, (_, path) in enumerate(source_paths):
             _checkpoint(cancelled)
             sheets, xml_meta = _read_sheets_fast(path)
@@ -1483,12 +1592,12 @@ def build_followup_summaries_fast(root, config, files, items, cancelled):
             for r in m_rows[3:]:
                 if not any(v is not None for v in r):
                     continue
-                vals = list(r[:31])
-                if len(vals) < 31:
-                    vals.extend([None] * (31 - len(vals)))
+                vals = list(r[:col_count])
+                if len(vals) < col_count:
+                    vals.extend([None] * (col_count - len(vals)))
                 if vals[2] is not None:
                     vals[2] = _numeric_rider_id(vals[2])
-                for d_col in (13, 30):
+                for d_col in date_cols:
                     if vals[d_col] is not None and not isinstance(vals[d_col], datetime):
                         d_parsed = _detail_day(vals[d_col])
                         if d_parsed is not None:
@@ -1524,6 +1633,7 @@ def build_followup_summaries_fast(root, config, files, items, cancelled):
             sources[0]["end"],
             suffix=".xlsx",
             stamp=config.get("archive_created_at"),
+            variant=variant_label,
         )
         tmp_target = root / (f".{target.stem}.tmp.xlsx")
 
@@ -1538,13 +1648,17 @@ def build_followup_summaries_fast(root, config, files, items, cancelled):
                 "font_name": "微软雅黑", "font_size": 10, "align": "center", "valign": "vcenter"
             })
             ws_map = {}
-            for tmpl_title in SHEETS:
+            for tmpl_title in target_sheets:
                 real_title = tmpl_title.replace("10月", month_label)
                 ws_map[_sheet_suffix(real_title)] = wb.add_worksheet(real_title)
 
-            main_headers = _write_main_xlsx(wb, ws_map["异常骑手跟进表"], combined_main, month, col_center_fmt)
+            main_headers = _write_main_xlsx(
+                wb, ws_map["异常骑手跟进表"], combined_main, month, col_center_fmt, parttime_only=parttime_only
+            )
             entries = _extract_analysis_entries(combined_main, main_headers, month)
-            _write_analysis_xlsx(wb, ws_map[ANALYSIS_FIELD], entries, month, True, col_center_fmt)
+            _write_analysis_xlsx(
+                wb, ws_map[ANALYSIS_FIELD], entries, month, True, col_center_fmt, parttime_only=parttime_only
+            )
 
             for sfx in sub_suffixes:
                 is_ub = sfx == "风神薪资方案绑定"

@@ -157,16 +157,17 @@ def generate_binding_and_followup_process(spec):
             with generation_context(cache, exchange):
                 followup_file = generate_abnormal_followup(
                     Path(binding_file),
-                    Path(spec['ub_file']),
+                    Path(spec['ub_file']) if spec.get('ub_file') else None,
                     Path(spec['price_file']),
                     Path(spec['archive_file']),
-                    Path(spec['goods_file']),
+                    Path(spec['goods_file']) if spec.get('goods_file') else None,
                     plan.city,
                     plan.month,
                     followup_dir,
                     log=f_log,
                     cancelled=cancelled,
                     stamp=spec.get('stamp'),
+                    followup_mode=spec.get('followup_mode', 'fulltime'),
                 )
             return {
                 'binding': binding_info,

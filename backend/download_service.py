@@ -95,6 +95,8 @@ SNAPSHOT_DATASETS = frozenset({"rider_info", "goods_rent", "salary_plan_binding"
 # 异常骑手跟进（生成表）自动关联的来源资料，勾选该项时随任务一并采集。
 FOLLOWUP_DEPENDENCIES = ('payment_binding', 'rider_monthly', 'goods_rent',
                          'lcmdr_part_price', 'lcmdr_archive')
+# 异常骑手跟进（兼职精简模式）仅分析发薪未绑与兼职无单价，不采集风神 UB 账单和物资租用登记。
+FOLLOWUP_PARTTIME_DEPENDENCIES = ('payment_binding', 'lcmdr_part_price', 'lcmdr_archive')
 # 异常骑手整理（生成表）只依赖新蓝橙资料，按「全部城市」全量交付生成一份工作簿。
 ABNORMAL_RIDERS_DEPENDENCIES = ('lcmdr_batch_exit', 'lcmdr_exit',
                                 'lcmdr_exit_report', 'lcmdr_leave',
@@ -140,12 +142,19 @@ NATIVE_FORMATTED_DATASETS = frozenset({
 })
 
 
-def expand_followup_datasets(datasets):
+def followup_dependencies(followup_mode=None):
+    from abnormal_followup import FOLLOWUP_MODE_PARTTIME, normalize_followup_mode
+    mode = normalize_followup_mode(followup_mode)
+    return FOLLOWUP_PARTTIME_DEPENDENCIES if mode == FOLLOWUP_MODE_PARTTIME else FOLLOWUP_DEPENDENCIES
+
+
+def expand_followup_datasets(datasets, followup_mode=None):
     """生成表自动关联来源资料，返回扩展后的资料列表（幂等）。"""
     values = list(datasets)
     for generator, dependencies in GENERATOR_DEPENDENCIES.items():
         if generator in values:
-            for dependency in dependencies:
+            deps = followup_dependencies(followup_mode) if generator == 'abnormal_followup' else dependencies
+            for dependency in deps:
                 if dependency not in values:
                     values.append(dependency)
     return values
@@ -503,6 +512,15 @@ def validate_request(payload, today=None):
             raise ValidationError(str(exc).replace("核算已停止", "下载未启动")) from None
     if any(key in payload and type(payload[key]) is not bool for key in ('include_separation', 'exclude_separation')):
         raise ValidationError("取分离站点选项必须为布尔值")
+    followup_mode_extra = {}
+    if 'followup_mode' in payload and payload['followup_mode'] is not None:
+        from abnormal_followup import FOLLOWUP_MODE_PARTTIME, normalize_followup_mode
+        try:
+            norm_mode = normalize_followup_mode(payload['followup_mode'])
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from None
+        if norm_mode == FOLLOWUP_MODE_PARTTIME:
+            followup_mode_extra['followup_mode'] = FOLLOWUP_MODE_PARTTIME
     raw_mdr_projects = payload.get('mdr_projects')
     mdr_projects = list(dict.fromkeys(
         str(p).strip() for p in raw_mdr_projects if isinstance(p, str) and str(p).strip()
@@ -512,6 +530,7 @@ def validate_request(payload, today=None):
             "datasets": [key for key in DATASETS if key in selected],
             "start": first.isoformat(), "end": last.isoformat(),
             "months": covered_months(first, last),
+            **followup_mode_extra,
             **({'mdr_projects': mdr_projects} if mdr_projects else {}),
             **({"exclude_separation": payload['exclude_separation']} if 'exclude_separation' in payload
                else {"include_separation": True} if payload.get("include_separation") else {}),
@@ -981,8 +1000,9 @@ def _requested_items(config):
     chosen = {_item_key(value) for value in selected}
     for generator, dependencies in GENERATOR_DEPENDENCIES.items():
         if any(value['dataset'] == generator for value in selected):
+            deps = followup_dependencies(config.get('followup_mode')) if generator == 'abnormal_followup' else dependencies
             selected.extend(value for value in items
-                            if value['dataset'] in dependencies and _item_key(value) not in chosen)
+                            if value['dataset'] in deps and _item_key(value) not in chosen)
             chosen = {_item_key(value) for value in selected}
     return selected
 
@@ -997,13 +1017,13 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
     root.mkdir(parents=True, exist_ok=True)
     config = dict(config)
     primary_datasets = set(config.get('datasets', ()))
-    config['datasets'] = expand_followup_datasets(config.get('datasets', ()))
+    config['datasets'] = expand_followup_datasets(config.get('datasets', ()), config.get('followup_mode'))
     selected = set(config['datasets'])
     auto_dependency_datasets = frozenset(
         dep
         for generator, deps in GENERATOR_DEPENDENCIES.items()
         if generator in selected
-        for dep in deps
+        for dep in (followup_dependencies(config.get('followup_mode')) if generator == 'abnormal_followup' else deps)
         if dep not in primary_datasets or generator in primary_datasets
     )
     mapping = cities() if config.get('merchant_by_city') or any(kind not in MDR_DATASETS and kind not in MERCHANT_DATASETS and kind not in ('abnormal_riders', 'xiaoxiang_abnormal_followup', BAIZE_DATASET, RIDER_DAILY_DATASET, XIAOXIANG_RIDER_MONTHLY_DATASET, RIDER_ARCHIVE_DATASET, RIDER_ORDER_DETAIL_DATASET, XIAOXIANG_ATTENDANCE_DATASET, XIAOXIANG_PENALTY_DATASET, XIAOXIANG_PENALTY_RAW_DATASET, *XIAOXIANG_ACTIVITY_DATASETS)
@@ -2899,7 +2919,13 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                 if "abnormal_followup" in city_selected:
                     # 跟进表要读本任务的支付绑定成品；多城进程池开启时合并为同子进程流水线并行执行。
                     from binding_download import month_periods as _followup_month_periods
-                    from abnormal_followup import generate_abnormal_followup
+                    from abnormal_followup import (
+                        FOLLOWUP_MODE_PARTTIME,
+                        generate_abnormal_followup,
+                        normalize_followup_mode,
+                    )
+                    followup_mode = normalize_followup_mode(config.get('followup_mode'))
+                    parttime_followup = followup_mode == FOLLOWUP_MODE_PARTTIME
 
                     def _find_published_source(dataset, city_name=city, month_key=None):
                         for entry in files:
@@ -2931,8 +2957,8 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                 run_step([followup_desc], missing_binding)
                                 continue
                             try:
-                                ub_file = _find_published_source("rider_monthly", city, month)
-                                goods_file = _find_published_source("goods_rent", city, month)
+                                ub_file = None if parttime_followup else _find_published_source("rider_monthly", city, month)
+                                goods_file = None if parttime_followup else _find_published_source("goods_rent", city, month)
                                 price_file = _find_published_source("lcmdr_part_price", city, month)
                                 archive_file = _find_published_source("lcmdr_archive", city, month)
                             except Exception as missing_exc:
@@ -2962,11 +2988,12 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                             generated_dir = raw / "abnormal_followup"
                             combined_spec = {
                                 **deferred['spec'],
-                                'ub_file': str(ub_file),
+                                'ub_file': str(ub_file) if ub_file is not None else None,
                                 'price_file': str(price_file),
                                 'archive_file': str(archive_file),
-                                'goods_file': str(goods_file),
+                                'goods_file': str(goods_file) if goods_file is not None else None,
                                 'followup_dir': str(generated_dir),
+                                'followup_mode': followup_mode,
                                 'stamp': config.get('archive_created_at'),
                             }
                             fut = binding_pool.submit(generate_binding_and_followup_process, combined_spec)
@@ -2981,8 +3008,8 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                             finalize_binding_jobs(city, month)
                             def abnormal(month=month, first=first, last=last, followup_desc=followup_desc):
                                 binding_file = _find_published_source("payment_binding", city, month)
-                                ub_file = _find_published_source("rider_monthly", city, month)
-                                goods_file = _find_published_source("goods_rent", city, month)
+                                ub_file = None if parttime_followup else _find_published_source("rider_monthly", city, month)
+                                goods_file = None if parttime_followup else _find_published_source("goods_rent", city, month)
                                 price_file = _find_published_source("lcmdr_part_price", city, month)
                                 archive_file = _find_published_source("lcmdr_archive", city, month)
                                 generated_dir = raw / "abnormal_followup"
@@ -2995,7 +3022,8 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                         generated = generate_abnormal_followup(
                                             binding_file, ub_file, price_file, archive_file, goods_file,
                                             city, month, generated_dir, log=progress_log, cancelled=cancelled,
-                                            stamp=config.get('archive_created_at'))
+                                            stamp=config.get('archive_created_at'),
+                                            followup_mode=followup_mode)
                                 finally:
                                     if exchange is not None:
                                         exchange.clear()

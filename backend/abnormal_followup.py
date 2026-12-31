@@ -85,7 +85,26 @@ ARCHIVE_FIELDS = ('骑手类型', '在职状态', '招聘来源', '是否寒暑�
 ARCHIVE_DATE_FIELD = '入职日期'
 ARCHIVE_UNJOINED = '新蓝橙未入职'
 PRICE_FLAG_FIELD = '兼职无单价报备骑手'
+PRICE_VALUE_FIELD = '蓝橙单价'
+PRICE_MISSING_DATES_FIELD = '蓝橙无单价日期'
 PARTTIME = '兼职'
+
+FOLLOWUP_MODE_FULLTIME = 'fulltime'
+FOLLOWUP_MODE_PARTTIME = 'parttime'
+
+
+def normalize_followup_mode(mode=None):
+    """规范化异常跟进模式：默认 fulltime（兼容 all/空值），精简模式为 parttime。"""
+    text = str(mode or '').strip().lower()
+    if text in ('', 'all', 'fulltime'):
+        return FOLLOWUP_MODE_FULLTIME
+    if text == FOLLOWUP_MODE_PARTTIME:
+        return FOLLOWUP_MODE_PARTTIME
+    raise ValueError('异常骑手跟进模式无效，仅支持全职或兼职模式')
+
+
+def followup_filename_variant(mode=None):
+    return '兼职' if normalize_followup_mode(mode) == FOLLOWUP_MODE_PARTTIME else '全职'
 
 # 主表「是否异常骑手」判定口径：命中任一条件即为「是」（使用新蓝橙原生状态）
 LEFT_STATUSES = ('离职',)
@@ -143,6 +162,22 @@ ANALYSIS_DATA_COLUMNS = 15
 ANALYSIS_RATIO_COLUMN = 7
 ANALYSIS_RATIO_FORMAT = '0.00%'
 
+# 兼职精简模式分析表（9 列 A~I：城市/站点、跑单骑手类型 5 列、兼职无单价报备骑手、发薪工具未绑骑手数量）
+PARTTIME_ANALYSIS_GROUP_TITLES = (
+    (3, '{month}跑单骑手类型'),
+    (8, '兼职无单价报备骑手'),
+    (9, '发薪工具未绑骑手数量'),
+)
+PARTTIME_ANALYSIS_SUB_HEADERS = ('跑单骑手', '兼职骑手', '全职骑手', '跑单未入职骑手', '兼职占比')
+PARTTIME_ANALYSIS_MERGES = ('A1:A2', 'B1:B2', 'C1:G1', 'H1:H2', 'I1:I2')
+PARTTIME_ANALYSIS_WIDTHS = {'A': 8.0, 'B': 36.5, 'H': 16.0, 'I': 16.0}
+PARTTIME_ANALYSIS_HEADER_FILLS = (
+    ((1, 2), 'FFFFFF00'),
+    ((3, 7), 'FF92D050'),
+    ((8, 9), 'FFFFC000'),
+)
+PARTTIME_ANALYSIS_DATA_COLUMNS = 9
+
 # 说明子表：异常判定规则、字段口径与跟进建议（供城市/站点直接使用）
 GUIDE_RULES = (
     ('状态离职', '主表「在职状态」为离职', '骑手信息表 / 新蓝橙骑手档案',
@@ -161,17 +196,21 @@ GUIDE_RULES = (
      '联系薪资组补方案；跨站骑手逐站点核对', '薪资组/城市'),
 )
 GUIDE_FIELDS = (
-    ('异常骑手', 'O 列', '命中任一异常条件填「是」，否则「否」'),
-    ('异常原因', 'P 列', '按规则顺序记录命中项，多项用「；」拼接；未命中为空'),
-    ('发薪工具是否绑定', 'K 列',
+    ('兼职无单价报备骑手 / 蓝橙单价 / 蓝橙无单价日期', 'J / K / L 列',
+     '仅兼职骑手按「日期+站点+骑手身份（风神骑手ID→身份证→同日同站唯一姓名）」逐日核对有单量日期的蓝橙单价；'
+     '全部有单价判「否」，否则判「是」；蓝橙单价回填去重正单价（多值「；」分隔，全月无单价填「无单价」），'
+     '蓝橙无单价日期按连续段合并（如「1-4日；6日」）；非兼职固定填「否」且 K/L 列留空'),
+    ('异常骑手', 'Q 列', '命中任一异常条件填「是」，否则「否」'),
+    ('异常原因', 'R 列', '按规则顺序记录命中项，多项用「；」拼接；未命中为空'),
+    ('发薪工具是否绑定', 'M 列',
      '按骑手身份证匹配绑定情况表「绑定情况」：含「未绑定」记未绑定，其余（含代发）记已绑定；'
      '绑定表查无该身份证也记未绑定'),
-    ('租车天数 / 住宿天数', 'U / V 列', '按「站点名称+骑手ID」累加当月租用天数，无记录填 0'),
-    ('备注（租用缺口）', 'W 列',
+    ('租车天数 / 住宿天数', 'W / X 列', '按「站点名称+骑手ID」累加当月租用天数，无记录填 0'),
+    ('备注（租用缺口）', 'Y 列',
      '活跃天>租车天数写「租车天数少于出勤天数」；活跃天>住宿天数写「住宿天数少于出勤天数」；'
      '同时命中用「；」拼接，租车在前，0 天也标'),
-    ('是否需跟进城市维护', 'Z 列', 'W 有内容填「是」，W 为空填「否」'),
-    ('入职日期', 'AE 列', '按身份证从新蓝橙骑手档案首行匹配；未匹配显示「新蓝橙未入职」'),
+    ('是否需跟进城市维护', 'AB 列', 'Y 有内容填「是」，Y 为空填「否」'),
+    ('入职日期', 'AG 列', '按身份证从新蓝橙骑手档案首行匹配；未匹配显示「新蓝橙未入职」'),
     ('分析表维护与方案三列', 'H / I / J 列', '未维护/已维护/风神未绑仅要求「活跃天>0」，不按是否异常骑手筛选'),
     ('首跑（含兼职转全职）', '分析表 O 列',
      '入职日期≥当月1日，按「站点+骑手ID」分行计数（与 COUNTIFS 一致）'),
@@ -453,7 +492,7 @@ def _header_positions(rows, required):
 def _prepare_detail_analysis(sheet):
     rows = sheet.iter_rows()
     positions = _header_positions(rows, ('团队名称', '骑手ID', '骑手姓名', '日期', '有效完成单'))
-    members, activity = {}, {}
+    members, activity, active_days, daily_name_riders = {}, {}, {}, {}
     latest, invalid = None, 0
     for row in rows:
         values = [cell.value for cell in row]
@@ -483,10 +522,21 @@ def _prepare_detail_analysis(sheet):
         entry[0] += 1; entry[1] += orders
         if day is None:
             invalid += 1
-        elif entry[2] is None or day > entry[2]:
-            entry[2] = day
-    sheet._followup_analysis = {'members': list(members.values()), 'activity': activity,
-                               'invalid': invalid, 'latest': latest}
+        else:
+            active_days.setdefault(key, set()).add(day)
+            if name is not None:
+                from price_matching import record_daily_name
+                record_daily_name(daily_name_riders, day.isoformat(), team, name, rider)
+            if entry[2] is None or day > entry[2]:
+                entry[2] = day
+    sheet._followup_analysis = {
+        'members': list(members.values()),
+        'activity': activity,
+        'active_days': active_days,
+        'daily_name_riders': daily_name_riders,
+        'invalid': invalid,
+        'latest': latest,
+    }
     return sheet._followup_analysis
 
 
@@ -848,67 +898,241 @@ def _fill_archive_fields(main_ws, lookup):
     return matched, unmatched
 
 
-def _positive_price_ids(price_ws):
-    """从按月/城市筛选后的价格档案中找出存在价格>0的身份证号（原值严格匹配）。"""
-    rows = price_ws.iter_rows()
+def _clean_price_site(value):
+    if value is None:
+        return ''
+    return (str(value)
+            .replace(' ', '')
+            .replace('\u3000', '')
+            .replace('\xa0', '')
+            .replace('\n', '')
+            .replace('\t', '')
+            .strip())
+
+
+def _format_missing_dates_streak(days):
+    """按兼职核算口径合并连续无单价日期：同月输出「1-4日；6日」，跨月带月份。"""
+    if not days:
+        return ''
+    ordered = sorted(set(days))
+    streaks = []
+    current = [ordered[0]]
+    for d in ordered[1:]:
+        if (d - current[-1]).days == 1:
+            current.append(d)
+        else:
+            streaks.append(current)
+            current = [d]
+    streaks.append(current)
+    cross_month = len({d.month for d in ordered}) > 1 or len({d.year for d in ordered}) > 1
+    parts = []
+    for streak in streaks:
+        start, end = streak[0], streak[-1]
+        if cross_month:
+            s = f'{start.month}月{start.day}日'
+            e = f'{end.month}月{end.day}日'
+            parts.append(s if start == end else f'{s}-{e}')
+        elif start == end:
+            parts.append(f'{start.day}日')
+        else:
+            parts.append(f'{start.day}-{end.day}日')
+    return '；'.join(parts)
+
+
+def _find_price_col(texts, *candidates):
+    for cand in candidates:
+        for idx, text in enumerate(texts):
+            if text == cand:
+                return idx
+    return None
+
+
+def _build_daily_price_index(header, rows):
+    """从按月/城市筛选后的价格档案构建与兼职核算一致的逐日取价索引。"""
+    from price_matching import (
+        UniqueNamePrices,
+        _parse_single_positive_decimal,
+        price_rider_column,
+        record_price_station,
+    )
+
+    texts = [str(v).strip() if v is not None else '' for v in header]
+    date_col = _find_price_col(texts, '日期', '业务日期', '出勤日期')
+    site_col = _find_price_col(texts, '站点名称', '站点', '团队名称', '配送站点name')
+    price_col = _find_price_col(texts, '兼职价格', '价格', '单价', '蓝橙单价', '基础单价')
+    card_col = _find_price_col(texts, '身份证号', '身份证', '骑手身份证')
+    name_col = _find_price_col(texts, '骑手姓名', '姓名', '骑手名称')
+    rider_col = price_rider_column(texts)
+
+    missing = []
+    if date_col is None:
+        missing.append('日期')
+    if price_col is None:
+        missing.append('兼职价格')
+    if card_col is None and rider_col is None and name_col is None:
+        missing.append('身份证号')
+    if missing:
+        raise BillCollectionError('新蓝橙兼职价格档案缺少字段：' + '、'.join(missing))
+
+    by_id = {}
+    by_idcard = {}
+    by_name = UniqueNamePrices()
+    site_by_date_core = {}
+
+    for row in rows:
+        row_len = len(row)
+        raw_price = row[price_col] if price_col < row_len else None
+        price_dec = _parse_single_positive_decimal(raw_price)
+        if price_dec is None:
+            continue
+        day = _detail_day(row[date_col] if date_col < row_len else None)
+        if day is None:
+            continue
+        day_iso = day.isoformat()
+        site = _clean_price_site(row[site_col] if (site_col is not None and site_col < row_len) else None)
+        if site:
+            record_price_station(site_by_date_core, day_iso, site)
+        r_id = _rider_key(row[rider_col] if (rider_col is not None and rider_col < row_len) else None)
+        raw_card = row[card_col] if (card_col is not None and card_col < row_len) else None
+        card = '' if raw_card is None else str(raw_card).strip().upper()
+        r_name = '' if (name_col is None or name_col >= row_len or row[name_col] is None) else str(row[name_col]).strip()
+        if r_id:
+            by_id[f'{day_iso}_{site}_{r_id}'] = price_dec
+        if card:
+            by_idcard[f'{day_iso}_{site}_{card}'] = price_dec
+        if r_name:
+            identity = ('card', card) if card else (('id', r_id) if r_id else None)
+            by_name.add(f'{day_iso}_{site}_{r_name}', price_dec, identity=identity)
+
+    return {
+        'by_id': by_id,
+        'by_idcard': by_idcard,
+        'by_name': by_name,
+        'site_by_date_core': site_by_date_core,
+        'has_site': site_col is not None,
+    }
+
+
+def _evaluate_parttime_daily_price(
+    active_days,
+    team_name,
+    rider_id,
+    rider_name,
+    idcard,
+    daily_price_index,
+    daily_name_riders=None,
+):
+    """按兼职核算逻辑逐日校验兼职骑手单价，返回 (报备标志, 蓝橙单价, 蓝橙无单价日期)。"""
+    from price_matching import (
+        _format_decimal_label,
+        _parse_single_positive_decimal,
+        _to_excel_number,
+        match_daily_price,
+        resolve_price_station,
+    )
+
+    if not active_days:
+        return '是', '无单价', None
+
+    site = _clean_price_site(team_name) if daily_price_index.get('has_site', True) else ''
+    name_clean = '' if rider_name is None else str(rider_name).strip()
+    card_candidates = (idcard,) if idcard else ()
+    by_id = daily_price_index['by_id']
+    by_idcard = daily_price_index['by_idcard']
+    by_name = daily_price_index['by_name']
+    site_by_date_core = daily_price_index['site_by_date_core']
+
+    matched_prices = set()
+    missing_days = []
+    for day in sorted(active_days):
+        day_iso = day.isoformat()
+        alt_site = resolve_price_station(day_iso, site, site_by_date_core) if site else ''
+        name_is_unique = (
+            True
+            if daily_name_riders is None
+            else len(daily_name_riders.get((day_iso, site, name_clean), ())) <= 1
+        )
+        price_val, _, _ = match_daily_price(
+            day_iso,
+            site,
+            rider_id,
+            name_clean,
+            card_candidates,
+            by_id,
+            by_idcard,
+            by_name,
+            alternate_station=alt_site,
+            prefer_idcard=False,
+            name_is_unique=name_is_unique,
+        )
+        price_dec = _parse_single_positive_decimal(price_val)
+        if price_dec is not None:
+            matched_prices.add(price_dec)
+        else:
+            missing_days.append(day)
+
+    flag = '是' if missing_days else '否'
+    if not matched_prices:
+        price_display = '无单价'
+    elif len(matched_prices) == 1:
+        price_display = _to_excel_number(next(iter(matched_prices)))
+    else:
+        price_display = '；'.join(_format_decimal_label(p) for p in sorted(matched_prices))
+    missing_text = _format_missing_dates_streak(missing_days) or None
+    return flag, price_display, missing_text
+
+
+def _daily_price_index_from_sheet(price_ws):
+    rows = price_ws.iter_rows(values_only=True)
     header = next(rows, None)
     if header is None:
         raise BillCollectionError('新蓝橙兼职价格档案缺少表头')
-    positions = {}
-    for index, cell in enumerate(header):
-        text = str(cell.value).strip() if cell is not None and cell.value is not None else ''
-        if text and text not in positions:
-            positions[text] = index
-    missing = [name for name in ('身份证号', '兼职价格') if name not in positions]
-    if missing:
-        raise BillCollectionError('新蓝橙兼职价格档案缺少字段：' + '、'.join(missing))
-    id_col, price_col = positions['身份证号'], positions['兼职价格']
-    result = set()
-    for row in rows:
-        values = [cell.value for cell in row]
-        price = _order_value(values[price_col] if price_col < len(values) else None)
-        if price is None or price <= 0:
-            continue
-        identity = values[id_col] if id_col < len(values) else None
-        if identity is None:
-            continue
-        try:
-            result.add(identity)
-        except TypeError:
-            continue
-    return result
+    return _build_daily_price_index(header, list(rows))
 
 
 @measured('fill_price')
-def _fill_price_flag(main_ws, price_ws):
-    """兼职骑手按身份证号匹配价格档案：全部为0或无记录标“是”，存在正价标“否”。"""
-    positive = _positive_price_ids(price_ws)
+def _fill_price_flag(main_ws, price_ws, active_days_map=None, daily_name_riders=None):
+    """兼职骑手逐日校验有单量日期的蓝橙单价，并回填蓝橙单价与无单价日期列。"""
+    daily_index = _daily_price_index_from_sheet(price_ws)
     header = {}
     for column in range(1, main_ws.max_column + 1):
         value = main_ws.cell(row=3, column=column).value
         if value is not None and str(value).strip() not in header:
             header[str(value).strip()] = column
-    missing = [name for name in ('骑手身份证', '骑手类型', PRICE_FLAG_FIELD)
-               if name not in header]
+    missing = [
+        name for name in (
+            '团队名称', '骑手ID', '骑手姓名', '骑手身份证', '骑手类型',
+            PRICE_FLAG_FIELD, PRICE_VALUE_FIELD, PRICE_MISSING_DATES_FIELD,
+        )
+        if name not in header
+    ]
     if missing:
         raise BillCollectionError('主表缺少字段：' + '、'.join(missing))
     apply_data = style_applier(main_ws, font=_DATA_FONT, alignment=_CENTER)
     parttime = yes_count = 0
     for row_index in range(4, main_ws.max_row + 1):
+        team = main_ws.cell(row=row_index, column=header['团队名称']).value
+        rider = _rider_key(main_ws.cell(row=row_index, column=header['骑手ID']).value)
+        rider_name = main_ws.cell(row=row_index, column=header['骑手姓名']).value
         identity = main_ws.cell(row=row_index, column=header['骑手身份证']).value
         cooperation = main_ws.cell(row=row_index, column=header['骑手类型']).value
         if str(cooperation).strip() == PARTTIME:
             parttime += 1
-            try:
-                value = '否' if identity in positive else '是'
-            except TypeError:
-                value = '是'
-            if value == '是':
+            days = (active_days_map or {}).get((_team_key(team), rider), set())
+            flag, price_val, missing_text = _evaluate_parttime_daily_price(
+                days, team, rider, rider_name, identity, daily_index, daily_name_riders
+            )
+            if flag == '是':
                 yes_count += 1
         else:
-            value = '否'
-        cell = main_ws.cell(row=row_index, column=header[PRICE_FLAG_FIELD], value=value)
-        apply_data(cell)
+            flag, price_val, missing_text = '否', None, None
+        for field_name, cell_val in (
+            (PRICE_FLAG_FIELD, flag),
+            (PRICE_VALUE_FIELD, price_val),
+            (PRICE_MISSING_DATES_FIELD, missing_text),
+        ):
+            cell = main_ws.cell(row=row_index, column=header[field_name], value=cell_val)
+            apply_data(cell)
     return parttime, yes_count
 
 
@@ -1349,7 +1573,7 @@ _ANALYSIS_KEYS = ('running', 'parttime', 'fulltime', 'unjoined', 'noted',
                   'first_run')
 
 
-def _analysis_groups(entries, group_by_city):
+def _analysis_groups(entries, group_by_city, parttime_only=False):
     """按站点（城市表）或城市（汇总表）聚合，按「站点+骑手ID」分行计数，跨站不合并。"""
     groups = {}
     for entry in entries:
@@ -1361,15 +1585,27 @@ def _analysis_groups(entries, group_by_city):
     rows = []
     for key, bucket in groups.items():
         running = len(bucket['running'])
+        if parttime_only:
+            counts = [
+                running,
+                len(bucket['parttime']),
+                len(bucket['fulltime']),
+                len(bucket['unjoined']),
+                None,
+                len(bucket['price_yes']),
+                len(bucket['pay_unbound']),
+            ]
+        else:
+            # 涉及活动金额暂不填，保持空列；兼职占比由写入方按 G 列格式输出
+            counts = [running, len(bucket['parttime']),
+                      len(bucket['fulltime']), len(bucket['unjoined']), None,
+                      len(bucket['noted']), len(bucket['maintained']), len(bucket['plans']), None,
+                      len(bucket['price_yes']), len(bucket['left_running']),
+                      len(bucket['pay_unbound']), len(bucket['first_run'])]
         rows.append({
             'city': key[0],
             'team': '' if group_by_city else key[1],
-            # 涉及活动金额暂不填，保持空列；兼职占比由写入方按 G 列格式输出
-            'counts': [running, len(bucket['parttime']),
-                       len(bucket['fulltime']), len(bucket['unjoined']), None,
-                       len(bucket['noted']), len(bucket['maintained']), len(bucket['plans']), None,
-                       len(bucket['price_yes']), len(bucket['left_running']),
-                       len(bucket['pay_unbound']), len(bucket['first_run'])],
+            'counts': counts,
             'ratio': len(bucket['parttime']) / running if running else None,
         })
     return rows
@@ -1627,12 +1863,14 @@ def _write_guide_sheet(ws, main_ws, city, month):
 
 @profiled('abnormal_followup', 7, 'output_dir')
 def generate_abnormal_followup(binding_file, ub_file, price_file, archive_file, goods_file,
-                               city, month, output_dir, log=None, cancelled=None, stamp=None):
+                               city, month, output_dir, log=None, cancelled=None, stamp=None,
+                               followup_mode=FOLLOWUP_MODE_FULLTIME):
     """组装异常骑手跟进工作簿，返回成品文件 Path。"""
     from followup_fast_io import generate_abnormal_followup_fast
     return generate_abnormal_followup_fast(
         binding_file, ub_file, price_file, archive_file, goods_file,
         city, month, output_dir, log=log, cancelled=cancelled, stamp=stamp,
+        followup_mode=followup_mode,
     )
 
 
@@ -1724,7 +1962,12 @@ def _legacy_generate_abnormal_followup(binding_file, ub_file, price_file, archiv
         price_ws = _find_sheet(book, '新蓝橙兼职价格档案')
         if price_ws is None:
             raise BillCollectionError('生成结构缺少子表：新蓝橙兼职价格档案')
-        parttime, price_yes = _fill_price_flag(main_ws, price_ws)
+        parttime, price_yes = _fill_price_flag(
+            main_ws,
+            price_ws,
+            active_days_map=detail_analysis.get('active_days'),
+            daily_name_riders=detail_analysis.get('daily_name_riders'),
+        )
         progress(f'[异常骑手跟进] 主表兼职无单价报备：兼职 {parttime} 人，'
                  f'是 {price_yes} 人、否 {parttime - price_yes} 人；其他骑手类型默认否')
         detail_ws = _find_sheet(book, '骑手详情表')
@@ -1745,7 +1988,7 @@ def _legacy_generate_abnormal_followup(binding_file, ub_file, price_file, archiv
         noted = _fill_maintenance_notes(main_ws)
         progress(f'[异常骑手跟进] 主表备注：租车/住宿天数少于出勤天数 {noted} 行；'
                  f'是否需跟进城市维护按备注是否为空判定')
-        _autofit_columns(main_ws, (ABNORMAL_REASON_FIELD, NOTE_FIELD))
+        _autofit_columns(main_ws, (PRICE_VALUE_FIELD, PRICE_MISSING_DATES_FIELD, ABNORMAL_REASON_FIELD, NOTE_FIELD))
         _border_main(main_ws)
         progress('[异常骑手跟进] 主表数据行已统一加细实线边框，异常原因/备注列宽已自适应')
         # 4) 模板中未改写的辅助表同样居中
@@ -1895,7 +2138,7 @@ def _legacy_build_followup_summaries(root, config, files, items, cancelled):
                 _sort_archive_sheet(archive_ws)
             main_summary = _find_sheet(base, '异常骑手跟进表')
             if main_summary is not None:
-                _autofit_columns(main_summary, (ABNORMAL_REASON_FIELD, NOTE_FIELD))
+                _autofit_columns(main_summary, (PRICE_VALUE_FIELD, PRICE_MISSING_DATES_FIELD, ABNORMAL_REASON_FIELD, NOTE_FIELD))
                 _border_main(main_summary)
                 main_summary.freeze_panes = 'A4'
             analysis_ws = _find_sheet(base, ANALYSIS_FIELD)

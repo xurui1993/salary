@@ -2,7 +2,7 @@ export interface DownloadUser { id: string; username: string; role: string; enab
 export type DownloadFetch = (url: string, init?: RequestInit) => Promise<Response>;
 export interface ItemSelection { city: string; dataset: string; start: string; end: string }
 export interface Recovery { mode: 'resume_existing' | 'retry_unsubmitted' | 'blocked'; reason: string }
-export interface CreateSelection { cities: string[]; datasets: string[]; start: string; end: string; refresh_history?: boolean; waybill_all_city_send?: boolean; lanorange_months?: string[]; mdr_projects?: string[]; include_separation?: boolean; exclude_separation?: boolean; merchant_by_city?: boolean; xiaoxiang_all_dates?: boolean; task_kind?: 'download' | 'generate'; generation_target?: string }
+export interface CreateSelection { cities: string[]; datasets: string[]; start: string; end: string; refresh_history?: boolean; waybill_all_city_send?: boolean; lanorange_months?: string[]; mdr_projects?: string[]; include_separation?: boolean; exclude_separation?: boolean; merchant_by_city?: boolean; xiaoxiang_all_dates?: boolean; followup_mode?: 'fulltime' | 'parttime'; task_kind?: 'download' | 'generate'; generation_target?: string }
 export interface RequestAttempt<T> { request_id: string; payload: T }
 // abnormal_riders（异常骑手整理生成表）依赖新蓝橙全量成品。
 export const isBaize = (id: string) => id === 'baize_employees';
@@ -59,7 +59,8 @@ export function selectionKey(value: CreateSelection) {
     ...(value.refresh_history ? { refresh_history: true } : {}), ...(value.waybill_all_city_send ? { waybill_all_city_send: true } : {}),
     ...(value.lanorange_months?.length ? {lanorange_months: [...value.lanorange_months].sort()} : {}),
     ...(value.include_separation ? { include_separation: true } : {}),
-    ...(value.exclude_separation !== undefined ? { exclude_separation: value.exclude_separation } : {}) });
+    ...(value.exclude_separation !== undefined ? { exclude_separation: value.exclude_separation } : {}),
+    ...(value.followup_mode === 'parttime' ? { followup_mode: 'parttime' } : {}) });
 }
 export function newRequestId() {
   if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID();

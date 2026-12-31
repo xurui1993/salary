@@ -81,7 +81,9 @@ def _fingerprint(config):
     # Manifests record follow-up dependencies expanded; normalize both sides so
     # a committed checkpoint can be restored against the original selection.
     from download_service import expand_followup_datasets
-    public["datasets"] = sorted(expand_followup_datasets(public["datasets"]))
+    public["datasets"] = sorted(expand_followup_datasets(public["datasets"], config.get("followup_mode")))
+    if config.get("followup_mode"):
+        public["followup_mode"] = config["followup_mode"]
     if config.get("refresh_history"):
         public["refresh_history"] = True
     if config.get("order_export_concurrency"):
@@ -206,8 +208,8 @@ def _public(run):
 
 def _initial_items(config):
     from lanorange_mdr_catalog import ALL_CITIES
-    from download_service import expand_followup_datasets
-    datasets = expand_followup_datasets(config['datasets'])
+    from download_service import expand_followup_datasets, followup_dependencies
+    datasets = expand_followup_datasets(config['datasets'], config.get('followup_mode'))
     if 'xiaoxiang_abnormal_followup' in datasets:
         return [{'city': ALL_CITIES, 'dataset': dataset,
                  'start': config['start'], 'end': config['end'],
@@ -243,8 +245,9 @@ def _initial_items(config):
         chosen = {_key(item) for item in keep}
         for generator, dependencies in GENERATOR_DEPENDENCIES.items():
             if any(item['dataset'] == generator for item in keep):
+                deps = followup_dependencies(config.get('followup_mode')) if generator == 'abnormal_followup' else dependencies
                 keep.extend(item for item in items
-                            if item['dataset'] in dependencies and _key(item) not in chosen)
+                            if item['dataset'] in deps and _key(item) not in chosen)
                 chosen = {_key(item) for item in keep}
         items = keep
     return items
@@ -278,7 +281,7 @@ def delivery_scope_error(info, config, suffix):
                      and info.get('dataset') == 'invitation_summary'
                      and 'invitation_records' in config['datasets'] and len(config['cities']) > 1
                      and suffix == '.xlsx' and info.get('start') == config['start'] and info.get('end') == config['end'])
-    allowed_datasets = set(expand_followup_datasets(config['datasets']))
+    allowed_datasets = set(expand_followup_datasets(config['datasets'], config.get('followup_mode')))
     summary_scope = summary_scope or (is_summary and info.get('city') == '多城市汇总'
                      and info.get('dataset') in allowed_datasets and len(config['cities']) > 1
                      and suffix == '.xlsx'

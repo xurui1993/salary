@@ -24,6 +24,7 @@ import {
   summarizeSelectedReportsScope,
   toggleReportMonthSelection,
   toggleReportSelection,
+  type FollowupMode,
   type ReportDefinition,
 } from '../lib/reportBuilder';
 import { computeDateRangeSpanDays, resolveYesterdayDate } from '../lib/workbench';
@@ -59,6 +60,8 @@ export interface ReportBuilderProps {
   onExcludeSeparation?: (value: boolean) => void;
   includeSeparation?: boolean;
   onSeparation?: (value: boolean) => void;
+  followupMode?: FollowupMode;
+  onFollowupMode?: (value: FollowupMode) => void;
   locked: boolean;
   creating: boolean;
   disabled: boolean;
@@ -141,6 +144,8 @@ export function ReportBuilder(props: ReportBuilderProps) {
       : [];
   const isCityRangeScope = scopeSummary.effectiveScope === 'city_range';
   const isProblemReport = selectedReports.some(report => report.id === 'problem');
+  const isAbnormalFollowupReport = selectedReports.some(report => report.id === 'abnormal_followup');
+  const effectiveFollowupMode: FollowupMode = props.followupMode === 'parttime' ? 'parttime' : 'fulltime';
   const effectiveWindowDays = props.orderWindowDays || (isProblemReport ? 90 : 60);
   const orderWindowBounds = computeOrderWindowBounds(props.today, effectiveWindowDays);
   const minRangeDate = isProblemReport ? orderWindowBounds.earliest : undefined;
@@ -940,8 +945,40 @@ export function ReportBuilder(props: ReportBuilderProps) {
               </small>
             )}
 
-            {(scopeSummary.needsSeparation || isProblemReport) && (
+            {(scopeSummary.needsSeparation || isProblemReport || isAbnormalFollowupReport) && (
               <div className="wb-date-rule-bar flex-wrap" role="group" aria-label="报表过滤与重采选项">
+                {isAbnormalFollowupReport && props.onFollowupMode && (
+                  <div className="flex flex-wrap items-center gap-2.5 w-full pb-1">
+                    <span className="font-medium text-[var(--wbx-text-secondary)]">分析模式</span>
+                    <div className="inline-flex items-center gap-1.5" role="radiogroup" aria-label="异常跟进分析模式">
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={effectiveFollowupMode === 'fulltime'}
+                        disabled={locked}
+                        onClick={() => props.onFollowupMode?.('fulltime')}
+                        className={`wb-station-radio-btn ${effectiveFollowupMode === 'fulltime' ? 'is-active' : ''}`}
+                      >
+                        全职
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={effectiveFollowupMode === 'parttime'}
+                        disabled={locked}
+                        onClick={() => props.onFollowupMode?.('parttime')}
+                        className={`wb-station-radio-btn ${effectiveFollowupMode === 'parttime' ? 'is-active' : ''}`}
+                      >
+                        兼职
+                      </button>
+                    </div>
+                    <span className="text-[11.5px] font-normal text-[var(--wbx-text-subtle)]">
+                      {effectiveFollowupMode === 'parttime'
+                        ? '仅分析发薪未绑与兼职无单价（仅采集支付绑定、蓝橙价格档案与骑手档案，不下载 UB 账单和物资租用）'
+                        : '完整异常骑手跟进（采集全部 5 项关联资料）'}
+                    </span>
+                  </div>
+                )}
                 {scopeSummary.needsSeparation && (
                   <label className="flex items-center gap-2 cursor-pointer font-medium text-[var(--wbx-text-secondary)]">
                     <input
@@ -1230,6 +1267,14 @@ export function ReportBuilder(props: ReportBuilderProps) {
                       : '未选择城市'}
               </span>
             </div>
+            {isAbnormalFollowupReport && (
+              <div className="wb-compact-scope-row">
+                <span className="wb-compact-scope-k">分析模式</span>
+                <span className="wb-compact-scope-v">
+                  {effectiveFollowupMode === 'parttime' ? '兼职（仅发薪未绑与兼职无单价）' : '全职（完整异常跟进）'}
+                </span>
+              </div>
+            )}
             {scopeSummary.needsSeparation && (
               <div className="wb-compact-scope-row">
                 <span className="wb-compact-scope-k">站点范围</span>
