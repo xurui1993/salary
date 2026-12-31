@@ -29,7 +29,12 @@ RAW_UB_SHEET_TITLE = '风神UB账单'
 STATS_FILENAME = 'rebind_stats.json'
 
 STATUS_REBOUND = '已换绑'
+STATUS_REBOUND_EFFECTIVE = '已换绑-生效中'
+STATUS_REBOUND_WAIT_EFFECTIVE = '已换绑-待生效'
+STATUS_REBOUND_UNCONFIRMED = '已换绑-未确认'
 STATUS_UNREBOUND = '未换绑'
+# 分析表「已换绑人数」仅计入已确认的生效中与待生效；「已换绑-未确认」不归属已换绑人数
+REBOUND_COUNTED_STATUSES = frozenset({STATUS_REBOUND_EFFECTIVE, STATUS_REBOUND_WAIT_EFFECTIVE})
 
 BIND_EFFECTIVE = '生效中'
 BIND_WAIT_EFFECTIVE = '待生效'
@@ -481,8 +486,28 @@ def _compare_plans(eff_plan, ub_plans):
     return '一致' if norm_ub == {norm_eff} else '不一致'
 
 
+def _pick_rebound_record(records):
+    """在指定状态列表中查找扣款方案 YYYYMM >= 202612 的记录（优先取方案年月与生效时间最新者）。"""
+    matched = []
+    for rec in records:
+        ym, st = classify_rebind_status(rec['deduction_plan'])
+        if st == STATUS_REBOUND:
+            matched.append((ym, rec['effective_time_text'], rec))
+    if not matched:
+        return None, ''
+    matched.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return matched[0][2], matched[0][0]
+
+
 def _build_detail_rows(city, rider_stations, binding_by_key, ub_by_key):
-    """三源对照：每个 (骑手ID, 团队/站点名称) 保留 1 行，以薪资方案绑定「生效中」为换绑判定主口径。"""
+    """三源对照：每个 (骑手ID, 团队/站点名称) 保留 1 行。
+
+    换绑状态（不做强校验，按优先级判定）：
+      1) 存在「生效中」且扣款方案 >= 202612 -> 已换绑-生效中
+      2) 否则存在「待生效」且扣款方案 >= 202612 -> 已换绑-待生效
+      3) 否则存在「待确认」且扣款方案 >= 202612 -> 已换绑-未确认（分析表不计入已换绑人数）
+      4) 其余 -> 未换绑
+    """
     detail_rows = []
     for item in rider_stations:
         key = (item['rider_id'], item['team_key'])
@@ -493,6 +518,7 @@ def _build_detail_rows(city, rider_stations, binding_by_key, ub_by_key):
         wait_eff_recs = [r for r in bind_recs if r['bind_status'] == BIND_WAIT_EFFECTIVE]
         wait_cfm_recs = [r for r in bind_recs if r['bind_status'] == BIND_WAIT_CONFIRM]
 
+        # 互斥主绑定状态：生效中 > 待生效 > 待确认 > 未绑定
         if eff_recs:
             main_bind_status = BIND_EFFECTIVE
             eff_recs.sort(
@@ -505,26 +531,47 @@ def _build_detail_rows(city, rider_stations, binding_by_key, ub_by_key):
             chosen_eff = eff_recs[0]
             eff_plan = chosen_eff['deduction_plan']
             eff_time = chosen_eff['effective_time']
-            plan_ym, rebind_status = classify_rebind_status(eff_plan)
+            eff_ym, _ = classify_rebind_status(eff_plan)
             bind_rider_name = chosen_eff['rider_name']
         elif wait_eff_recs:
             main_bind_status = BIND_WAIT_EFFECTIVE
             eff_plan = ''
             eff_time = wait_eff_recs[0]['effective_time']
-            plan_ym, rebind_status = '', STATUS_UNREBOUND
+            eff_ym = ''
             bind_rider_name = wait_eff_recs[0]['rider_name']
         elif wait_cfm_recs:
             main_bind_status = BIND_WAIT_CONFIRM
             eff_plan = ''
             eff_time = wait_cfm_recs[0]['effective_time']
-            plan_ym, rebind_status = '', STATUS_UNREBOUND
+            eff_ym = ''
             bind_rider_name = wait_cfm_recs[0]['rider_name']
         else:
             main_bind_status = BIND_UNBOUND
             eff_plan = ''
             eff_time = None
-            plan_ym, rebind_status = '', STATUS_UNREBOUND
+            eff_ym = ''
             bind_rider_name = ''
+
+        # 换绑状态判定（生效中 > 待生效 > 未确认 > 未换绑）
+        rebound_eff, rebound_eff_ym = _pick_rebound_record(eff_recs)
+        rebound_wait_eff, rebound_wait_eff_ym = _pick_rebound_record(wait_eff_recs)
+        rebound_wait_cfm, rebound_wait_cfm_ym = _pick_rebound_record(wait_cfm_recs)
+        if rebound_eff is not None:
+            rebind_status = STATUS_REBOUND_EFFECTIVE
+            plan_ym = rebound_eff_ym
+        elif rebound_wait_eff is not None:
+            rebind_status = STATUS_REBOUND_WAIT_EFFECTIVE
+            plan_ym = rebound_wait_eff_ym
+            if eff_time is None:
+                eff_time = rebound_wait_eff['effective_time']
+        elif rebound_wait_cfm is not None:
+            rebind_status = STATUS_REBOUND_UNCONFIRMED
+            plan_ym = rebound_wait_cfm_ym
+            if eff_time is None:
+                eff_time = rebound_wait_cfm['effective_time']
+        else:
+            rebind_status = STATUS_UNREBOUND
+            plan_ym = eff_ym
 
         pending_notes = []
         for rec in (*wait_eff_recs, *wait_cfm_recs):
@@ -579,7 +626,7 @@ def _aggregate_stats(detail_rows, city):
     station_buckets = {}
     for row in detail_rows:
         orders = int(row['total_orders'])
-        is_ok = row['rebind_status'] == STATUS_REBOUND
+        is_ok = row['rebind_status'] in REBOUND_COUNTED_STATUSES
         b_status = row['bind_status']
         for bucket in (city_bucket, station_buckets.setdefault(row['team_name'], _empty_bucket())):
             bucket['total_riders'] += 1
@@ -675,6 +722,14 @@ def _make_formats(book):
             'bg_color': '#E2EFDA', 'font_color': '#375623', 'font_name': '微软雅黑', 'font_size': 10,
             'align': 'center', 'valign': 'vcenter', 'border': 1,
         }),
+        'rebound_wait': book.add_format({
+            'bg_color': '#DDEBF7', 'font_color': '#1F4E78', 'font_name': '微软雅黑', 'font_size': 10,
+            'align': 'center', 'valign': 'vcenter', 'border': 1,
+        }),
+        'rebound_unconfirmed': book.add_format({
+            'bg_color': '#FFF2CC', 'font_color': '#7F6000', 'font_name': '微软雅黑', 'font_size': 10,
+            'align': 'center', 'valign': 'vcenter', 'border': 1,
+        }),
         'unrebound': book.add_format({
             'bg_color': '#FCE4D6', 'font_color': '#C00000', 'font_name': '微软雅黑', 'font_size': 10,
             'align': 'center', 'valign': 'vcenter', 'border': 1,
@@ -709,7 +764,7 @@ def _write_summary_sheet(book, formats, city_summaries, station_rows, month):
     ws.merge_range(0, 0, 1, 0, '城市', hdr[0])
     ws.merge_range(0, 1, 1, 1, '站点', hdr[1])
     ws.merge_range(0, 2, 1, 2, f'{month_label}总人数', hdr[2])
-    ws.merge_range(0, 3, 0, 6, '扣款方案换绑情况（生效中>=202612）', hdr[3])
+    ws.merge_range(0, 3, 0, 6, '扣款方案换绑情况（生效中/待生效>=202612）', hdr[3])
     ws.merge_range(0, 7, 0, 10, '绑定状态分布', hdr[7])
 
     for offset, title in enumerate(ANALYSIS_SUB_HEADERS):
@@ -801,7 +856,14 @@ def _write_detail_sheet(book, formats, detail_rows):
             col_name = DETAIL_HEADERS[c_idx]
             val = row[key]
             if key == 'rebind_status':
-                fmt = formats['rebound'] if val == STATUS_REBOUND else formats['unrebound']
+                if val == STATUS_REBOUND_EFFECTIVE:
+                    fmt = formats['rebound']
+                elif val == STATUS_REBOUND_WAIT_EFFECTIVE:
+                    fmt = formats['rebound_wait']
+                elif val == STATUS_REBOUND_UNCONFIRMED:
+                    fmt = formats['rebound_unconfirmed']
+                else:
+                    fmt = formats['unrebound']
                 ws.write_string(r_idx, c_idx, str(val), fmt)
             elif key == 'plan_match' and val == '不一致':
                 ws.write_string(r_idx, c_idx, str(val), formats['mismatch'])
@@ -876,8 +938,6 @@ def generate_deduction_rebind(detail_file, ub_file, city, month, start, end, out
         _write_detail_sheet(book, formats, detail_rows)
         _checkpoint(cancelled)
         _write_raw_sheet(book, formats, RAW_BINDING_SHEET_TITLE, bind_headers, bind_raw_rows)
-        _checkpoint(cancelled)
-        _write_raw_sheet(book, formats, RAW_UB_SHEET_TITLE, ub_headers, ub_raw_rows)
         book.close()
         closed = True
         os.replace(temporary, target)
@@ -975,7 +1035,6 @@ def _read_city_workbook_tables(source_path, city):
 
         raw_tables = {
             RAW_BINDING_SHEET_TITLE: _extract_raw(RAW_BINDING_SHEET_TITLE),
-            RAW_UB_SHEET_TITLE: _extract_raw(RAW_UB_SHEET_TITLE),
         }
         return detail_rows, raw_tables
 
@@ -1013,8 +1072,8 @@ def build_deduction_rebind_summaries(root, config, files, items, cancelled, repo
         all_city_summaries = []
         all_station_rows = []
         all_detail_rows = []
-        merged_raw_headers = {RAW_BINDING_SHEET_TITLE: None, RAW_UB_SHEET_TITLE: None}
-        merged_raw_rows = {RAW_BINDING_SHEET_TITLE: [], RAW_UB_SHEET_TITLE: []}
+        merged_raw_headers = {RAW_BINDING_SHEET_TITLE: None}
+        merged_raw_rows = {RAW_BINDING_SHEET_TITLE: []}
 
         for info in sources:
             _checkpoint(cancelled)
@@ -1050,7 +1109,7 @@ def build_deduction_rebind_summaries(root, config, files, items, cancelled, repo
             _write_summary_sheet(book, formats, all_city_summaries, all_station_rows, month)
             _checkpoint(cancelled)
             _write_detail_sheet(book, formats, all_detail_rows)
-            for sheet_name in (RAW_BINDING_SHEET_TITLE, RAW_UB_SHEET_TITLE):
+            for sheet_name in (RAW_BINDING_SHEET_TITLE,):
                 _checkpoint(cancelled)
                 cols = merged_raw_headers[sheet_name]
                 if cols:
