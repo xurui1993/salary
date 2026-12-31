@@ -2,7 +2,7 @@
 以「骑手数据明细（有效完成单 > 0）」为全量骑手名单，精确左关联
 「UB 薪资配置台 -> 薪资方案绑定（生效中/待生效/待确认）」与「风神骑手月度 UB 账单」，
 以薪资方案绑定「生效中（EFFECTIVE）」且扣款方案含 YYYYMM >= 202612 为换绑成功主口径，
-输出对齐异常跟进表排版的「城市汇总分析」、三源对照「扣款方案换绑明细」及全部原始底表。
+输出对齐异常跟进表排版的「城市汇总分析」、三源对照「扣款方案换绑明细」及「薪资方案绑定」「风神UB账单」原始底表。
 """
 import datetime as dt
 import hashlib
@@ -13,12 +13,12 @@ from pathlib import Path
 
 import pandas as pd
 import xlsxwriter
-from openpyxl import load_workbook
 
 from download_archive import archive_filename
+from fast_xlsx import open_values
 from fengshen_bill import BillCollectionError, atomic_json, column_width, display_width
 from order_dates import natural_dates
-from parttime_source import _locate_ub_sheet
+from parttime_source import ID_COLUMNS, label as ub_label
 
 REBIND_THRESHOLD_YM = 202612
 SUMMARY_CITY = '多城市汇总'
@@ -26,7 +26,6 @@ SUMMARY_SHEET_TITLE = '城市汇总分析'
 DETAIL_SHEET_TITLE = '扣款方案换绑明细'
 RAW_BINDING_SHEET_TITLE = '薪资方案绑定'
 RAW_UB_SHEET_TITLE = '风神UB账单'
-RAW_DETAIL_SHEET_TITLE = '骑手数据明细'
 STATS_FILENAME = 'rebind_stats.json'
 
 STATUS_REBOUND = '已换绑'
@@ -43,27 +42,25 @@ DETAIL_HEADERS = [
     '待生效/待确认扣款方案', 'UB账单周期', 'UB账单扣款方案名称ID', 'UB账单状态', '两表扣款方案一致',
 ]
 
-# 异常跟进表风格：两行分组合并表头（14 列：A-N）
+# 异常跟进表风格：两行分组合并表头（11 列：A-K）
 # A1:A2 城市, B1:B2 站点 (黄)
-# C1:D1 {M}月基础统计 (绿): 总人数, 总单量
-# E1:J1 扣款方案换绑情况 (黄): 已换绑人数, 已换绑占比, 已换绑单量, 未换绑人数, 未换绑占比, 未换绑单量
-# K1:N1 绑定状态分布 (橙): 生效中人数, 待生效人数, 待确认人数, 未绑定人数
-ANALYSIS_DATA_COLUMNS = 14
+# C1:C2 {M}月总人数 (绿)
+# D1:G1 扣款方案换绑情况（生效中>=202612） (黄): 已换绑人数, 已换绑占比, 未换绑人数, 未换绑占比
+# H1:K1 绑定状态分布 (橙): 生效中人数, 待生效人数, 待确认人数, 未绑定人数
+ANALYSIS_DATA_COLUMNS = 11
 ANALYSIS_SUB_HEADERS = (
-    '总人数', '总单量',
-    '已换绑人数', '已换绑占比', '已换绑单量',
-    '未换绑人数', '未换绑占比', '未换绑单量',
+    '已换绑人数', '已换绑占比',
+    '未换绑人数', '未换绑占比',
     '生效中人数', '待生效人数', '待确认人数', '未绑定人数',
 )
 ANALYSIS_HEADER_FILLS = (
     ((0, 1), '#FFFF00'),
-    ((2, 3), '#92D050'),
-    ((4, 9), '#FFFF00'),
-    ((10, 13), '#FFC000'),
+    ((2, 2), '#92D050'),
+    ((3, 6), '#FFFF00'),
+    ((7, 10), '#FFC000'),
 )
 ANALYSIS_TOTAL_FILL = '#00B0F0'
-ANALYSIS_REBOUND_RATIO_COL = 5    # F 列（0-indexed）
-ANALYSIS_UNREBOUND_RATIO_COL = 8  # I 列（0-indexed，加红色数据条）
+ANALYSIS_UNREBOUND_RATIO_COL = 6  # G 列（0-indexed，加红色数据条）
 
 _TRAILING_PLAN_ID_RE = re.compile(r'[（(]\s*\d+\s*[）)]\s*$')
 _PLAN_YM_RE = re.compile(r'(?<!\d)(20\d{2}(?:0[1-9]|1[0-2]))(?!\d)')
@@ -73,14 +70,19 @@ _FLOAT_RE = re.compile(r'^-?\d+\.\d+$')
 _DATE_RE = re.compile(r'^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$')
 _DATETIME_RE = re.compile(r'^(\d{4})[-/](\d{1,2})[-/](\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?$')
 _COMPACT_DATE_RE = re.compile(r'^(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$')
+_NUM_START = frozenset('0123456789-')
 
-# 超过 15 位容易在 Excel 丢精度的长 ID 列名关键字；短于等于 15 位整数 ID 转真实数值配 '0' 格式
+# 超过 15 位容易在 Excel 丢精度的长 ID 列及纯周期文本列
 _FORCE_TEXT_COLUMNS = frozenset({'绑定ID', '账单ID', '方案年月', '账单周期', 'UB账单周期'})
 
 
 def _normalize_rider_id(value):
     if value is None:
         return ''
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
     text = str(value).strip()
     if not text or text.lower() in ('nan', 'none'):
         return ''
@@ -114,7 +116,7 @@ def _parse_datetime_or_date(value):
     if isinstance(value, dt.date):
         return value
     text = _clean_text(value)
-    if not text:
+    if not text or text[0] not in _NUM_START:
         return None
     m_dt = _DATETIME_RE.match(text)
     if m_dt:
@@ -139,51 +141,56 @@ def _parse_datetime_or_date(value):
 
 
 def _convert_cell_value(value, col_name=''):
-    """将单元格中的数值文本与日期文本统一转换为真实的 Python 数值/日期类型。"""
+    """将单元格中的数值文本与日期文本统一转换为真实的 Python 数值/日期类型（快速路径跳过普通文本）。"""
     if value is None:
         return None
-    if isinstance(value, bool):
+    t = type(value)
+    if t is int:
+        return value
+    if t is float:
+        return int(value) if (value.is_integer() and abs(value) < 10**15) else value
+    if t is bool:
         return str(value)
-    if isinstance(value, (dt.datetime, dt.date)):
-        return value.replace(tzinfo=None) if isinstance(value, dt.datetime) else value
-    if isinstance(value, (int, float)):
-        if isinstance(value, float) and value.is_integer() and abs(value) < 10**15:
-            return int(value)
+    if t is dt.datetime:
+        return value.replace(tzinfo=None)
+    if t is dt.date:
         return value
 
-    text = _clean_text(value)
-    if not text:
+    text = str(value).strip()
+    if not text or text in ('nan', 'None', 'NaN'):
         return None
 
-    # 强制保留文本的列（如 17 位长绑定ID、账单周期区间、6位方案年月等）
-    if col_name in _FORCE_TEXT_COLUMNS:
+    # 快速路径：非数字/负号开头直接当普通文本，避免对中文站点/姓名/方案名跑正则
+    if text[0] not in _NUM_START or col_name in _FORCE_TEXT_COLUMNS:
         return text
 
-    # 1. 尝试解析日期时间 / 日期（避免把 8 位日期误当整数，仅对含分隔符的日期或在日期列中解析 8 位紧凑日期）
-    if _DATETIME_RE.match(text) or _DATE_RE.match(text):
+    # 1. 日期时间 / 日期（长度特征快速过滤）
+    n = len(text)
+    if 8 <= n <= 26 and ('-' in text or '/' in text):
         parsed = _parse_datetime_or_date(text)
         if parsed is not None:
             return parsed
-    if ('日期' in col_name or '时间' in col_name) and _COMPACT_DATE_RE.match(text):
+    elif n == 8 and ('日期' in col_name or '时间' in col_name) and _COMPACT_DATE_RE.match(text):
         parsed = _parse_datetime_or_date(text)
         if parsed is not None:
             return parsed
 
-    # 2. 尝试解析百分比文本（如 "12.50%"）
-    if text.endswith('%') and len(text) > 1:
+    # 2. 百分比文本
+    if text[-1] == '%' and n > 1:
         num_part = text[:-1].strip().replace(',', '')
         if _INT_RE.match(num_part) or _FLOAT_RE.match(num_part):
             return ('__pct__', float(num_part) / 100.0)
 
-    # 3. 尝试解析整数 / 浮点数值文本（排除前导 0 编码和超过 15 位防 Excel 精度丢失的长串）
+    # 3. 整数 / 浮点数值文本（排除前导 0 编码和超过 15 位防 Excel 精度丢失的长串）
     raw_num = text.replace(',', '') if (',' in text and re.fullmatch(r'-?\d{1,3}(?:,\d{3})+(?:\.\d+)?', text)) else text
     if _INT_RE.match(raw_num):
-        digits = raw_num.lstrip('-')
-        if len(digits) <= 15 and not (len(digits) > 1 and digits.startswith('0')):
+        digits = raw_num[1:] if raw_num[0] == '-' else raw_num
+        if len(digits) <= 15 and not (len(digits) > 1 and digits[0] == '0'):
             return int(raw_num)
         return text
     if _FLOAT_RE.match(raw_num):
-        digits = raw_num.split('.')[0].lstrip('-')
+        int_part = raw_num.split('.', 1)[0]
+        digits = int_part[1:] if int_part[0] == '-' else int_part
         if len(digits) <= 15:
             val = float(raw_num)
             return int(val) if val.is_integer() else val
@@ -196,20 +203,24 @@ def _write_typed_cell(ws, row_idx, col_idx, value, formats, *, col_name='', alig
     if converted is None or converted == '':
         ws.write_blank(row_idx, col_idx, None, txt_fmt)
         return
-    if isinstance(converted, tuple) and len(converted) == 2 and converted[0] == '__pct__':
-        ws.write_number(row_idx, col_idx, converted[1], formats['pct'])
-        return
-    if isinstance(converted, dt.datetime):
-        ws.write_datetime(row_idx, col_idx, converted, formats['datetime'])
-        return
-    if isinstance(converted, dt.date):
-        ws.write_datetime(row_idx, col_idx, dt.datetime(converted.year, converted.month, converted.day), formats['date'])
-        return
-    if isinstance(converted, int):
+    t = type(converted)
+    if t is int:
         ws.write_number(row_idx, col_idx, converted, formats['int'])
         return
-    if isinstance(converted, float):
+    if t is float:
         ws.write_number(row_idx, col_idx, converted, formats['float'])
+        return
+    if t is str:
+        ws.write_string(row_idx, col_idx, converted, txt_fmt)
+        return
+    if t is dt.datetime:
+        ws.write_datetime(row_idx, col_idx, converted, formats['datetime'])
+        return
+    if t is dt.date:
+        ws.write_datetime(row_idx, col_idx, dt.datetime(converted.year, converted.month, converted.day), formats['date'])
+        return
+    if t is tuple and len(converted) == 2 and converted[0] == '__pct__':
+        ws.write_number(row_idx, col_idx, converted[1], formats['pct'])
         return
     ws.write_string(row_idx, col_idx, str(converted), txt_fmt)
 
@@ -324,14 +335,13 @@ def _prepare_rider_station_orders(detail_frame, start, end):
 
 
 def _read_binding_records(binding_path):
-    """读取「薪资方案绑定」原始 XLSX，返回 (headers, raw_rows, by_rider_station)。"""
+    """使用 calamine 快速读取「薪资方案绑定」原始 XLSX，返回 (headers, raw_rows, by_rider_station)。"""
     path = Path(binding_path)
     if not path.is_file():
         raise BillCollectionError(f'缺少薪资方案绑定文件：{path.name}')
-    wb = load_workbook(path, read_only=True, data_only=True)
-    try:
-        sheet = wb[RAW_BINDING_SHEET_TITLE] if RAW_BINDING_SHEET_TITLE in wb.sheetnames else wb.active
-        row_iter = sheet.iter_rows(values_only=True)
+    with open_values(path) as wb:
+        sheet_name = RAW_BINDING_SHEET_TITLE if RAW_BINDING_SHEET_TITLE in wb.sheetnames else wb.sheetnames[0]
+        row_iter = wb.rows(sheet_name)
         raw_header = next(row_iter, None)
         if not raw_header:
             raise BillCollectionError('薪资方案绑定文件表头为空')
@@ -376,22 +386,42 @@ def _read_binding_records(binding_path):
             }
             by_key.setdefault((rider_id, team_key), []).append(record)
         return headers, raw_rows, by_key
-    finally:
-        wb.close()
 
 
 def _read_ub_records(ub_path):
-    """读取风神骑手月度 UB 账单，返回 (headers, raw_rows, by_rider_station)。"""
+    """使用 calamine 快速读取风神骑手月度 UB 账单（兼容平台原始第 4 行表头与格式化后第 1 行表头）。"""
     path = Path(ub_path)
     if not path.is_file():
         raise BillCollectionError(f'缺少风神骑手月度UB账单文件：{path.name}')
-    wb = load_workbook(path, read_only=True, data_only=True)
-    try:
-        sheet, header_row = _locate_ub_sheet(wb)
-        row_iter = sheet.iter_rows(min_row=header_row, values_only=True)
-        raw_header = next(row_iter, None)
+    required_ub = ID_COLUMNS | {'账单周期', '账单状态'}
+    with open_values(path) as wb:
+        located = None
+        for sname in wb.sheetnames:
+            head_rows = []
+            for idx, r in enumerate(wb.rows(sname), start=1):
+                head_rows.append((idx, r))
+                if idx >= 6:
+                    break
+            for idx, r in head_rows:
+                fields = [ub_label(v) for v in r]
+                if all(fields.count(name) == 1 for name in required_ub):
+                    located = (sname, idx)
+                    break
+            if located is not None:
+                break
+        if located is None:
+            raise BillCollectionError('UB 骑手账单缺少完整关键表头（前 6 行内未识别）')
+
+        sheet_name, header_row = located
+        row_iter = wb.rows(sheet_name)
+        raw_header = None
+        for idx, r in enumerate(row_iter, start=1):
+            if idx == header_row:
+                raw_header = r
+                break
         if not raw_header:
             raise BillCollectionError('风神骑手月度UB账单表头为空')
+
         headers = [str(cell).strip() if cell is not None else '' for cell in raw_header]
         while headers and not headers[-1]:
             headers.pop()
@@ -436,8 +466,6 @@ def _read_ub_records(ub_path):
             }
             by_key.setdefault((rider_id, team_key), []).append(record)
         return headers, raw_rows, by_key
-    finally:
-        wb.close()
 
 
 def _compare_plans(eff_plan, ub_plans):
@@ -465,10 +493,8 @@ def _build_detail_rows(city, rider_stations, binding_by_key, ub_by_key):
         wait_eff_recs = [r for r in bind_recs if r['bind_status'] == BIND_WAIT_EFFECTIVE]
         wait_cfm_recs = [r for r in bind_recs if r['bind_status'] == BIND_WAIT_CONFIRM]
 
-        # 互斥主绑定状态：生效中 > 待生效 > 待确认 > 未绑定
         if eff_recs:
             main_bind_status = BIND_EFFECTIVE
-            # 若存在多条生效中记录，优先选已换绑 (>= 202612) 且生效时间最新的
             eff_recs.sort(
                 key=lambda r: (
                     1 if classify_rebind_status(r['deduction_plan'])[1] == STATUS_REBOUND else 0,
@@ -500,7 +526,6 @@ def _build_detail_rows(city, rider_stations, binding_by_key, ub_by_key):
             plan_ym, rebind_status = '', STATUS_UNREBOUND
             bind_rider_name = ''
 
-        # 整理待生效/待确认提示
         pending_notes = []
         for rec in (*wait_eff_recs, *wait_cfm_recs):
             t_str = rec['effective_time_text'][:10] if rec['effective_time_text'] else ''
@@ -509,7 +534,6 @@ def _build_detail_rows(city, rider_stations, binding_by_key, ub_by_key):
             if note not in pending_notes:
                 pending_notes.append(note)
 
-        # 整理 UB 账单对照列
         ub_periods = list(dict.fromkeys(r['bill_period'] for r in ub_recs if r['bill_period']))
         ub_plans = list(dict.fromkeys(r['deduction_plan'] for r in ub_recs if r['deduction_plan']))
         ub_statuses = list(dict.fromkeys(r['bill_status'] for r in ub_recs if r['bill_status']))
@@ -540,7 +564,6 @@ def _empty_bucket():
         'total_riders': 0,
         'total_orders': 0,
         'rebound_riders': 0,
-        'rebound_orders': 0,
         'unrebound_riders': 0,
         'unrebound_orders': 0,
         'bind_effective': 0,
@@ -563,7 +586,6 @@ def _aggregate_stats(detail_rows, city):
             bucket['total_orders'] += orders
             if is_ok:
                 bucket['rebound_riders'] += 1
-                bucket['rebound_orders'] += orders
             else:
                 bucket['unrebound_riders'] += 1
                 bucket['unrebound_orders'] += orders
@@ -665,12 +687,12 @@ def _make_formats(book):
 
 
 def _write_summary_sheet(book, formats, city_summaries, station_rows, month):
-    """参考异常跟进表排版：两行分组合并表头 + 上方城市汇总 + 天蓝色汇总行 + 下方站点未换绑降序汇总 + 红色数据条。"""
+    """参考异常跟进表排版：两行分组合并表头（13 列，不含已换绑单量）+ 上方城市汇总 + 天蓝色汇总行 + 下方站点未换绑降序汇总 + 红色数据条。"""
     ws = book.add_worksheet(SUMMARY_SHEET_TITLE)
     ws.set_default_row(18)
     ws.freeze_panes(2, 0)
-    ws.set_row(0, 20)
-    ws.set_row(1, 32)
+    ws.set_row(0, 22)
+    ws.set_row(1, 30)
 
     month_label = f"{int(month[5:7])}月" if len(month) >= 7 else month
     col_widths = [10.0, 34.0] + [13.0] * (ANALYSIS_DATA_COLUMNS - 2)
@@ -683,14 +705,15 @@ def _write_summary_sheet(book, formats, city_summaries, station_rows, month):
         ws.set_column(idx, idx, min(width, 46.0))
 
     hdr = formats['analysis_hdr']
+    # 注意：Workbook 未启用 constant_memory，跨行合并（A1:A2、B1:B2、C1:C2）与跨列合并（D1:G1、H1:K1）均可完整渲染
     ws.merge_range(0, 0, 1, 0, '城市', hdr[0])
     ws.merge_range(0, 1, 1, 1, '站点', hdr[1])
-    ws.merge_range(0, 2, 0, 3, f'{month_label}基础统计', hdr[2])
-    ws.merge_range(0, 4, 0, 9, '扣款方案换绑情况（生效中>=202612）', hdr[4])
-    ws.merge_range(0, 10, 0, 13, '绑定状态分布', hdr[10])
+    ws.merge_range(0, 2, 1, 2, f'{month_label}总人数', hdr[2])
+    ws.merge_range(0, 3, 0, 6, '扣款方案换绑情况（生效中>=202612）', hdr[3])
+    ws.merge_range(0, 7, 0, 10, '绑定状态分布', hdr[7])
 
     for offset, title in enumerate(ANALYSIS_SUB_HEADERS):
-        col = 2 + offset
+        col = 3 + offset
         ws.write_string(1, col, title, hdr[col])
 
     def _emit_row(r_idx, city_val, site_val, bucket, *, is_total=False):
@@ -713,17 +736,14 @@ def _write_summary_sheet(book, formats, city_summaries, station_rows, month):
         unrebound_r = int(bucket['unrebound_riders'])
 
         ws.write_number(r_idx, 2, total_r, int_f)
-        ws.write_number(r_idx, 3, int(bucket['total_orders']), int_f)
-        ws.write_number(r_idx, 4, rebound_r, int_f)
-        ws.write_number(r_idx, 5, _ratio(rebound_r, total_r), pct_f)
-        ws.write_number(r_idx, 6, int(bucket['rebound_orders']), int_f)
-        ws.write_number(r_idx, 7, unrebound_r, int_f)
-        ws.write_number(r_idx, 8, _ratio(unrebound_r, total_r), pct_f)
-        ws.write_number(r_idx, 9, int(bucket['unrebound_orders']), int_f)
-        ws.write_number(r_idx, 10, int(bucket['bind_effective']), int_f)
-        ws.write_number(r_idx, 11, int(bucket['bind_wait_effective']), int_f)
-        ws.write_number(r_idx, 12, int(bucket['bind_wait_confirm']), int_f)
-        ws.write_number(r_idx, 13, int(bucket['bind_unbound']), int_f)
+        ws.write_number(r_idx, 3, rebound_r, int_f)
+        ws.write_number(r_idx, 4, _ratio(rebound_r, total_r), pct_f)
+        ws.write_number(r_idx, 5, unrebound_r, int_f)
+        ws.write_number(r_idx, 6, _ratio(unrebound_r, total_r), pct_f)
+        ws.write_number(r_idx, 7, int(bucket['bind_effective']), int_f)
+        ws.write_number(r_idx, 8, int(bucket['bind_wait_effective']), int_f)
+        ws.write_number(r_idx, 9, int(bucket['bind_wait_confirm']), int_f)
+        ws.write_number(r_idx, 10, int(bucket['bind_unbound']), int_f)
 
     totals = _empty_bucket()
     cur_row = 2
@@ -763,7 +783,7 @@ def _write_detail_sheet(book, formats, detail_rows):
     )
     left_cols = {1, 6, 10, 12}
     widths = [max(10.0, column_width(display_width(h))) for h in DETAIL_HEADERS]
-    for row in detail_rows[:3000]:
+    for row in detail_rows[:2000]:
         for idx, key in enumerate(keys):
             val = row[key]
             w = 21.0 if isinstance(val, dt.datetime) else column_width(display_width(val))
@@ -797,7 +817,7 @@ def _write_raw_sheet(book, formats, sheet_title, headers, rows):
     ws = book.add_worksheet(sheet_title)
     ws.set_default_row(17)
     widths = [max(10.0, column_width(display_width(h))) for h in headers]
-    for row in rows[:2000]:
+    for row in rows[:1000]:
         for idx, val in enumerate(row[:len(headers)]):
             w = 21.0 if isinstance(val, dt.datetime) else column_width(display_width(val))
             if w > widths[idx]:
@@ -808,15 +828,17 @@ def _write_raw_sheet(book, formats, sheet_title, headers, rows):
     ws.freeze_panes(1, 0)
     ws.write_row(0, 0, headers, formats['header'])
     ws.set_row(0, 20)
+    col_count = len(headers)
     for r_idx, row in enumerate(rows, start=1):
-        for c_idx in range(len(headers)):
-            val = row[c_idx] if c_idx < len(row) else None
+        r_len = len(row)
+        for c_idx in range(col_count):
+            val = row[c_idx] if c_idx < r_len else None
             _write_typed_cell(ws, r_idx, c_idx, val, formats, col_name=headers[c_idx])
 
 
 def generate_deduction_rebind(detail_file, ub_file, city, month, start, end, output_dir,
                               *, binding_file=None, stamp=None, cancelled=None, log=None):
-    """生成单城市「扣款方案换绑情况」工作簿（含 5 个子表）及统计 sidecar。"""
+    """生成单城市「扣款方案换绑情况」工作簿（4 个子表，不写入骑手数据明细底表）及统计 sidecar。"""
     _checkpoint(cancelled)
     report = log or (lambda _msg: None)
     output_dir = Path(output_dir)
@@ -840,8 +862,8 @@ def generate_deduction_rebind(detail_file, ub_file, city, month, start, end, out
     target = output_dir / filename
     temporary = output_dir / ('.换绑临时_' + uuid.uuid4().hex + '.xlsx')
 
+    # 不启用 constant_memory，确保分析表两行跨行/跨列合并表头完整写入
     book = xlsxwriter.Workbook(str(temporary), {
-        'constant_memory': True,
         'strings_to_formulas': False,
         'strings_to_urls': False,
         'remove_timezone': True,
@@ -856,15 +878,6 @@ def generate_deduction_rebind(detail_file, ub_file, city, month, start, end, out
         _write_raw_sheet(book, formats, RAW_BINDING_SHEET_TITLE, bind_headers, bind_raw_rows)
         _checkpoint(cancelled)
         _write_raw_sheet(book, formats, RAW_UB_SHEET_TITLE, ub_headers, ub_raw_rows)
-        _checkpoint(cancelled)
-        raw_detail_headers = [str(col).strip() for col in detail_frame.columns]
-        filtered_raw_detail = detail_frame.copy()
-        filtered_raw_detail.columns = raw_detail_headers
-        if '日期' in filtered_raw_detail.columns:
-            raw_dates = natural_dates(filtered_raw_detail['日期'])
-            filtered_raw_detail = filtered_raw_detail.loc[raw_dates.between(start, end)]
-        raw_detail_rows = filtered_raw_detail.fillna('').values.tolist()
-        _write_raw_sheet(book, formats, RAW_DETAIL_SHEET_TITLE, raw_detail_headers, raw_detail_rows)
         book.close()
         closed = True
         os.replace(temporary, target)
@@ -909,13 +922,11 @@ def _verify_source_file(root, info):
 
 
 def _read_city_workbook_tables(source_path, city):
-    """读取单城成品中的明细表及 3 份原始底表（供多城市汇总合并）。"""
-    wb = load_workbook(source_path, read_only=True, data_only=True)
-    try:
+    """使用 calamine 高速读取单城成品中的明细表及 2 份原始底表（薪资方案绑定、风神UB账单）。"""
+    with open_values(source_path) as wb:
         if DETAIL_SHEET_TITLE not in wb.sheetnames:
             raise BillCollectionError(f'城市成品缺少子表：{DETAIL_SHEET_TITLE}')
-        ws = wb[DETAIL_SHEET_TITLE]
-        row_iter = ws.iter_rows(values_only=True)
+        row_iter = wb.rows(DETAIL_SHEET_TITLE)
         header = next(row_iter, None)
         if not header or [str(v).strip() if v is not None else '' for v in header[:len(DETAIL_HEADERS)]] != DETAIL_HEADERS:
             raise BillCollectionError('城市成品明细表表头不一致，未生成汇总')
@@ -944,19 +955,19 @@ def _read_city_workbook_tables(source_path, city):
         def _extract_raw(sheet_name):
             if sheet_name not in wb.sheetnames:
                 return None, []
-            rws = wb[sheet_name]
-            it = rws.iter_rows(values_only=True)
+            it = wb.rows(sheet_name)
             hdr = next(it, None)
             if not hdr:
                 return None, []
             cols = [str(v).strip() if v is not None else '' for v in hdr]
             while cols and not cols[-1]:
                 cols.pop()
+            col_count = len(cols)
             has_city = bool(cols and cols[0] == '城市')
             out_cols = cols if has_city else ['城市', *cols]
             out_rows = []
             for r in it:
-                vals = list(r[:len(cols)])
+                vals = list(r[:col_count])
                 if not any(v is not None and str(v).strip() != '' for v in vals):
                     continue
                 out_rows.append(vals if has_city else [city, *vals])
@@ -965,15 +976,12 @@ def _read_city_workbook_tables(source_path, city):
         raw_tables = {
             RAW_BINDING_SHEET_TITLE: _extract_raw(RAW_BINDING_SHEET_TITLE),
             RAW_UB_SHEET_TITLE: _extract_raw(RAW_UB_SHEET_TITLE),
-            RAW_DETAIL_SHEET_TITLE: _extract_raw(RAW_DETAIL_SHEET_TITLE),
         }
         return detail_rows, raw_tables
-    finally:
-        wb.close()
 
 
 def build_deduction_rebind_summaries(root, config, files, items, cancelled, report=None):
-    """按月合并多城市「扣款方案换绑情况」成品，保留全部 5 个子表（分析表+明细+三份原始底表）。"""
+    """按月合并多城市「扣款方案换绑情况」成品，保留 4 个子表（分析表+明细+薪资方案绑定+风神UB账单）。"""
     if ('deduction_rebind' not in config.get('datasets', ())
             or len(config.get('cities', ())) < 2
             or (cancelled is not None and cancelled.is_set())):
@@ -1005,8 +1013,8 @@ def build_deduction_rebind_summaries(root, config, files, items, cancelled, repo
         all_city_summaries = []
         all_station_rows = []
         all_detail_rows = []
-        merged_raw_headers = {RAW_BINDING_SHEET_TITLE: None, RAW_UB_SHEET_TITLE: None, RAW_DETAIL_SHEET_TITLE: None}
-        merged_raw_rows = {RAW_BINDING_SHEET_TITLE: [], RAW_UB_SHEET_TITLE: [], RAW_DETAIL_SHEET_TITLE: []}
+        merged_raw_headers = {RAW_BINDING_SHEET_TITLE: None, RAW_UB_SHEET_TITLE: None}
+        merged_raw_rows = {RAW_BINDING_SHEET_TITLE: [], RAW_UB_SHEET_TITLE: []}
 
         for info in sources:
             _checkpoint(cancelled)
@@ -1032,7 +1040,6 @@ def build_deduction_rebind_summaries(root, config, files, items, cancelled, repo
         temporary = root / ('.换绑汇总临时_' + uuid.uuid4().hex + '.xlsx')
 
         book = xlsxwriter.Workbook(str(temporary), {
-            'constant_memory': True,
             'strings_to_formulas': False,
             'strings_to_urls': False,
             'remove_timezone': True,
@@ -1043,7 +1050,7 @@ def build_deduction_rebind_summaries(root, config, files, items, cancelled, repo
             _write_summary_sheet(book, formats, all_city_summaries, all_station_rows, month)
             _checkpoint(cancelled)
             _write_detail_sheet(book, formats, all_detail_rows)
-            for sheet_name in (RAW_BINDING_SHEET_TITLE, RAW_UB_SHEET_TITLE, RAW_DETAIL_SHEET_TITLE):
+            for sheet_name in (RAW_BINDING_SHEET_TITLE, RAW_UB_SHEET_TITLE):
                 _checkpoint(cancelled)
                 cols = merged_raw_headers[sheet_name]
                 if cols:

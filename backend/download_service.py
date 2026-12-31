@@ -1274,8 +1274,11 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             derived = path
             progress_log(f"[格式化] {description['city']} 骑手数据明细："
                          "保留 17 列并统一日期格式")
-        if description['dataset'] == 'rider_monthly':
+        if description['dataset'] == 'rider_monthly' and not (
+                description['dataset'] in auto_dependency_datasets
+                and 'abnormal_followup' not in config.get('datasets', ())):
             # 取分离过滤会重写副本并丢失样式；格式化必须在过滤之后执行。
+            # 仅作扣款方案换绑情况等内部依赖（且未勾选异常跟进）时跳过成品重排以节省数十秒本地耗时。
             if path == target:
                 raise BillCollectionError("骑手月度账单格式化不能就地覆盖原文件")
             from download_pipeline import reserve_local_work
@@ -3041,7 +3044,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             detail_cities = {value["city"] for value in requested if value["dataset"] == "rider_detail"}
             detail_files = {entry.get("city"): entry for entry in files if entry.get("dataset") == "rider_detail"}
             detail_items = [value for value in requested if value["dataset"] == "rider_detail"]
-            if len(detail_cities) > 1 and detail_cities <= set(detail_files):
+            if len(detail_cities) > 1 and detail_cities <= set(detail_files) and "rider_detail" not in auto_dependency_datasets:
                 def merge_rider_details():
                     pairs = [(value["city"], root / detail_files[value["city"]]["relative_path"])
                              for value in detail_items]

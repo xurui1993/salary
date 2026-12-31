@@ -451,67 +451,95 @@ class RiderHttpCollector:
                 return int(text)
             return text
 
-        page_size = 100
+        from concurrent.futures import ThreadPoolExecutor
+        import math
+
+        def _fetch_page(q_status, p_num, p_size):
+            self._checkpoint()
+            body = {"params": {"request": {
+                "pageNum": p_num,
+                "pageSize": p_size,
+                "status": [q_status],
+            }}}
+            payload = self.client.request_json("POST", SALARY_PLAN_BINDING_URL, body=body)
+            result_box = payload.get("result") if isinstance(payload, dict) else None
+            if not isinstance(result_box, dict) or result_box.get("success") is False:
+                raise _fail("薪资方案绑定接口返回异常，未发布文件")
+            return int(result_box.get("total") or 0), (result_box.get("data") or [])
+
         records = []
         seen_ids = set()
-        # 风神 salary.bind.queryList 的 status 数组仅支持单值查询，传多值会返回空，因此按三种目标状态分别分页拉取
+
+        def _append_batch(batch):
+            for item in batch:
+                if not isinstance(item, dict):
+                    continue
+                agency = str(item.get("agencyId") or "").strip()
+                if agency and agency != str(plan.agency_id):
+                    continue
+                bind_id = str(item.get("id") or "").strip()
+                if bind_id and bind_id in seen_ids:
+                    continue
+                if bind_id:
+                    seen_ids.add(bind_id)
+                team_name = str(item.get("teamName") or "").strip()
+                if include is not None and not kept(team_name, include):
+                    continue
+                raw_status = str(item.get("status") or "").strip()
+                status_label = status_map.get(raw_status, raw_status)
+                creator_name = str(item.get("creatorName") or "").strip()
+                creator_id = str(item.get("creatorId") or "").strip()
+                binder = f"{creator_name}({creator_id})" if creator_name and creator_id else (creator_name or creator_id)
+                records.append([
+                    plan.city,
+                    bind_id,
+                    _maybe_int(item.get("knightId")),
+                    str(item.get("knightName") or "").strip(),
+                    _maybe_int(item.get("teamId")),
+                    team_name,
+                    _fmt_plan(item.get("salaryRuleName"), item.get("salaryRuleId")),
+                    _fmt_plan(item.get("withholdRuleName"), item.get("withholdRuleId")),
+                    binder,
+                    _parse_dt(item.get("createdAt")),
+                    _parse_dt(item.get("startTimeView") or item.get("startTime")),
+                    _parse_dt(item.get("endTimeView") or item.get("endTime")),
+                    status_label,
+                    _parse_dt(item.get("confirmTime")),
+                ])
+
+        # 风神 salary.bind.queryList 的 status 数组仅支持单值查询；优先 pageSize=200 + 3 并发翻页提速，
+        # 若单页响应触发平台大小限制自动降级回 pageSize=100 保稳。
         for query_status in ("EFFECTIVE", "WAIT_EFFECTIVE", "WAIT_CONFIRM"):
-            page_num = 1
-            total = None
-            while True:
-                self._checkpoint()
-                body = {"params": {"request": {
-                    "pageNum": page_num,
-                    "pageSize": page_size,
-                    "status": [query_status],
-                }}}
-                payload = self.client.request_json("POST", SALARY_PLAN_BINDING_URL, body=body)
-                result_box = payload.get("result") if isinstance(payload, dict) else None
-                if not isinstance(result_box, dict) or result_box.get("success") is False:
-                    raise _fail("薪资方案绑定接口返回异常，未发布文件")
-                batch = result_box.get("data") or []
-                if total is None:
-                    total = int(result_box.get("total") or 0)
-                for item in batch:
-                    if not isinstance(item, dict):
-                        continue
-                    agency = str(item.get("agencyId") or "").strip()
-                    if agency and agency != str(plan.agency_id):
-                        continue
-                    bind_id = str(item.get("id") or "").strip()
-                    if bind_id and bind_id in seen_ids:
-                        continue
-                    if bind_id:
-                        seen_ids.add(bind_id)
-                    team_name = str(item.get("teamName") or "").strip()
-                    if include is not None and not kept(team_name, include):
-                        continue
-                    raw_status = str(item.get("status") or "").strip()
-                    status_label = status_map.get(raw_status, raw_status)
-                    creator_name = str(item.get("creatorName") or "").strip()
-                    creator_id = str(item.get("creatorId") or "").strip()
-                    binder = f"{creator_name}({creator_id})" if creator_name and creator_id else (creator_name or creator_id)
-                    records.append([
-                        plan.city,
-                        bind_id,
-                        _maybe_int(item.get("knightId")),
-                        str(item.get("knightName") or "").strip(),
-                        _maybe_int(item.get("teamId")),
-                        team_name,
-                        _fmt_plan(item.get("salaryRuleName"), item.get("salaryRuleId")),
-                        _fmt_plan(item.get("withholdRuleName"), item.get("withholdRuleId")),
-                        binder,
-                        _parse_dt(item.get("createdAt")),
-                        _parse_dt(item.get("startTimeView") or item.get("startTime")),
-                        _parse_dt(item.get("endTimeView") or item.get("endTime")),
-                        status_label,
-                        _parse_dt(item.get("confirmTime")),
-                    ])
-                if not batch or len(batch) < page_size or (total and page_num * page_size >= total):
-                    break
-                page_num += 1
-                if page_num > 500:
-                    raise _fail("薪资方案绑定分页超过安全上限，已停止拉取")
+            page_size = 200
+            try:
+                total, first_batch = _fetch_page(query_status, 1, page_size)
+            except HttpTransportError as exc:
+                if "超过大小限制" in str(exc):
+                    page_size = 100
+                    total, first_batch = _fetch_page(query_status, 1, page_size)
+                else:
+                    raise
+            _append_batch(first_batch)
+            if not first_batch or len(first_batch) < page_size or total <= page_size:
+                continue
+            total_pages = min(500, math.ceil(total / page_size))
+            if total_pages > 500:
+                raise _fail("薪资方案绑定分页超过安全上限，已停止拉取")
+            remaining_pages = list(range(2, total_pages + 1))
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                futures = {p: pool.submit(_fetch_page, query_status, p, page_size) for p in remaining_pages}
+                for p in remaining_pages:
+                    try:
+                        _, batch = futures[p].result()
+                    except HttpTransportError as exc:
+                        if page_size == 200 and "超过大小限制" in str(exc):
+                            # 拆分该 200 条页为两页 100 条补拉
+                            _, b1 = _fetch_page(query_status, p * 2 - 1, 100)
+                            _, b2 = _fetch_page(query_status, p * 2, 100)
+                            batch = list(b1) + list(b2)
+                        else:
+                            raise
+                    _append_batch(batch)
 
         output = Path(raw).resolve()
         output.mkdir(parents=True, exist_ok=True)
