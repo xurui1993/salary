@@ -514,6 +514,7 @@ export interface UnifiedDownloadSubmissionInput<T extends { task_kind?: 'downloa
   end: string;
   today: string;
   excludeSeparation: boolean;
+  followupMode?: FollowupMode;
   selectedMonths?: string[];
   isGeneratorFn: (id: string) => boolean;
 }
@@ -532,6 +533,7 @@ export function buildUnifiedSubmissionPayloads<
     end,
     today,
     excludeSeparation,
+    followupMode,
     selectedMonths,
     isGeneratorFn,
   } = input;
@@ -569,7 +571,7 @@ export function buildUnifiedSubmissionPayloads<
       start,
       end,
       today,
-      { excludeSeparation, selectedMonths },
+      { excludeSeparation, selectedMonths, followupMode },
     );
     payloads.push(...reportPayloads);
   }

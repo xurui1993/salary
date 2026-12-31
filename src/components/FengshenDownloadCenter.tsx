@@ -1250,6 +1250,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     end,
     today: shanghaiToday(),
     excludeSeparation,
+    followupMode,
     selectedMonths: activeSelectedMonths.length > 0 ? activeSelectedMonths : undefined,
     isGeneratorFn: isGenerator,
   });
@@ -1396,6 +1397,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
         end: fRaw.end,
         today,
         excludeSeparation: pScope.excludeSeparation,
+        followupMode,
         selectedMonths: fMonths.length > 0 ? fMonths : undefined,
         isGeneratorFn: isGenerator,
       });
@@ -3107,6 +3109,50 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                                       <div className="wbx-dc-grid">
                                         {genItems.map(renderDatasetCard)}
                                       </div>
+                                      {group === 'fengshen' && activeDatasets.includes('abnormal_followup') && (
+                                        <div
+                                          className="mt-2.5 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--wbx-border)] bg-[var(--wbx-surface-subtle)] px-3.5 py-2.5 text-[12px]"
+                                          role="group"
+                                          aria-label="异常跟进分析模式"
+                                        >
+                                          <div className="flex flex-wrap items-center gap-2">
+                                            <span className="font-medium text-[var(--wbx-text-secondary)]">异常跟进模式：</span>
+                                            <span className="text-[11.5px] text-[var(--wbx-text-muted)]">
+                                              {followupMode === 'parttime'
+                                                ? '仅分析发薪工具未绑与兼职无单价（仅采集支付绑定、蓝橙价格档案、蓝橙骑手档案，不下载 UB 账单与物资租用）'
+                                                : '完整异常骑手跟进（采集全部 5 项关联资料）'}
+                                            </span>
+                                          </div>
+                                          <div className="inline-flex items-center gap-1.5" role="radiogroup" aria-label="异常跟进全职与兼职模式切换">
+                                            <button
+                                              type="button"
+                                              role="radio"
+                                              aria-checked={followupMode === 'fulltime'}
+                                              disabled={formLocked}
+                                              onClick={() => {
+                                                setFollowupMode('fulltime');
+                                                setDuplicateApproval('');
+                                              }}
+                                              className={`wb-station-radio-btn ${followupMode === 'fulltime' ? 'is-active' : ''}`}
+                                            >
+                                              全职
+                                            </button>
+                                            <button
+                                              type="button"
+                                              role="radio"
+                                              aria-checked={followupMode === 'parttime'}
+                                              disabled={formLocked}
+                                              onClick={() => {
+                                                setFollowupMode('parttime');
+                                                setDuplicateApproval('');
+                                              }}
+                                              className={`wb-station-radio-btn ${followupMode === 'parttime' ? 'is-active' : ''}`}
+                                            >
+                                              兼职
+                                            </button>
+                                          </div>
+                                        </div>
+                                      )}
                                     </div>
                                   </div>
                                 );
