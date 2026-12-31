@@ -2,6 +2,23 @@ export const AUTH_PREFLIGHT_EVENT = 'workbench:auth-preflight';
 export const AUTH_PREFLIGHT_READY_EVENT = 'workbench:auth-preflight-ready';
 export const AUTH_PREFLIGHT_CANCEL_EVENT = 'workbench:auth-preflight-cancel';
 
+export class AuthPreflightCancelledError extends Error {
+  readonly code = 'AUTH_PREFLIGHT_CANCELLED';
+  constructor(message = '认证未完成，本次任务未创建；请完成平台认证后重新发起') {
+    super(message);
+    this.name = 'AuthPreflightCancelledError';
+  }
+}
+
+export function isAuthPreflightCancelledError(error: unknown): error is AuthPreflightCancelledError {
+  return (
+    error instanceof AuthPreflightCancelledError ||
+    (typeof error === 'object' &&
+      error !== null &&
+      (error as { code?: unknown }).code === 'AUTH_PREFLIGHT_CANCELLED')
+  );
+}
+
 export interface AuthPreflightPlatform {
   source: string;
   label?: string;
@@ -38,7 +55,7 @@ function waitForPreflight(message?: string): Promise<void> {
     const onCancel = () => {
       cleanup();
       reject(
-        new Error(
+        new AuthPreflightCancelledError(
           message || '认证未完成，本次任务未创建；请完成平台认证后重新发起',
         ),
       );

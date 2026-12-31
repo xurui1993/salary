@@ -14,6 +14,7 @@ import { filterHighValueLogs, formatDurationCompact } from '../lib/logNoiseFilte
 import { DownloadRecords } from './DownloadRecords';
 import type { DownloadReviewSummaryData } from './DownloadReviewSummary';
 import { ReportBuilder } from './ReportBuilder';
+import { isAuthPreflightCancelledError } from '../lib/authPreflight';
 import { IssueRuleEditor } from './IssueRuleEditor';
 import type { TaskReturnTarget } from '../lib/taskWorkflow';
 import { buildTaskListFingerprint, computeAdaptivePollDelay } from '../lib/perfUtils';
@@ -487,7 +488,14 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const createAttempt = useRef(readAttempt<CreateSelection>(createStorageKey));
   const retryAttempt = useRef(readAttempt<{ runId: string; items: ItemSelection[] }>(retryStorageKey));
   const [uncertainCreate, setUncertainCreate] = useState(!!createAttempt.current);
-  useEffect(() => { onFormLock?.(uncertainCreate || creating); }, [uncertainCreate, creating]);
+  // 等待平台认证或网络异常不确定态不再锁死全局导航栏，避免用户无法返回或切换其他页面
+  useEffect(() => { onFormLock?.(false); }, [onFormLock]);
+  const abandonUncertainCreate = useCallback(() => {
+    createAttempt.current = null;
+    storeAttempt(createStorageKey, null);
+    setUncertainCreate(false);
+    setRequestError('');
+  }, [createStorageKey]);
   useEffect(() => { onViewChange?.(view); }, [view]);
   const [duplicateApproval, setDuplicateApproval] = useState('');
   if (previousKind.current !== selectionScope && !createAttempt.current) {
@@ -1660,10 +1668,11 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       resetDownloadSelectionAfterSubmit();
       void refreshRef.current();
     } catch (error) {
-      const rejected = error instanceof DownloadRequestError && [400, 401, 403, 404, 409, 415, 422].includes(error.status);
+      const preflightCancelled = isAuthPreflightCancelledError(error);
+      const rejected = preflightCancelled || (error instanceof DownloadRequestError && [400, 401, 403, 404, 409, 415, 422].includes(error.status));
       if (rejected) { createAttempt.current = null; storeAttempt(createStorageKey, null); }
       setUncertainCreate(!rejected);
-      setRequestError(rejected ? error.message : '下载请求结果尚未确认。请使用“重新确认原请求”，系统会沿用同一请求编号，不会盲目新建任务。');
+      setRequestError(preflightCancelled ? '' : rejected ? error.message : '下载请求结果尚未确认。请使用“重新确认原请求”，系统会沿用同一请求编号，不会盲目新建任务。');
     } finally {
       creatingRef.current = false;
       setCreating(false);
@@ -1779,13 +1788,14 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       notifyTaskCreated(run.id, activeReport.label, [run]);
       void refreshRef.current();
     } catch (error) {
-      const rejected = error instanceof DownloadRequestError && [400, 401, 403, 404, 409, 415, 422].includes(error.status);
+      const preflightCancelled = isAuthPreflightCancelledError(error);
+      const rejected = preflightCancelled || (error instanceof DownloadRequestError && [400, 401, 403, 404, 409, 415, 422].includes(error.status));
       if (rejected) {
         createAttempt.current = null;
         storeAttempt(createStorageKey, null);
       }
       setUncertainCreate(!rejected);
-      setRequestError(rejected ? error.message : '报表请求结果尚未确认。请点击“确认原请求”，系统会沿用同一请求编号，不会盲目新建任务。');
+      setRequestError(preflightCancelled ? '' : rejected ? error.message : '报表请求结果尚未确认。请点击“确认原请求”，系统会沿用同一请求编号，不会盲目新建任务。');
     } finally {
       creatingRef.current = false;
       setCreating(false);
@@ -1815,10 +1825,11 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       setRuns(previous => [data.run, ...previous.filter(run => run.id !== data.run.id)]);
       selectRun(data.run);
     } catch (error) {
-      const rejected = error instanceof DownloadRequestError && [400, 401, 403, 404, 409, 415, 422].includes(error.status);
+      const preflightCancelled = isAuthPreflightCancelledError(error);
+      const rejected = preflightCancelled || (error instanceof DownloadRequestError && [400, 401, 403, 404, 409, 415, 422].includes(error.status));
       if (rejected) { retryAttempt.current = null; storeAttempt(retryStorageKey, null); }
       setUncertainRetry(!rejected);
-      setRequestError(rejected ? error.message : '分项操作结果尚未确认，请重新确认原分项请求；不会更换请求编号或重新发起不明导出。');
+      setRequestError(preflightCancelled ? '' : rejected ? error.message : '分项操作结果尚未确认，请重新确认原分项请求；不会更换请求编号或重新发起不明导出。');
     } finally { retryPendingRef.current = false; setRetryPending(false); }
   };
 
@@ -2249,6 +2260,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                   submitLabel={reportSubmitLabel}
                   onSubmit={() => void startReportGeneration()}
                   uncertain={uncertainCreate}
+                  onAbandonUncertain={abandonUncertainCreate}
                   duplicate={reportCompletedMatch}
                   recollect={duplicateApproval === singleReportKey}
                   onRecollect={checked => setDuplicateApproval(checked ? singleReportKey : '')}
@@ -3249,7 +3261,19 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                 })()}
 
                 {uncertainCreate && <p className="wb-notice mt-3">原请求资料：{createAttempt.current?.payload.datasets.map(datasetLabel).join('、')}。本次继续确认原请求，分类不改变其内容。</p>}
-                {uncertainCreate && <p role="status" className="mt-3 rounded-lg bg-[var(--wbx-warn-soft)] border border-[var(--wbx-warn-border)] p-3 text-sm text-[var(--wbx-warn)]">上次提交结果尚未确认，已锁定原选择。请点击“重新确认原请求”，继续确认同一任务。</p>}
+                {uncertainCreate && (
+                  <div role="status" className="mt-3 rounded-lg bg-[var(--wbx-warn-soft)] border border-[var(--wbx-warn-border)] p-3 text-sm text-[var(--wbx-warn)] flex flex-wrap items-center justify-between gap-2">
+                    <span>上次提交结果尚未确认，已锁定原选择。请点击“重新确认原请求”，或放弃原请求后重新选择。</span>
+                    <button
+                      type="button"
+                      className={smallButton}
+                      disabled={creating}
+                      onClick={abandonUncertainCreate}
+                    >
+                      放弃原请求并解锁
+                    </button>
+                  </div>
+                )}
                 {!uncertainCreate && matchingRun && <div className="mt-3 rounded-lg bg-[var(--wbx-primary-soft)] border border-[var(--wbx-primary-border)] p-3 text-xs text-[var(--wbx-primary)] space-y-2"><p>{completedMatch ? '相同选择已有文件，可直接查看和下载。' : '相同选择已有任务正在执行，可直接查看进度。'}</p>{completedMatch && <label className="flex items-center gap-2"><input type="checkbox" checked={duplicateApproval === currentSelectionKey} disabled={creating} onChange={event => setDuplicateApproval(event.target.checked ? currentSelectionKey : '')} />重新采集，创建新版本</label>}</div>}
               </div>
               {/* @wbx:rail-start 执行规则与摘要（V2：右栏不再重复明细清单） */}

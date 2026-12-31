@@ -73,6 +73,7 @@ export interface PlatformAuthCenterPageProps {
   fengshenStatus?: any;
   onOpenFengshen: () => void;
   onNavigateToSelf?: () => void;
+  onReturnPrevious?: () => void;
   isAdmin?: boolean;
   canManageSharedAuth?: boolean;
   onToast?: (msg: string, type?: 'info' | 'success' | 'error' | 'warn') => void;
@@ -84,6 +85,7 @@ export function PlatformAuthCenterPage({
   fengshenStatus,
   onOpenFengshen,
   onNavigateToSelf,
+  onReturnPrevious,
   isAdmin = false,
   canManageSharedAuth = false,
   onToast,
@@ -95,6 +97,8 @@ export function PlatformAuthCenterPage({
   fetchRef.current = apiFetch;
   const onNavigateRef = useRef(onNavigateToSelf);
   onNavigateRef.current = onNavigateToSelf;
+  const onReturnPreviousRef = useRef(onReturnPrevious);
+  onReturnPreviousRef.current = onReturnPrevious;
   const onToastRef = useRef(onToast);
   onToastRef.current = onToast;
 
@@ -302,8 +306,21 @@ export function PlatformAuthCenterPage({
     if (preflightItems.length) {
       setPreflightItems([]);
       window.dispatchEvent(new Event(PREFLIGHT_CANCELLED_EVENT));
+      onToastRef.current?.('已取消等待认证，本次任务未创建', 'info');
+      onReturnPreviousRef.current?.();
     }
   }
+
+  // 用户在等待认证期间主动点击左侧导航离开授权管理页时，自动取消等待并释放原提交状态
+  const wasActiveRef = useRef(active);
+  useEffect(() => {
+    if (wasActiveRef.current && !active && preflightItems.length > 0) {
+      setPreflightItems([]);
+      window.dispatchEvent(new Event(PREFLIGHT_CANCELLED_EVENT));
+      onToastRef.current?.('已取消等待认证，本次任务未创建', 'info');
+    }
+    wasActiveRef.current = active;
+  }, [active, preflightItems.length]);
 
   useEffect(() => {
     if (!active) return;

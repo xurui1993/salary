@@ -498,6 +498,7 @@ function AuthenticatedWorkbench({
     }
   }, [canCollection, canReports, canPayroll]);
   const [taskFormLocked, setTaskFormLocked] = useState(false);
+  const preflightReturnViewRef = useRef<'create' | 'history' | 'pickup' | 'accounts' | 'scheduled-tasks'>('create');
   const [activeDownloadCount, setActiveDownloadCount] = useState(0);
   const [taskAttentionCount, setTaskAttentionCount] = useState(0);
   const [autoJumpTaskCenter, setAutoJumpTaskCenter] = useState<boolean>(() => readAutoJumpPreference());
@@ -2642,7 +2643,15 @@ function AuthenticatedWorkbench({
                   active={workspaceView === 'platform-auth'}
                   fengshenStatus={fengshenAuthStatus}
                   onOpenFengshen={() => setFengshenLoginRequest(value => value + 1)}
-                  onNavigateToSelf={() => navigateWorkspace('platform-auth')}
+                  onNavigateToSelf={() => {
+                    if (workspaceView !== 'platform-auth') {
+                      preflightReturnViewRef.current = workspaceView;
+                    }
+                    navigateWorkspace('platform-auth');
+                  }}
+                  onReturnPrevious={() => {
+                    navigateWorkspace(preflightReturnViewRef.current || 'create');
+                  }}
                   isAdmin={currentUser.role === 'admin'}
                   canManageSharedAuth={canManageSharedAuth}
                   onToast={(msg, type) => showToast(msg, type || 'info')}

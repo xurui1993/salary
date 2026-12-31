@@ -68,6 +68,7 @@ export interface ReportBuilderProps {
   submitLabel: string;
   onSubmit: () => void;
   uncertain: boolean;
+  onAbandonUncertain?: () => void;
   duplicate: boolean;
   recollect: boolean;
   onRecollect: (value: boolean) => void;
@@ -1339,9 +1340,19 @@ export function ReportBuilder(props: ReportBuilderProps) {
           </div>
 
           {props.uncertain && (
-            <p className="rb-rail-notice" role="status">
-              上次提交结果尚未确认，范围已锁定。请确认原请求，避免重复创建。
-            </p>
+            <div className="rb-rail-notice" role="status">
+              <p>上次提交结果尚未确认，范围已锁定。请确认原请求，避免重复创建。</p>
+              {props.onAbandonUncertain && (
+                <button
+                  type="button"
+                  className="mt-2 inline-flex items-center justify-center rounded-md border border-[var(--wbx-border-strong)] bg-[var(--wbx-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--wbx-text-secondary)] hover:bg-[var(--wbx-surface-hover)] cursor-pointer"
+                  disabled={props.creating}
+                  onClick={props.onAbandonUncertain}
+                >
+                  放弃原请求并解锁
+                </button>
+              )}
+            </div>
           )}
 
           {props.duplicate && !props.uncertain && selectedReports.length === 1 && (
