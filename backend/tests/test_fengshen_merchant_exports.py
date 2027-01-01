@@ -25,6 +25,12 @@ class Fake(FengshenHttpClient):
             rows=copy.deepcopy(self.records);page=params['pageNum'];size=params['pageSize']
             if self.changed and sum(u==url and b['pageNum']==1 for _,u,b in self.calls)>1:rows[0]['invitedName']='采集中变化'
             return {'data':{'value':rows[(page-1)*size:page*size],'totalItems':len(rows)}}
+        if url==INVITE_TEMPLATES:
+            assert params['activityType']==26 and params['templateId']==2751612
+            return {'data':{'value':[{'templateId':2751612,'rules':[
+                {'grade':1,'effectiveDays':31,'invitingBonus':100,'invitedBonus':50},
+                {'grade':2,'effectiveDays':61,'invitingBonus':0,'invitedBonus':80},
+            ]}]}}
         if url==TEAMS_URL:return {'result':{'data':[{'id':1,'agencyId':2,'team_name':'合成站'},{'id':9,'agencyId':9,'team_name':'其他商家站点'}]}}
         if url==GRAY_URL:return {'result':{'data':[{'teamId':1,'grayDate':'2026-10-10'}]}}
         if url==ATTENDANCE_EXPORT:
@@ -47,21 +53,25 @@ class MerchantTests(unittest.TestCase):
     def setUp(self):self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.root=Path(self.temp.name);self.api=Fake();self.collector=MerchantCollector(self.api,crypt=lambda value,decrypt=False:value)
     def collect(self,kind=INVITATIONS,folder='raw',resume=None):return self.collector.collect(kind,self.root/folder,'2026-10-01','2026-10-31',resume)
     def test_invitation_all_pages_no_filters_and_parallel_gift_lines(self):
-        path=self.collect();book=load_workbook(path,read_only=True);self.addCleanup(book.close);rows=list(book['邀请记录'].values);self.assertEqual(list(rows[0]),HEADERS);self.assertEqual(len(rows),44);self.assertEqual(rows[1][0],MERCHANT);self.assertEqual(rows[1][10],'未入职');self.assertEqual(rows[1][17].count('\n'),1);self.assertEqual(rows[1][18],'任务冲单中\n任务审核中');self.assertFalse(self.api.posts)
+        path=self.collect();book=load_workbook(path,read_only=True);self.addCleanup(book.close);rows=list(book['邀请记录'].values);self.assertEqual(list(rows[0]),HEADERS);self.assertEqual(len(rows),44);self.assertEqual(rows[1][0],MERCHANT);self.assertEqual(rows[1][10],'未入职');self.assertEqual(rows[1][15],'2026-10-01至2026-10-31');self.assertEqual(rows[1][16],'任务冲单中');self.assertEqual(rows[1][17],'100');self.assertEqual(rows[1][18],'50');self.assertEqual(rows[1][20],'任务审核中');self.assertEqual(rows[1][21],'0');self.assertEqual(rows[1][22],'80');self.assertEqual(rows[1][27],'0');self.assertEqual(rows[1][28],'0');self.assertFalse(self.api.posts)
         self.assertEqual([b['pageNum'] for _,u,b in self.api.calls if u==INVITE_QUERY],[1,2,3,1])
+        self.assertEqual(len([u for _,u,_ in self.api.calls if u==INVITE_TEMPLATES]),1)
         self.assertEqual(book['采集记录']['D5'].value,'全量记录（不按日期筛选）');self.assertNotIn('start',book['采集记录']['B2'].value)
     def test_invitation_shows_every_platform_field_with_city_first(self):
+        self.api.records[0]['itemVOList'][0]['inviteStatus']=10
         path=self.collect();book=load_workbook(path,read_only=True);self.addCleanup(book.close);rows=list(book['邀请记录'].values)
-        self.assertEqual(list(rows[0]),['城市','活动ID','邀请人ID','邀请人','新人ID','新人姓名','新人手机号','邀请状态','邀请时间','入职时间','新人入职状态','邀请团队ID','邀请站点','入职团队ID','入职站点','新人礼活动ID','新人礼实例ID','新人礼活动时间','新人礼达成状态'])
+        self.assertEqual(list(rows[0]),HEADERS)
         record=rows[1]
         self.assertEqual(record[:11],(MERCHANT,'2751612','1160452791','合成邀请人','1167140117','合成新人0','13800001234','进行中','2026-10-27 16:13:04','2026-10-28 09:00:00','未入职'))
         self.assertEqual(record[11:15],('917570885','合成站','917570885','-'))
-        self.assertEqual(record[15],'a\nb');self.assertEqual(record[16],'300000101948977323\n300000101948978347')
-        self.assertEqual(record[17],'2026-10-01至2026-10-31\n2026-10-01至2026-11-30')
+        self.assertEqual(record[15:19],('2026-10-01至2026-10-31','任务已打款','100','50'))
+        self.assertEqual(record[19:23],('2026-10-01至2026-11-30','任务审核中','0','80'))
+        self.assertEqual(record[23:27],('-','-','-','-'))
+        self.assertEqual(record[27:29],('100','50'))
     def test_invitation_workbook_uses_attachment_standard_style_and_auto_width(self):
         path=self.collect();wb=load_workbook(path);self.addCleanup(wb.close);sheet=wb['邀请记录']
         self.assertEqual(sheet.freeze_panes,'A2')
-        for coord in ('A1','S1'):
+        for coord in ('A1','AC1'):
             cell=sheet[coord];self.assertEqual((cell.font.name,cell.font.size),('微软雅黑',10.0));self.assertFalse(cell.font.bold)
             self.assertEqual(cell.font.color.theme,1);self.assertEqual(cell.alignment.horizontal,'center');self.assertEqual(cell.alignment.vertical,'center')
             self.assertEqual(cell.fill.fgColor.rgb,'FFF8CBAD')
@@ -119,7 +129,7 @@ class MerchantTests(unittest.TestCase):
             with self.assertRaises((ValidationError,ValueError)):validate_request(payload,today=today)
     def test_verified_http_methods_only_export_is_mutation(self):
         self.assertEqual(API_METHODS[ATTENDANCE_EXPORT],'POST');self.assertNotIn(ATTENDANCE_EXPORT,READ_ONLY_URLS)
-        for url in (INVITE_AUTH,INVITE_QUERY,INVITE_TEAMS,GRAY_URL):self.assertIn(url,READ_ONLY_URLS)
+        for url in (INVITE_AUTH,INVITE_QUERY,INVITE_TEMPLATES,INVITE_TEAMS,GRAY_URL):self.assertIn(url,READ_ONLY_URLS)
     def test_two_download_items_execute_and_publish_inside_normal_download_pipeline(self):
         today=dt.date(2026,11,1);config=validate_request({'datasets':[INVITATIONS,ATTENDANCE],'start':'2026-10-01','end':'2026-10-31'},today=today);config['owner']='synthetic';events=[]
         collector=self.collector

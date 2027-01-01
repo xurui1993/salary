@@ -8,10 +8,16 @@ from fengshen_http import HttpTransportError,TEAMS_URL
 from fengshen_auth import dpapi
 from fengshen_orders import secure_file_url,SHANGHAI
 from tabular_export_workbook import TabularWorkbook
-from fengshen_merchant_protocol import INVITATIONS,ATTENDANCE,KINDS,MERCHANT,INVITE_AUTH,INVITE_TEAMS,INVITE_QUERY,GRAY_URL,ATTENDANCE_EXPORT
+from fengshen_merchant_protocol import INVITATIONS,ATTENDANCE,KINDS,MERCHANT,INVITE_AUTH,INVITE_TEAMS,INVITE_QUERY,INVITE_TEMPLATES,GRAY_URL,ATTENDANCE_EXPORT
 
-# 邀请记录成品按平台全部字段展示，首列为城市；新人礼多项在单元格内逐行对齐。
-HEADERS=['城市','活动ID','邀请人ID','邀请人','新人ID','新人姓名','新人手机号','邀请状态','邀请时间','入职时间','新人入职状态','邀请团队ID','邀请站点','入职团队ID','入职站点','新人礼活动ID','新人礼实例ID','新人礼活动时间','新人礼达成状态']
+# 邀请记录成品：基础15列 + 横向第1~3期（活动时间/达成状态/老骑手金额/新人金额） + 已达标金额汇总。
+MAX_INVITE_STAGES=3
+PAID_GIFT_STATUSES=frozenset({10,12})
+HEADERS=['城市','活动ID','邀请人ID','邀请人','新人ID','新人姓名','新人手机号','邀请状态','邀请时间','入职时间','新人入职状态','邀请团队ID','邀请站点','入职团队ID','入职站点',
+         '第1期活动时间','第1期达成状态','第1期老骑手金额','第1期新人金额',
+         '第2期活动时间','第2期达成状态','第2期老骑手金额','第2期新人金额',
+         '第3期活动时间','第3期达成状态','第3期老骑手金额','第3期新人金额',
+         '老骑手已达标金额','新人已达标金额']
 INVITE_STATUS={1:'进行中',2:'有效邀请',3:'无效邀请'};ENTRY_STATUS={0:'未入职',1:'已入职'}
 GIFT_STATUS={0:'任务冲单中',1:'任务审核中',2:'无效邀请',3:'',4:'无效邀请',5:'无效邀请',6:'无效邀请',7:'无效邀请',8:'任务审核中',9:'无效邀请',10:'任务已打款',11:'无效邀请',12:'任务已打款',13:'进行中',14:'无效邀请'}
 MAX_BYTES=200*1024*1024
@@ -65,22 +71,67 @@ def invitation_widths(rows):
         for index,value in enumerate(row):
             widths[index]=max(widths[index],display_width(value))
     return [min(60,max(10,width+2)) for width in widths]
-def invitation_row(record, city=MERCHANT):
+def _bonus_number(value):
+    if value in (None,''):return None
+    if isinstance(value,bool):return None
+    try:return Decimal(str(value).strip())
+    except Exception:return None
+def _format_bonus(value):
+    num=_bonus_number(value)
+    if num is None:return '-'
+    normalized=num.normalize()
+    text=format(normalized,'f')
+    return text[:-1] if text.endswith('.') else text
+def _ordered_rules(template):
+    rules=(template or {}).get('rules') or []
+    if not isinstance(rules,list):return []
+    return sorted((r for r in rules if isinstance(r,dict)),key=lambda r:(int(r['grade']) if str(r.get('grade','')).isdigit() else 999))
+def _match_rule_for_gift(gift, index, rules):
+    if not rules:return None
+    if gift.get('startDate') and gift.get('endDate'):
+        try:
+            days=(date_value(gift['endDate'])-date_value(gift['startDate'])).days+1
+            by_days=[r for r in rules if r.get('effectiveDays') not in (None,'') and int(r['effectiveDays'])==days]
+            if len(by_days)==1:return by_days[0]
+        except Exception:pass
+    return rules[index] if index<len(rules) else None
+def invitation_row(record, city=MERCHANT, template=None):
     gifts=record.get('itemVOList') or []
     if not isinstance(gifts,list) or any(not isinstance(g,dict) for g in gifts):raise BillCollectionError('新人礼列表结构变化')
-    times=['至'.join([date_value(g['startDate']).isoformat(),date_value(g['endDate']).isoformat()]) if g.get('startDate') else '-' for g in gifts]
-    statuses=[label(g.get('inviteStatus'),GIFT_STATUS) for g in gifts]
+    rules=_ordered_rules(template)
     mobile=record.get('inviteMobile')
+    stage_cells=[]
+    inviting_paid=Decimal('0');invited_paid=Decimal('0')
+    missing_paid_config=False
+    for idx in range(MAX_INVITE_STAGES):
+        gift=gifts[idx] if idx<len(gifts) else None
+        if gift is not None:
+            time_text='至'.join([date_value(gift['startDate']).isoformat(),date_value(gift['endDate']).isoformat()]) if gift.get('startDate') and gift.get('endDate') else '-'
+            status_code=gift.get('inviteStatus')
+            status_text=label(status_code,GIFT_STATUS)
+            rule=_match_rule_for_gift(gift,idx,rules)
+            inv_bonus=_bonus_number(rule.get('invitingBonus')) if rule else None
+            ee_bonus=_bonus_number(rule.get('invitedBonus')) if rule else None
+            try:is_paid=int(status_code) in PAID_GIFT_STATUSES
+            except (TypeError,ValueError):is_paid=False
+            if is_paid:
+                if inv_bonus is None or ee_bonus is None:missing_paid_config=True
+                else:inviting_paid+=inv_bonus;invited_paid+=ee_bonus
+            stage_cells.extend([time_text,status_text,_format_bonus(inv_bonus),_format_bonus(ee_bonus)])
+        else:
+            rule=rules[idx] if idx<len(rules) else None
+            inv_bonus=_bonus_number(rule.get('invitingBonus')) if rule else None
+            ee_bonus=_bonus_number(rule.get('invitedBonus')) if rule else None
+            stage_cells.extend(['-','-',_format_bonus(inv_bonus),_format_bonus(ee_bonus)])
+    paid_inv_text='-' if missing_paid_config else _format_bonus(inviting_paid)
+    paid_ee_text='-' if missing_paid_config else _format_bonus(invited_paid)
     return [city,number(record['templateId']),identifier(record.get('invitingParticipantId')),
             record.get('invitingParticipantName'),identifier(record.get('invitedParticipantId')),
             record.get('invitedName'),'' if mobile in (None,'') else identifier(mobile),
             label(record.get('inviteStatus'),INVITE_STATUS),display_time(record.get('inviteDate')),
             display_time(record.get('entryDate')),label(record.get('entryStatus'),ENTRY_STATUS),
             identifier(record.get('teamId')),record.get('teamName'),identifier(record.get('entryTeamId')),
-            record.get('entryTeamName') or '-',
-            '\n'.join(identifier(g.get('activityId')) for g in gifts) if gifts else '-',
-            '\n'.join(identifier(g.get('instanceId')) for g in gifts) if gifts else '-',
-            '\n'.join(times) if times else '-','\n'.join(statuses) if statuses else '-']
+            record.get('entryTeamName') or '-',*stage_cells,paid_inv_text,paid_ee_text]
 def segments(start,end,gray_dates=(),days=7):
     first,last=dt.date.fromisoformat(start),dt.date.fromisoformat(end);breaks={date_value(d) for d in gray_dates};result=[]
     while first<=last:
@@ -247,7 +298,21 @@ class MerchantCollector:
             return data
         first=page(1);total=first['totalItems'];count=0;pages=set();explicit=set();receipts=[];output=raw/'result.xlsx';temporary=raw/'result.xlsx.part'
         display_scope={'商家编号':scope['agency_id'],'站点范围':'全部可见站点','日期范围':'不按日期筛选'}
-        city=scope.get('city',MERCHANT);book=None;sample=[]
+        city=scope.get('city',MERCHANT);book=None;sample=[];templates={};missing_templates=set()
+        def fetch_template(tid):
+            if tid in templates:return templates[tid]
+            try:
+                resp=self.client.request_json('GET',INVITE_TEMPLATES,params={'activityType':26,'templateId':int(tid),'pageNum':1,'pageSize':20})
+                values=(resp.get('data') or {}).get('value') if isinstance(resp,dict) else None
+                matched=None
+                if isinstance(values,list):
+                    matched=next((item for item in values if isinstance(item,dict) and str(item.get('templateId'))==tid),None)
+                    if matched is None and values and isinstance(values[0],dict):matched=values[0]
+                templates[tid]=matched
+                if matched is None:missing_templates.add(tid)
+                return matched
+            except Exception:
+                templates[tid]=None;missing_templates.add(tid);return None
         def open_book(rows):
             writer=TabularWorkbook(temporary,HEADERS,'邀请记录',json.dumps(display_scope,ensure_ascii=False),
                                    invitation_widths(rows),header_fill=INVITATION_HEADER_FILL)
@@ -275,7 +340,8 @@ class MerchantCollector:
                         key=str(key)
                         if key in explicit:raise BillCollectionError('邀请记录跨页编号重复，未静默去重')
                         explicit.add(key)
-                    emit(invitation_row(record,city));count+=1
+                    tid=number(record['templateId'])
+                    emit(invitation_row(record,city,fetch_template(tid)));count+=1
                 self.log(f'[下载] 邀请记录：已读取第{n}页，共{count}/{total}条')
             if canonical(page(1))!=canonical(first):raise BillCollectionError('采集期间邀请记录已变化，请重试全量读取')
             self._check(scope)
@@ -284,7 +350,9 @@ class MerchantCollector:
                 book=open_book(sample)
                 for pending in sample:book.append(pending)
                 sample=[]
-            receipts.append({**receipt_line(scope,count),'version':f'{max(1,(total+19)//20)}页','status':'邀请记录'});book.finish(receipts)
+            note=f'已关联 {len(templates)-len(missing_templates)}/{len(templates)} 个拉新配置' if templates else ''
+            if missing_templates:note+=f'（{len(missing_templates)} 个活动配置未命中：{",".join(sorted(missing_templates)[:5])}）'
+            receipts.append({**receipt_line(scope,count,message=note),'version':f'{max(1,(total+19)//20)}页','status':'邀请记录'});book.finish(receipts)
         finally:
             if book is not None:book.__exit__(None,None,None)
         os.replace(temporary,output);atomic_json(raw/'result.json',{'rows':count,'bytes':output.stat().st_size,'sha256':checksum(output),'scope':scope,'pages':max(1,(total+19)//20)})

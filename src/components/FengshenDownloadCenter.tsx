@@ -202,7 +202,7 @@ const MDR_ALLOWED_PROJECTS = ['淘宝闪购', '闪购城代', '小象超市', '�
 // 预设配置现已全面切换为用户自定义，支持增删改与持久化存储
 
 const DATASET_LABELS: Record<string, string> = {
-  invitation_records:'线上拉新（全量）',attendance_detail:'骑手出勤',baize_employees: '天津商翼', rider_daily: '日维度骑手分析（灯塔）', rider_archive: '骑手档案（灯塔）', detail_orders: '配送订单明细（灯塔）', detail_kesu: '配送客诉明细（灯塔）', detail_reviews: '配送评价明细（灯塔）', rider_order_detail: '骑手订单明细（灯塔）', xiaoxiang_attendance_detail: '骑手出勤明细合并（灯塔）', xiaoxiang_activity_site: '平台活动站维度（灯塔）', xiaoxiang_activity_person: '平台活动人维度（灯塔）', delivery_fee: '配送费', penalty: '违规扣款', rider_monthly: '风神账单',
+  invitation_records:'线上拉新（全量）',rider_activity_detail:'骑士活动明细',attendance_detail:'骑手出勤',baize_employees: '天津商翼', rider_daily: '日维度骑手分析（灯塔）', rider_archive: '骑手档案（灯塔）', detail_orders: '配送订单明细（灯塔）', detail_kesu: '配送客诉明细（灯塔）', detail_reviews: '配送评价明细（灯塔）', rider_order_detail: '骑手订单明细（灯塔）', xiaoxiang_attendance_detail: '骑手出勤明细合并（灯塔）', xiaoxiang_activity_site: '平台活动站维度（灯塔）', xiaoxiang_activity_person: '平台活动人维度（灯塔）', delivery_fee: '配送费', penalty: '违规扣款', rider_monthly: '风神账单',
   receive_account: '风神绑定', rider_detail: '骑手详情', rider_info: '骑手信息导出', fraud: '欺诈单', problem: '问题单',
   payment_binding: '支付绑定（生成表）', goods_rent: '物资租用登记',
   salary_plan_binding: '薪资方案绑定',

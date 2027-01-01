@@ -12,7 +12,7 @@ from tabular_export_workbook import TabularWorkbook
 
 
 def merge_invitation_workbooks(sources, target, scope):
-    """Stream all city workbooks into one workbook with the same 19 confirmed columns."""
+    """Stream all city workbooks into one workbook with the confirmed invitation columns."""
     sources = [Path(source) for source in sources]
     if len(sources) < 2:
         raise BillCollectionError("邀请记录汇总至少需要两个城市文件")

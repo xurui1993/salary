@@ -23,7 +23,7 @@ from fengshen_bill import (
     atomic_json, check_response_payload,
 )
 from fengshen_orders import secure_file_url, QUERY_URL, TASKS_URL, TASK_URL, EXPORT_URL, VIOLATIONS_URL, ENUMERATE_URL
-from fengshen_merchant_protocol import INVITE_AUTH,INVITE_ROOT,INVITE_TEAMS,INVITE_QUERY,GRAY_URL,ATTENDANCE_EXPORT
+from fengshen_merchant_protocol import INVITE_AUTH,INVITE_ROOT,INVITE_TEAMS,INVITE_QUERY,INVITE_TEMPLATES,GRAY_URL,ATTENDANCE_EXPORT
 
 SESSION_ROOT = "https://httpizza.ele.me/lpd.meepo.session/aeolus/"
 INIT_URL = SESSION_ROOT + "init"
@@ -55,14 +55,14 @@ API_METHODS = {
     INFO_QUERY: "GET", INFO_CHECK: "GET", INFO_SEND: "POST",
     GOODS_RENT_URL: "POST",
     SALARY_PLAN_BINDING_URL: "POST",
-    INVITE_AUTH:'GET',INVITE_TEAMS:'GET',INVITE_QUERY:'GET',GRAY_URL:'POST',ATTENDANCE_EXPORT:'POST',
+    INVITE_AUTH:'GET',INVITE_TEAMS:'GET',INVITE_QUERY:'GET',INVITE_TEMPLATES:'GET',GRAY_URL:'POST',ATTENDANCE_EXPORT:'POST',
 }
 # Only reads may be repeated after an explicit authentication rejection.
 # Creating an export is never retried by the transport, even after re-login.
 READ_ONLY_URLS = frozenset({AGENCIES_URL, DAILY_QUERY_URL, MONTHLY_QUERY_URL, QUERY_URL, TASKS_URL, TASK_URL,
                           RECEIVE_QUERY, DETAIL_QUERY, DETAIL_LIST, DETAIL_OSS, DETAIL_SWITCH, INDICATORS,
                           TEAMS_URL, INFO_QUERY, INFO_CHECK, GOODS_RENT_URL, SALARY_PLAN_BINDING_URL, ENUMERATE_URL,
-                          INVITE_AUTH,INVITE_TEAMS,INVITE_QUERY,GRAY_URL})
+                          INVITE_AUTH,INVITE_TEAMS,INVITE_QUERY,INVITE_TEMPLATES,GRAY_URL})
 DETAIL_DIRECT_EXPORT = "https://httpizza.ele.me/xtop/xtop.metrics.owl.carrierDriver.analysis.pizza.export/1.0"
 FILE_METHODS = {DAILY_DOWNLOAD_URL: "GET", RECEIVE_EXPORT: "GET", INFO_EXPORT: "POST",
                 DETAIL_DIRECT_EXPORT: "POST"}

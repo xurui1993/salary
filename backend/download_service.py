@@ -82,6 +82,7 @@ DATASETS = {
     "delivery_fee": "配送费", "penalty": "违规扣款", "rider_monthly": "风神骑手月度 UB 账单",
     "fraud": "欺诈单", "problem": "问题单", "delivery_waybill": "运单数据",
     "receive_account": "骑手风神绑定", "rider_detail": "骑手数据明细", "rider_info": "骑手信息导出",
+    "rider_activity_detail": "骑士活动明细",
     "payment_binding": "骑手支付绑定（生成表）", "goods_rent": "物资租用登记",
     "salary_plan_binding": "薪资方案绑定",
     "abnormal_followup": "异常骑手跟进（生成表）",
@@ -124,6 +125,7 @@ NATIVE_FORMATTED_DATASETS = frozenset({
     'deduction_rebind',
     'salary_plan_binding',
     'rider_monthly',
+    'rider_activity_detail',
     'invitation_summary',
     'delivery_waybill',
     'attendance_detail',
@@ -850,6 +852,13 @@ def _open_runner(config, log, cancelled, notify):
                         self.client.select_city(plan.agency_id)
                         return self._riders.salary_plan_binding(plan, raw)
 
+                    def rider_activity_detail(self, plan, raw):
+                        from fengshen_activity_board import QuarkActivityBoardClient
+                        self.client.select_city(plan.agency_id)
+                        return QuarkActivityBoardClient(self.client, log=progress_log).collect_workbook(
+                            raw, city=plan.city, agency_id=plan.agency_id, start=plan.start, end=plan.end,
+                        )
+
                     def resume_detail(self, plan, raw, source_dir):
                         self.client.select_city(plan.agency_id)
                         return self._riders.resume_detail(plan, raw, source_dir)
@@ -1310,6 +1319,19 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             derived = path
             progress_log(f"[格式化] {description['city']} 骑手月度账单："
                          "删除前置说明行并统一成品样式")
+            trace_ctx = description.pop('_activity_trace', None)
+            if trace_ctx and trace_ctx.get('client') is not None:
+                from fengshen_activity_trace import append_activity_income_trace_sheet
+                append_activity_income_trace_sheet(
+                    path,
+                    city=trace_ctx['city'],
+                    agency_id=trace_ctx['agency_id'],
+                    month=trace_ctx['month'],
+                    client=trace_ctx['client'],
+                    log=progress_log,
+                )
+        else:
+            description.pop('_activity_trace', None)
         source_size, source_hash = path.stat().st_size, _hash(path)
         try:
             if path != target:
@@ -2052,7 +2074,34 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
     if all(value['dataset'] in MDR_DATASETS
            or value['dataset'] == 'abnormal_riders'
            for value in requested):
-        _build_multi_city_summaries()
+        if "rider_activity_detail" in config.get("datasets", ()) and len(config.get("cities", ())) > 1:
+        act_entries = [
+            f for f in files
+            if f.get("dataset") == "rider_activity_detail" and f.get("artifact_role") != "summary"
+        ]
+        if len(act_entries) > 1:
+            from fengshen_activity_board import merge_rider_activity_workbooks
+            from download_pipeline import reserve_local_work
+            reserve_local_work()
+            progress_log(f"[汇总] 正在生成多城市骑士活动明细汇总：{len(act_entries)} 个城市")
+            summary_path = root / "原始资料" / "骑士活动明细汇总.xlsx"
+            summary_path.parent.mkdir(parents=True, exist_ok=True)
+            proof = merge_rider_activity_workbooks(
+                [root / e["relative_path"] for e in act_entries],
+                summary_path,
+                {"商家编号": "多个城市", "日期范围": f"{config['start']} 至 {config['end']}"},
+            )
+            summary_item = {
+                "city": "多城市汇总",
+                "dataset": "rider_activity_detail",
+                "start": config["start"],
+                "end": config["end"],
+                "artifact_role": "summary",
+            }
+            files.append(publish(summary_path, root, summary_item))
+            checkpoint_manifest()
+            progress_log(f"[汇总] 骑士活动明细汇总已生成：{proof['rows']} 行")
+    _build_multi_city_summaries()
         return files
     with managed_runner() as runner:
         binding_sources = early_binding_sources
@@ -2662,8 +2711,13 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                             set_phase("validating")
                             source = _download_file(manifest, directory, "rider_monthly", monthly_plan)
                             clean_rider_bill(source, directory / "validated.csv", monthly_plan)
-                            return [publish(source, output,
-                                            item(city, "rider_monthly", request.start, request.end))]
+                            desc = item(city, "rider_monthly", request.start, request.end)
+                            if "rider_monthly" in config.get("datasets", ()) and getattr(runner, "client", None) is not None:
+                                desc["_activity_trace"] = {
+                                    "city": city, "agency_id": plan.agency_id,
+                                    "month": month, "client": runner.client,
+                                }
+                            return [publish(source, output, desc)]
                         run_step([item(city, "rider_monthly", request.start, request.end)], monthly)
                 order_selected = [key for key in ("fraud", "problem") if key in city_selected]
                 if order_selected:
@@ -2888,6 +2942,14 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                         source = _rider_source_file(info, directory, "salary_plan_binding", bind_plan)
                         return [publish(source, output, item(city, "salary_plan_binding"))]
                     run_step([item(city, "salary_plan_binding")], salary_plan_binding)
+                if "rider_activity_detail" in city_selected:
+                    def rider_activity_detail():
+                        directory = raw / "rider_activity_detail"
+                        context.update(raw=directory, kind="rider_activity_detail")
+                        source = runner.rider_activity_detail(plan, directory)
+                        set_phase("validating")
+                        return [publish(source, output, item(city, "rider_activity_detail"))]
+                    run_step([item(city, "rider_activity_detail")], rider_activity_detail)
                 if "rider_detail" in city_selected:
                     detail_plan = SimpleNamespace(**vars(plan), month=plan.start[:7])
                     def rider_detail():
@@ -3150,5 +3212,32 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             for exchange in binding_tables.values():
                 if exchange is not None:
                     exchange.clear()
+    if "rider_activity_detail" in config.get("datasets", ()) and len(config.get("cities", ())) > 1:
+        act_entries = [
+            f for f in files
+            if f.get("dataset") == "rider_activity_detail" and f.get("artifact_role") != "summary"
+        ]
+        if len(act_entries) > 1:
+            from fengshen_activity_board import merge_rider_activity_workbooks
+            from download_pipeline import reserve_local_work
+            reserve_local_work()
+            progress_log(f"[汇总] 正在生成多城市骑士活动明细汇总：{len(act_entries)} 个城市")
+            summary_path = root / "原始资料" / "骑士活动明细汇总.xlsx"
+            summary_path.parent.mkdir(parents=True, exist_ok=True)
+            proof = merge_rider_activity_workbooks(
+                [root / e["relative_path"] for e in act_entries],
+                summary_path,
+                {"商家编号": "多个城市", "日期范围": f"{config['start']} 至 {config['end']}"},
+            )
+            summary_item = {
+                "city": "多城市汇总",
+                "dataset": "rider_activity_detail",
+                "start": config["start"],
+                "end": config["end"],
+                "artifact_role": "summary",
+            }
+            files.append(publish(summary_path, root, summary_item))
+            checkpoint_manifest()
+            progress_log(f"[汇总] 骑士活动明细汇总已生成：{proof['rows']} 行")
     _build_multi_city_summaries()
     return files

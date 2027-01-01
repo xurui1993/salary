@@ -12,6 +12,7 @@ from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
 
 from download_archive import archive_filename
+from fengshen_activity_trace import ACTIVITY_TRACE_SHEET_TITLE, TRACE_HEADERS
 from fengshen_bill import BillCollectionError
 from parttime_source import label, _locate_ub_sheet
 
@@ -216,6 +217,33 @@ def build_rider_monthly_summaries(root, config, files, items, cancelled, report=
                     city_rows += 1
                     total_rows += 1
                 per_city_counts.append((city, path.name, city_rows))
+
+            # Merge `活动收入溯源明细` across cities if present in any source workbook
+            merged_trace_rows = []
+            for _city, path in source_paths:
+                wb_t = load_workbook(path, read_only=True, data_only=True)
+                try:
+                    if ACTIVITY_TRACE_SHEET_TITLE in wb_t.sheetnames:
+                        ws_t = wb_t[ACTIVITY_TRACE_SHEET_TITLE]
+                        it_t = ws_t.iter_rows(values_only=True)
+                        hdr_t = next(it_t, None)
+                        if hdr_t and [str(v or '').strip() for v in hdr_t] == TRACE_HEADERS:
+                            for r_t in it_t:
+                                vals_t = ['' if v is None else str(v) for v in r_t]
+                                if any(vals_t):
+                                    merged_trace_rows.append(vals_t)
+                finally:
+                    wb_t.close()
+            if merged_trace_rows:
+                trace_ws = book.add_worksheet(ACTIVITY_TRACE_SHEET_TITLE)
+                trace_ws.set_default_row(UB_ROW_HEIGHT)
+                trace_ws.freeze_panes(1, 0)
+                for col_idx, title in enumerate(TRACE_HEADERS):
+                    trace_ws.set_column(col_idx, col_idx, 16)
+                    trace_ws.write_string(0, col_idx, title, header_format)
+                for r_idx, r_vals in enumerate(merged_trace_rows, start=1):
+                    for col_idx, val in enumerate(r_vals[:len(TRACE_HEADERS)]):
+                        trace_ws.write_string(r_idx, col_idx, val, base_format)
 
             note = book.add_worksheet(SUMMARY_NOTE_SHEET_TITLE)
             note.set_column(0, 0, 16)

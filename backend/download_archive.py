@@ -35,6 +35,7 @@ LABELS = {
     "rider_monthly": "风神骑手月度UB账单", "fraud": "欺诈单", "problem": "问题单",
     "delivery_waybill": "运单数据",
     "receive_account": "骑手风神绑定", "rider_detail": "骑手数据明细", "rider_info": "骑手信息",
+    "rider_activity_detail": "骑士活动明细",
     "payment_binding": "骑手支付绑定", "goods_rent": "物资租用登记",
     "salary_plan_binding": "薪资方案绑定",
     "abnormal_followup": "异常骑手跟进", "abnormal_riders": "异常骑手整理",
@@ -53,7 +54,7 @@ _NO_PERIOD_WORKBOOKS = frozenset({"rider_info", "goods_rent", "salary_plan_bindi
                                    "abnormal_riders", "baize_employees",
                                    "rider_archive", "xiaoxiang_activity_site", "xiaoxiang_activity_person"}) | frozenset(MDR_DATASETS)
 _DETAIL_WORKBOOKS = frozenset({"detail_orders", "detail_kesu", "detail_reviews"})
-_RANGE_WORKBOOKS = frozenset({"rider_order_detail", "xiaoxiang_attendance_detail", "xiaoxiang_penalty_detail", "xiaoxiang_penalty_raw", "xiaoxiang_rider_monthly"})
+_RANGE_WORKBOOKS = frozenset({"rider_order_detail", "xiaoxiang_attendance_detail", "xiaoxiang_penalty_detail", "xiaoxiang_penalty_raw", "xiaoxiang_rider_monthly", "rider_activity_detail"})
 _EXCEL_SUFFIXES = frozenset({".xlsx", ".xls"})
 STATUSES = {"queued": "排队中", "running": "执行中", "waiting_login": "等待登录",
             "cancelling": "取消中", "cancelled": "已取消", "success": "已完成",
