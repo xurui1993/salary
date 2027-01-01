@@ -3,7 +3,7 @@ import codecs,csv,datetime as dt,hashlib,json,os,re,shutil,stat,unicodedata,zipf
 from pathlib import Path
 from decimal import Decimal
 from openpyxl import Workbook, load_workbook
-from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from fengshen_bill import BillCollectionError,atomic_json
 from fengshen_http import HttpTransportError,TEAMS_URL
@@ -26,8 +26,14 @@ GIFT_STATUS={0:'任务冲单中',1:'任务审核中',2:'无效邀请',3:'',4:'�
 MAX_BYTES=200*1024*1024
 WIDTH_SAMPLE_ROWS=500
 INVITATION_HEADER_FILL='FCE6D5'
-INVITATION_FREEZE_PANES='J2'
+INVITATION_NEW_HEADER_FILL='FFFF00'
+INVITATION_NEW_HEADER_START_COL=19  # 1-based: S1:AA1
+INVITATION_FREEZE_PANES='A2'
+INVITATION_HEADER_HEIGHT=30
+INVITATION_DATA_HEIGHT=20
+INVITATION_BORDER_COLOR='FFD9D9D9'
 INVITATION_NUMERIC_COLS=frozenset(range(18,26))  # 0-based indices for S..Z (19..26)
+INVITATION_ID_NUMERIC_COLS=frozenset({1,2,4})    # 0-based indices for B(活动ID), C(邀请人ID), E(新人ID)
 # 出勤明细成品列宽：逐列复刻用户确认的标准附件（原文件含合并区间7-8与13-16）。
 ATTENDANCE_WIDTHS=[10.5,22,19,16.125,11.125,7.375,8,8,11.375,8,9.625,6.375,12.25,12.25,12.25,12.25,11.375]
 
@@ -107,6 +113,11 @@ def _match_rule_for_gift(gift, index, rules):
 def _safe_excel_cell(value, col_index):
     if col_index in INVITATION_NUMERIC_COLS:
         return _numeric_cell_value(value)
+    if col_index in INVITATION_ID_NUMERIC_COLS:
+        text=str('' if value is None else value).strip()
+        if text.isdigit() and len(text)<=15 and (len(text)==1 or not text.startswith('0')):
+            return int(text)
+        return text
     if value is None:return ''
     text=str(value)
     if text[:1] in ('=','+','@') or (text.startswith('-') and len(text)>1):
@@ -117,24 +128,33 @@ def write_invitation_workbook(target, rows, sheet_title='邀请记录'):
     """Write single-sheet invitation workbook with exact standard styling (no 采集记录 sheet)."""
     target=Path(target);temporary=target.with_name(target.name+'.part')
     wb=Workbook();ws=wb.active;ws.title=sheet_title
-    font=Font(name='微软雅黑',size=10,bold=False)
-    align=Alignment(horizontal='center',vertical='center',wrap_text=False)
+    font=Font(name='微软雅黑',size=10,bold=False,color='FF000000')
+    align=Alignment(horizontal='center',vertical='center',wrap_text=True)
+    thin=Side(style='thin',color=INVITATION_BORDER_COLOR)
+    border=Border(left=thin,right=thin,top=thin,bottom=thin)
     header_fill=PatternFill(start_color='FF'+INVITATION_HEADER_FILL,end_color='FF'+INVITATION_HEADER_FILL,fill_type='solid')
+    new_header_fill=PatternFill(start_color='FF'+INVITATION_NEW_HEADER_FILL,end_color='FF'+INVITATION_NEW_HEADER_FILL,fill_type='solid')
     ws.append(HEADERS)
+    ws.row_dimensions[1].height=INVITATION_HEADER_HEIGHT
     for col_idx in range(1,len(HEADERS)+1):
-        cell=ws.cell(1,col_idx);cell.font=font;cell.alignment=align;cell.fill=header_fill
+        cell=ws.cell(1,col_idx);cell.font=font;cell.alignment=align;cell.border=border
+        cell.fill=new_header_fill if col_idx>=INVITATION_NEW_HEADER_START_COL else header_fill
     widths=[display_width(h) for h in HEADERS]
     for row_idx,row in enumerate(rows,start=2):
         values=[_safe_excel_cell(row[c] if c<len(row) else '',c) for c in range(len(HEADERS))]
         ws.append(values)
+        ws.row_dimensions[row_idx].height=INVITATION_DATA_HEIGHT
         for col_idx,val in enumerate(values,start=1):
-            cell=ws.cell(row_idx,col_idx);cell.font=font;cell.alignment=align
+            cell=ws.cell(row_idx,col_idx);cell.font=font;cell.alignment=align;cell.border=border
+            cell.number_format='General'
             if row_idx<=WIDTH_SAMPLE_ROWS+1:
                 widths[col_idx-1]=max(widths[col_idx-1],display_width(val))
     ws.freeze_panes=INVITATION_FREEZE_PANES
     ws.auto_filter.ref=f'A1:{get_column_letter(len(HEADERS))}{max(1,len(rows)+1)}'
     for col_idx,w in enumerate(widths,start=1):
-        ws.column_dimensions[get_column_letter(col_idx)].width=min(48,max(10,w+2))
+        # For wrapped header columns in S:AA, keep compact readable width while allowing wrap
+        cap=18 if col_idx>=INVITATION_NEW_HEADER_START_COL and col_idx<len(HEADERS) else 48
+        ws.column_dimensions[get_column_letter(col_idx)].width=min(cap,max(10,w+2))
     wb.save(temporary);wb.close();os.replace(temporary,target)
 def invitation_row(record, city=MERCHANT, template=None):
     gifts=record.get('itemVOList') or []

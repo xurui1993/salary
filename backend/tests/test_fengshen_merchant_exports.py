@@ -64,7 +64,7 @@ class MerchantTests(unittest.TestCase):
         path=self.collect();book=load_workbook(path,read_only=True);self.addCleanup(book.close);rows=list(book['邀请记录'].values)
         self.assertEqual(list(rows[0]),HEADERS)
         record=rows[1]
-        self.assertEqual(record[:12],(MERCHANT,'2751612','1160452791','合成邀请人','1167140117','合成新人0','合成站','-','进行中','2026-10-27 16:13:04','2026-10-28 09:00:00','未入职'))
+        self.assertEqual(record[:12],(MERCHANT,2751612,1160452791,'合成邀请人',1167140117,'合成新人0','合成站','-','进行中','2026-10-27 16:13:04','2026-10-28 09:00:00','未入职'))
         self.assertEqual(record[12:15],('2026-10-01至2026-10-31','2026-10-01至2026-11-30','-'))
         self.assertEqual(record[15:18],('任务已打款','任务审核中','-'))
         self.assertEqual(record[18:24],(100,0,0,50,0,0))
@@ -73,12 +73,15 @@ class MerchantTests(unittest.TestCase):
         path=self.collect();wb=load_workbook(path);self.addCleanup(wb.close)
         self.assertEqual(wb.sheetnames,['邀请记录'])
         sheet=wb['邀请记录']
-        self.assertEqual(sheet.freeze_panes,'J2')
-        for coord in ('A1','AA1'):
+        self.assertEqual(sheet.freeze_panes,'A2')
+        self.assertEqual(sheet.row_dimensions[1].height,30)
+        self.assertEqual(sheet.row_dimensions[2].height,20)
+        for coord,rgb in (('A1','FFFCE6D5'),('R1','FFFCE6D5'),('S1','FFFFFF00'),('AA1','FFFFFF00')):
             cell=sheet[coord];self.assertEqual((cell.font.name,cell.font.size),('微软雅黑',10.0));self.assertFalse(cell.font.bold)
-            self.assertEqual(cell.alignment.horizontal,'center');self.assertEqual(cell.alignment.vertical,'center')
-            self.assertEqual(cell.fill.fgColor.rgb,'FFFCE6D5')
-        cell=sheet['A2'];self.assertEqual((cell.font.name,cell.font.size),('微软雅黑',10.0));self.assertFalse(cell.font.bold);self.assertEqual(cell.alignment.horizontal,'center');self.assertIsNone(cell.fill.patternType)
+            self.assertEqual(cell.alignment.horizontal,'center');self.assertEqual(cell.alignment.vertical,'center');self.assertTrue(cell.alignment.wrap_text)
+            self.assertEqual(cell.fill.fgColor.rgb,rgb);self.assertEqual(cell.border.left.style,'thin')
+        cell=sheet['B2'];self.assertIsInstance(cell.value,int);self.assertEqual(cell.number_format,'General');self.assertTrue(cell.alignment.wrap_text);self.assertEqual(cell.border.left.style,'thin')
+        cell_a2=sheet['A2'];self.assertEqual((cell_a2.font.name,cell_a2.font.size),('微软雅黑',10.0));self.assertIsNone(cell_a2.fill.patternType)
         widths={k:d.width for k,d in sheet.column_dimensions.items()}
         self.assertTrue(all(width and width>=10 for width in widths.values()))
         self.assertGreaterEqual(widths['B'],len('2751612')+2)
