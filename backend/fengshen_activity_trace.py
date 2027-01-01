@@ -42,13 +42,13 @@ from fengshen_merchant_protocol import INVITE_AUTH, INVITE_QUERY, INVITE_TEAMS, 
 
 MONTHLY_ACTIVITY_SHEETS = ("邀请记录", "短线活动明细", "长线活动明细", "未匹配活动收入")
 MONTHLY_INVITATION_HEADERS = [
-    *INVITATION_HEADERS[:-1],
-    "老骑手月度账单金额",
-    "新骑手月度账单金额",
-    INVITATION_HEADERS[-1],
+    *INVITATION_HEADERS[:18],  # A..R: 城市 + 活动ID..第3期达成状态
+    "老骑手本期达标金额",
+    "新骑手本期达标金额",
+    "备注",
 ]
-BILL_AMOUNT_HEADER_FILL = "BDD7EE"  # 浅蓝：老骑手月度账单金额(AA)、新骑手月度账单金额(AB)
-BILL_AMOUNT_COL_INDICES = (27, 28)  # 1-based: AA1, AB1
+BILL_AMOUNT_HEADER_FILL = "BDD7EE"  # 浅蓝：老骑手本期达标金额(S)、新骑手本期达标金额(T)、备注(U)
+BILL_AMOUNT_COL_INDICES = (19, 20, 21)  # 1-based: S1, T1, U1
 
 SHORT_ACTIVITY_HEADERS = [
     "城市", "骑手ID", "骑手姓名", "站点ID", "活动ID", "活动名称", "活动类型",
@@ -370,10 +370,15 @@ def build_monthly_activity_sheets(
             long_lag_candidates.append((matched_rid, row))
 
     # Tier 2 fallback: ONLY for riders STILL unmatched after Tier 1 across all 3 activity types
+    # Track exact role_rids that triggered each entry so an already-matched inviter/invitee is NOT double-counted!
+    invite_entries_with_active: list[tuple[dict, dict | None, list[int], bool, set[str]]] = [
+        (rec, tpl, stages, False, target_rids) for rec, tpl, stages, _ in invite_entries
+    ]
     for rec, tpl, cand_stages, cand_rids in invite_lag_candidates:
-        if any(r not in matched_rids for r in cand_rids):
-            invite_entries.append((rec, tpl, cand_stages, True))
-            matched_rids.update(cand_rids)
+        unmatched_in_cand = {r for r in cand_rids if r not in matched_rids}
+        if unmatched_in_cand:
+            invite_entries_with_active.append((rec, tpl, cand_stages, True, unmatched_in_cand))
+            matched_rids.update(unmatched_in_cand)
     for matched_rid, row in long_lag_candidates:
         if matched_rid not in matched_rids:
             rid1 = str(row.get("运力线骑手id") or "").strip()
@@ -392,10 +397,11 @@ def build_monthly_activity_sheets(
                 row.get("总积分") or 0, row.get("总奖励") or 0, "计入月度账单（上月末延迟入账）",
             ])
 
-    # Build 29-column monthly 邀请记录 rows with bill-synced Y/Z, AA/AB bill amounts, and synced AC 备注
+    # Build 21-column lean monthly 邀请记录 rows:
+    # A..R (18 cols) + S(老骑手本期达标金额) + T(新骑手本期达标金额) + U(备注)
     invite_rider_sum: dict[str, Decimal] = {}
-    pre_invite_rows: list[tuple[list, str, str, list[int], list[int], bool]] = []
-    for rec, tpl, matched_stages, is_lag in invite_entries:
+    pre_invite_rows: list[tuple[list, str, str, list[int], list[int], bool, Decimal, Decimal, set[str]]] = []
+    for rec, tpl, matched_stages, is_lag, active_rids in invite_entries_with_active:
         base = invitation_row(rec, city=city, template=tpl)
         er_id = str(rec.get("invitingParticipantId") or "").strip()
         ee_id = str(rec.get("invitedParticipantId") or "").strip()
@@ -412,28 +418,34 @@ def build_monthly_activity_sheets(
             if inv_b is None or ee_b is None:
                 missing_cfg.append(s_idx + 1)
             else:
-                period_inv += inv_b
-                period_ee += ee_b
+                if er_id in active_rids:
+                    period_inv += inv_b
+                if ee_id in active_rids:
+                    period_ee += ee_b
         if er_id and period_inv > 0:
             invite_rider_sum[er_id] = invite_rider_sum.get(er_id, Decimal("0")) + period_inv
         if ee_id and period_ee > 0:
             invite_rider_sum[ee_id] = invite_rider_sum.get(ee_id, Decimal("0")) + period_ee
-        # Replace Y(24)/Z(25) with current-bill-month totals
-        base[24] = _numeric_cell_value(period_inv)
-        base[25] = _numeric_cell_value(period_ee)
-        pre_invite_rows.append((base, er_id, ee_id, matched_stages, missing_cfg, is_lag))
+        pre_invite_rows.append((base[:18], er_id, ee_id, matched_stages, missing_cfg, is_lag, period_inv, period_ee, active_rids))
 
     invite_rows: list[list] = []
-    for base, er_id, ee_id, matched_stages, missing_cfg, is_lag in pre_invite_rows:
-        er_bill = target_riders[er_id]["bill_amount"] if er_id in target_riders else Decimal("0")
-        ee_bill = target_riders[ee_id]["bill_amount"] if ee_id in target_riders else Decimal("0")
+    for base18, er_id, ee_id, matched_stages, missing_cfg, is_lag, period_inv, period_ee, active_rids in pre_invite_rows:
         stage_nums = "、".join(str(s + 1) for s in sorted(set(matched_stages)))
-        prefix = f"上月末第{stage_nums}期延迟入账" if is_lag else f"本期第{stage_nums}期达标"
+        if is_lag:
+            er_active = er_id in active_rids and period_inv > 0
+            ee_active = ee_id in active_rids and period_ee > 0
+            role_note = "（仅新人本期入账）" if (ee_active and not er_active) else ("（仅老骑手本期入账）" if (er_active and not ee_active) else "")
+            prefix = f"上月末第{stage_nums}期延迟入账{role_note}"
+        else:
+            prefix = f"本期第{stage_nums}期达标"
         if missing_cfg:
             prefix += f"（第{'、'.join(str(s) for s in missing_cfg)}期配置缺失）"
 
         diffs: list[str] = []
-        for label_role, rid, bill_amt in (("老骑手", er_id, er_bill), ("新人", ee_id, ee_bill)):
+        for label_role, rid, row_amt in (("老骑手", er_id, period_inv), ("新人", ee_id, period_ee)):
+            if rid not in active_rids or row_amt <= 0:
+                continue
+            bill_amt = target_riders[rid]["bill_amount"] if rid in target_riders else Decimal("0")
             inv_tot = invite_rider_sum.get(rid, Decimal("0"))
             oth_tot = other_activity_sum.get(rid, Decimal("0"))
             delta = bill_amt - inv_tot
@@ -446,11 +458,10 @@ def build_monthly_activity_sheets(
             else:
                 diffs.append(f"{label_role}账单差额{_fmt_diff(delta)}")
         remark = f"{prefix}｜{'；'.join(diffs)}" if diffs else f"{prefix}｜账单一致"
-        # Insert AA(老骑手月度账单金额), AB(新骑手月度账单金额) before AC(达标备注)
         invite_rows.append([
-            *base[:-1],
-            _numeric_cell_value(er_bill),
-            _numeric_cell_value(ee_bill),
+            *base18,
+            _numeric_cell_value(period_inv),
+            _numeric_cell_value(period_ee),
             remark,
         ])
 
@@ -507,7 +518,7 @@ def _write_activity_sheets_into_workbook(
             ws = wb.create_sheet(title=name)
             extra_fills = None
             if name == "邀请记录":
-                hi_cols = set(range(INVITATION_NEW_HEADER_START_COL, len(headers) + 1)) - set(BILL_AMOUNT_COL_INDICES)
+                hi_cols = set()
                 extra_fills = {col: BILL_AMOUNT_HEADER_FILL for col in BILL_AMOUNT_COL_INDICES}
             elif name == "未匹配活动收入":
                 hi_cols = {6, 7}  # F(账单活动收入), G(说明)

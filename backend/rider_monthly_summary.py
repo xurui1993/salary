@@ -276,7 +276,7 @@ def build_rider_monthly_summaries(root, config, files, items, cancelled, report=
                     bill_cols = set()
                     if sheet_name == '邀请记录':
                         bill_cols = set(BILL_AMOUNT_COL_INDICES) if len(merged_hdr) >= max(BILL_AMOUNT_COL_INDICES) else set()
-                        hi_cols = set(range(INVITATION_NEW_HEADER_START_COL, len(merged_hdr) + 1)) - bill_cols
+                        hi_cols = set()
                     elif sheet_name == '未匹配活动收入':
                         hi_cols = {6, 7}
                     else:

@@ -154,10 +154,11 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
         self.assertNotIn("长线活动明细", sheets)
         inv_hdrs, inv_rows = sheets["邀请记录"]
         self.assertEqual(inv_hdrs, MONTHLY_INVITATION_HEADERS)
+        self.assertEqual(len(inv_hdrs), 21)
         self.assertEqual(len(inv_rows), 1)  # Only 2026-10 paid referral, NOT 2026-11!
         self.assertEqual(inv_rows[0][5], "尹隆")
-        self.assertEqual(inv_rows[0][24:28], [1, 1, 1, 1])  # Y, Z, AA(老骑手账单), AB(新骑手账单)
-        self.assertEqual(inv_rows[0][28], "本期第1期达标｜账单一致")
+        self.assertEqual(inv_rows[0][18:20], [1, 1])  # S(老骑手本期达标金额), T(新骑手本期达标金额)
+        self.assertEqual(inv_rows[0][20], "本期第1期达标｜账单一致")
         short_hdrs, short_rows = sheets["短线活动明细"]
         self.assertEqual(len(short_rows), 1)
         self.assertEqual(short_rows[0][-1], "计入月度账单")
@@ -200,9 +201,9 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
         inv_rows = sheets["邀请记录"][1]
         self.assertEqual(len(inv_rows), 2)
         self.assertEqual([r[5] for r in inv_rows], ["当月新人", "月末延迟新人"])
-        self.assertIn("上月末第1期延迟入账", inv_rows[1][-1])
-        self.assertEqual(inv_rows[1][26:28], [0, 1])  # 老骑手999不在本月账单(0), 新人200在本月账单(1)
-        # Verify AA1:AB1 light blue header fill (#FFBDD7EE) when written to workbook
+        self.assertEqual(inv_rows[1][18:20], [0, 1])  # 老骑手999不在本月账单(0), 新人200在本月账单(1) -> sum == 账单总额!
+        self.assertEqual(inv_rows[1][20], "上月末第1期延迟入账（仅新人本期入账）｜账单一致")
+        # Verify S1:U1 light blue header fill (#FFBDD7EE) when written to workbook
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "ub.xlsx"
             wb = Workbook(); wb.save(p); wb.close()
@@ -211,10 +212,10 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
             try:
                 ws = wb2["邀请记录"]
                 self.assertEqual(ws["A1"].fill.fgColor.rgb, "FFFCE6D5")
-                self.assertEqual(ws["S1"].fill.fgColor.rgb, "FFFFFF00")
-                self.assertEqual(ws["AA1"].fill.fgColor.rgb, "FFBDD7EE")
-                self.assertEqual(ws["AB1"].fill.fgColor.rgb, "FFBDD7EE")
-                self.assertEqual(ws["AC1"].fill.fgColor.rgb, "FFFFFF00")
+                self.assertEqual(ws["R1"].fill.fgColor.rgb, "FFFCE6D5")
+                self.assertEqual(ws["S1"].fill.fgColor.rgb, "FFBDD7EE")
+                self.assertEqual(ws["T1"].fill.fgColor.rgb, "FFBDD7EE")
+                self.assertEqual(ws["U1"].fill.fgColor.rgb, "FFBDD7EE")
             finally:
                 wb2.close()
 
