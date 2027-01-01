@@ -2074,34 +2074,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
     if all(value['dataset'] in MDR_DATASETS
            or value['dataset'] == 'abnormal_riders'
            for value in requested):
-        if "rider_activity_detail" in config.get("datasets", ()) and len(config.get("cities", ())) > 1:
-        act_entries = [
-            f for f in files
-            if f.get("dataset") == "rider_activity_detail" and f.get("artifact_role") != "summary"
-        ]
-        if len(act_entries) > 1:
-            from fengshen_activity_board import merge_rider_activity_workbooks
-            from download_pipeline import reserve_local_work
-            reserve_local_work()
-            progress_log(f"[汇总] 正在生成多城市骑士活动明细汇总：{len(act_entries)} 个城市")
-            summary_path = root / "原始资料" / "骑士活动明细汇总.xlsx"
-            summary_path.parent.mkdir(parents=True, exist_ok=True)
-            proof = merge_rider_activity_workbooks(
-                [root / e["relative_path"] for e in act_entries],
-                summary_path,
-                {"商家编号": "多个城市", "日期范围": f"{config['start']} 至 {config['end']}"},
-            )
-            summary_item = {
-                "city": "多城市汇总",
-                "dataset": "rider_activity_detail",
-                "start": config["start"],
-                "end": config["end"],
-                "artifact_role": "summary",
-            }
-            files.append(publish(summary_path, root, summary_item))
-            checkpoint_manifest()
-            progress_log(f"[汇总] 骑士活动明细汇总已生成：{proof['rows']} 行")
-    _build_multi_city_summaries()
+        _build_multi_city_summaries()
         return files
     with managed_runner() as runner:
         binding_sources = early_binding_sources
