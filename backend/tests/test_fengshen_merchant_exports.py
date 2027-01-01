@@ -53,32 +53,34 @@ class MerchantTests(unittest.TestCase):
     def setUp(self):self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.root=Path(self.temp.name);self.api=Fake();self.collector=MerchantCollector(self.api,crypt=lambda value,decrypt=False:value)
     def collect(self,kind=INVITATIONS,folder='raw',resume=None):return self.collector.collect(kind,self.root/folder,'2026-10-01','2026-10-31',resume)
     def test_invitation_all_pages_no_filters_and_parallel_gift_lines(self):
-        path=self.collect();book=load_workbook(path,read_only=True);self.addCleanup(book.close);rows=list(book['邀请记录'].values);self.assertEqual(list(rows[0]),HEADERS);self.assertEqual(len(rows),44);self.assertEqual(rows[1][0],MERCHANT);self.assertEqual(rows[1][10],'未入职');self.assertEqual(rows[1][15],'2026-10-01至2026-10-31');self.assertEqual(rows[1][16],'任务冲单中');self.assertEqual(rows[1][17],'100');self.assertEqual(rows[1][18],'50');self.assertEqual(rows[1][20],'任务审核中');self.assertEqual(rows[1][21],'0');self.assertEqual(rows[1][22],'80');self.assertEqual(rows[1][27],'0');self.assertEqual(rows[1][28],'0');self.assertFalse(self.api.posts)
+        path=self.collect();book=load_workbook(path,read_only=True);self.addCleanup(book.close)
+        self.assertEqual(book.sheetnames,['邀请记录'])
+        rows=list(book['邀请记录'].values);self.assertEqual(list(rows[0]),HEADERS);self.assertEqual(len(rows),44);self.assertEqual(rows[1][0],MERCHANT);self.assertEqual(rows[1][11],'未入职');self.assertEqual(rows[1][12],'2026-10-01至2026-10-31');self.assertEqual(rows[1][15],'任务冲单中');self.assertEqual(rows[1][16],'任务审核中');self.assertEqual(rows[1][18:26],(0,0,0,0,0,0,0,0));self.assertEqual(rows[1][26],'无达标');self.assertFalse(self.api.posts)
         self.assertEqual([b['pageNum'] for _,u,b in self.api.calls if u==INVITE_QUERY],[1,2,3,1])
         self.assertEqual(len([u for _,u,_ in self.api.calls if u==INVITE_TEMPLATES]),1)
-        self.assertEqual(book['采集记录']['D5'].value,'全量记录（不按日期筛选）');self.assertNotIn('start',book['采集记录']['B2'].value)
     def test_invitation_shows_every_platform_field_with_city_first(self):
+        self.api.records[0]['invitedName']='合成新人0(合成新人0)'
         self.api.records[0]['itemVOList'][0]['inviteStatus']=10
         path=self.collect();book=load_workbook(path,read_only=True);self.addCleanup(book.close);rows=list(book['邀请记录'].values)
         self.assertEqual(list(rows[0]),HEADERS)
         record=rows[1]
-        self.assertEqual(record[:11],(MERCHANT,'2751612','1160452791','合成邀请人','1167140117','合成新人0','13800001234','进行中','2026-10-27 16:13:04','2026-10-28 09:00:00','未入职'))
-        self.assertEqual(record[11:15],('917570885','合成站','917570885','-'))
-        self.assertEqual(record[15:19],('2026-10-01至2026-10-31','任务已打款','100','50'))
-        self.assertEqual(record[19:23],('2026-10-01至2026-11-30','任务审核中','0','80'))
-        self.assertEqual(record[23:27],('-','-','-','-'))
-        self.assertEqual(record[27:29],('100','50'))
+        self.assertEqual(record[:12],(MERCHANT,'2751612','1160452791','合成邀请人','1167140117','合成新人0','合成站','-','进行中','2026-10-27 16:13:04','2026-10-28 09:00:00','未入职'))
+        self.assertEqual(record[12:15],('2026-10-01至2026-10-31','2026-10-01至2026-11-30','-'))
+        self.assertEqual(record[15:18],('任务已打款','任务审核中','-'))
+        self.assertEqual(record[18:24],(100,0,0,50,0,0))
+        self.assertEqual(record[24:27],(100,50,'第1期达标'))
     def test_invitation_workbook_uses_attachment_standard_style_and_auto_width(self):
-        path=self.collect();wb=load_workbook(path);self.addCleanup(wb.close);sheet=wb['邀请记录']
-        self.assertEqual(sheet.freeze_panes,'A2')
-        for coord in ('A1','AC1'):
+        path=self.collect();wb=load_workbook(path);self.addCleanup(wb.close)
+        self.assertEqual(wb.sheetnames,['邀请记录'])
+        sheet=wb['邀请记录']
+        self.assertEqual(sheet.freeze_panes,'J2')
+        for coord in ('A1','AA1'):
             cell=sheet[coord];self.assertEqual((cell.font.name,cell.font.size),('微软雅黑',10.0));self.assertFalse(cell.font.bold)
-            self.assertEqual(cell.font.color.theme,1);self.assertEqual(cell.alignment.horizontal,'center');self.assertEqual(cell.alignment.vertical,'center')
-            self.assertEqual(cell.fill.fgColor.rgb,'FFF8CBAD')
+            self.assertEqual(cell.alignment.horizontal,'center');self.assertEqual(cell.alignment.vertical,'center')
+            self.assertEqual(cell.fill.fgColor.rgb,'FFFCE6D5')
         cell=sheet['A2'];self.assertEqual((cell.font.name,cell.font.size),('微软雅黑',10.0));self.assertFalse(cell.font.bold);self.assertEqual(cell.alignment.horizontal,'center');self.assertIsNone(cell.fill.patternType)
         widths={k:d.width for k,d in sheet.column_dimensions.items()}
         self.assertTrue(all(width and width>=10 for width in widths.values()))
-        self.assertGreaterEqual(widths['G'],len('13800001234')+2)
         self.assertGreaterEqual(widths['B'],len('2751612')+2)
     def test_invitation_keeps_records_with_identical_visible_names_and_zero_status(self):
         self.api.records[1].update({k:v for k,v in self.api.records[0].items() if k!='id'});path=self.collect();wb=load_workbook(path,read_only=True);self.addCleanup(wb.close);self.assertEqual(len(list(wb['邀请记录'].values)),44)
@@ -89,7 +91,7 @@ class MerchantTests(unittest.TestCase):
     def test_empty_invitation_is_valid_only_after_successful_full_query(self):
         self.api.records=[];path=self.collect();wb=load_workbook(path,read_only=True);self.addCleanup(wb.close);self.assertEqual(len(list(wb['邀请记录'].values)),1)
     def test_invitation_zero_and_unknown_status_do_not_turn_into_other_status(self):
-        row=invitation_row({**self.api.records[0],'entryStatus':0,'inviteStatus':99});self.assertEqual(row[10],'未入职');self.assertIn('99',row[7]);self.assertEqual(label(3,GIFT_STATUS),'')
+        row=invitation_row({**self.api.records[0],'entryStatus':0,'inviteStatus':99});self.assertEqual(row[11],'未入职');self.assertIn('99',row[8]);self.assertEqual(label(3,GIFT_STATUS),'')
     def test_october_segments_cover_every_day_once_and_split_before_gray_boundary(self):
         parts=segments('2026-10-01','2026-10-31',['2026-10-10']);days=[]
         for first,last in parts:

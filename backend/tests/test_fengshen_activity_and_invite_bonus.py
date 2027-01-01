@@ -26,7 +26,7 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
             "invitingParticipantId": 1125212371,
             "invitingParticipantName": "钟锰",
             "invitedParticipantId": 1154205036,
-            "invitedName": "尹隆",
+            "invitedName": "尹隆(尹隆)",
             "inviteMobile": "139****1032",
             "inviteStatus": 2,
             "inviteDate": "2026-09-24 11:37:22",
@@ -52,10 +52,11 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
         }
         row = invitation_row(record, city="深圳", template=template)
         self.assertEqual(len(row), len(HEADERS))
-        self.assertEqual(row[15:19], ["2026-09-24至2026-10-23", "任务已打款", "970", "523"])
-        self.assertEqual(row[19:23], ["2026-09-24至2026-11-22", "任务已打款", "0", "523"])
-        self.assertEqual(row[23:27], ["2026-09-24至2026-12-22", "无效邀请", "0", "700"])
-        self.assertEqual(row[27:29], ["970", "1046"])
+        self.assertEqual(row[5], "尹隆")
+        self.assertEqual(row[12:15], ["2026-09-24至2026-10-23", "2026-09-24至2026-11-22", "2026-09-24至2026-12-22"])
+        self.assertEqual(row[15:18], ["任务已打款", "任务已打款", "无效邀请"])
+        self.assertEqual(row[18:24], [970, 0, 0, 523, 523, 0])
+        self.assertEqual(row[24:27], [970, 1046, "第1、2期达标"])
 
     def test_invitation_row_missing_template_marks_paid_total_unknown(self):
         record = {
@@ -71,8 +72,8 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
             ],
         }
         row = invitation_row(record, city="三亚", template=None)
-        self.assertEqual(row[17:19], ["-", "-"])
-        self.assertEqual(row[27:29], ["-", "-"])
+        self.assertEqual(row[18:26], [0, 0, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(row[26], "第1期达标（第1期拉新配置缺失）")
 
     def test_build_activity_income_trace_rows_reconciles_all_sources(self):
         riders = [

@@ -126,6 +126,7 @@ NATIVE_FORMATTED_DATASETS = frozenset({
     'salary_plan_binding',
     'rider_monthly',
     'rider_activity_detail',
+    'invitation_records',
     'invitation_summary',
     'delivery_waybill',
     'attendance_detail',
