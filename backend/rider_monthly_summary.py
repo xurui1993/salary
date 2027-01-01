@@ -13,7 +13,11 @@ from openpyxl.utils import get_column_letter
 
 from download_archive import archive_filename
 from fengshen_activity_board import _is_bonus_header, _safe_cell
-from fengshen_activity_trace import MONTHLY_ACTIVITY_SHEETS
+from fengshen_activity_trace import (
+    BILL_AMOUNT_COL_INDICES,
+    BILL_AMOUNT_HEADER_FILL,
+    MONTHLY_ACTIVITY_SHEETS,
+)
 from fengshen_bill import BillCollectionError
 from fengshen_merchant_exports import INVITATION_NEW_HEADER_START_COL
 from parttime_source import label, _locate_ub_sheet
@@ -231,6 +235,11 @@ def build_rider_monthly_summaries(root, config, files, items, cancelled, report=
                 'bg_color': '#FFFF00', 'align': 'center', 'valign': 'vcenter',
                 'text_wrap': True, 'border': 1, 'border_color': '#D9D9D9',
             })
+            act_hdr_bill = book.add_format({
+                'font_name': '微软雅黑', 'font_size': 10, 'font_color': '#000000',
+                'bg_color': '#' + BILL_AMOUNT_HEADER_FILL, 'align': 'center', 'valign': 'vcenter',
+                'text_wrap': True, 'border': 1, 'border_color': '#D9D9D9',
+            })
             act_data_fmt = book.add_format({
                 'font_name': '微软雅黑', 'font_size': 10, 'font_color': '#000000',
                 'align': 'center', 'valign': 'vcenter',
@@ -264,15 +273,18 @@ def build_rider_monthly_summaries(root, config, files, items, cancelled, report=
                     ws_out.set_default_row(20)
                     ws_out.set_row(0, 30)
                     ws_out.freeze_panes(1, 0)
+                    bill_cols = set()
                     if sheet_name == '邀请记录':
-                        hi_cols = set(range(INVITATION_NEW_HEADER_START_COL, len(merged_hdr) + 1))
+                        bill_cols = set(BILL_AMOUNT_COL_INDICES) if len(merged_hdr) >= max(BILL_AMOUNT_COL_INDICES) else set()
+                        hi_cols = set(range(INVITATION_NEW_HEADER_START_COL, len(merged_hdr) + 1)) - bill_cols
                     elif sheet_name == '未匹配活动收入':
                         hi_cols = {6, 7}
                     else:
                         hi_cols = {idx for idx, h in enumerate(merged_hdr, start=1) if _is_bonus_header(h) or h == '备注'}
                     for col_idx, title in enumerate(merged_hdr):
                         ws_out.set_column(col_idx, col_idx, 16)
-                        fmt = act_hdr_hi if (col_idx + 1) in hi_cols else act_hdr_base
+                        c1 = col_idx + 1
+                        fmt = act_hdr_bill if c1 in bill_cols else (act_hdr_hi if c1 in hi_cols else act_hdr_base)
                         ws_out.write_string(0, col_idx, title, fmt)
                     for r_idx, r_vals in enumerate(merged_rows, start=1):
                         for col_idx in range(len(merged_hdr)):

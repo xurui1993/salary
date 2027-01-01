@@ -139,13 +139,24 @@ def _is_bonus_header(header: str) -> bool:
     return any(k in h for k in ("bonus", "奖金", "金额", "总奖励", "达标备注"))
 
 
-def _style_sheet(ws, headers: list[str], rows: list[list], *, highlight_cols: set[int] | None = None):
+def _style_sheet(
+    ws,
+    headers: list[str],
+    rows: list[list],
+    *,
+    highlight_cols: set[int] | None = None,
+    extra_fills: dict[int, str] | None = None,
+):
     font = Font(name="微软雅黑", size=10, bold=False, color="FF000000")
     align = Alignment(horizontal="center", vertical="center", wrap_text=True)
     thin = Side(style="thin", color=BORDER_COLOR_ARGB)
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
     base_fill = PatternFill(start_color="FF" + HEADER_FILL_HEX, end_color="FF" + HEADER_FILL_HEX, fill_type="solid")
     hi_fill = PatternFill(start_color="FF" + HIGHLIGHT_FILL_HEX, end_color="FF" + HIGHLIGHT_FILL_HEX, fill_type="solid")
+    extra_fill_objs = {
+        col: PatternFill(start_color="FF" + rgb.lstrip("#"), end_color="FF" + rgb.lstrip("#"), fill_type="solid")
+        for col, rgb in (extra_fills or {}).items()
+    }
     if highlight_cols is None:
         highlight_cols = {idx for idx, h in enumerate(headers, start=1) if _is_bonus_header(h)}
     ws.append(headers)
@@ -155,7 +166,12 @@ def _style_sheet(ws, headers: list[str], rows: list[list], *, highlight_cols: se
         cell.font = font
         cell.alignment = align
         cell.border = border
-        cell.fill = hi_fill if col_idx in highlight_cols else base_fill
+        if col_idx in extra_fill_objs:
+            cell.fill = extra_fill_objs[col_idx]
+        elif col_idx in highlight_cols:
+            cell.fill = hi_fill
+        else:
+            cell.fill = base_fill
     widths = [_display_width(h) for h in headers]
     for row_idx, row in enumerate(rows, start=2):
         safe_row = [_safe_cell(row[i] if i < len(row) else "") for i in range(len(headers))]
@@ -172,7 +188,8 @@ def _style_sheet(ws, headers: list[str], rows: list[list], *, highlight_cols: se
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{max(1, len(rows) + 1)}"
     for col_idx, w in enumerate(widths, start=1):
-        cap = 18 if col_idx in highlight_cols and headers[col_idx - 1] != "达标备注" else 48
+        is_compact = (col_idx in highlight_cols or col_idx in extra_fill_objs) and headers[col_idx - 1] not in ("达标备注", "备注", "说明")
+        cap = 18 if is_compact else 48
         ws.column_dimensions[get_column_letter(col_idx)].width = min(cap, max(10, w + 2))
 
 
