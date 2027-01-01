@@ -81,7 +81,7 @@ def invitation_widths(rows):
     for row in rows:
         for index,value in enumerate(row):
             widths[index]=max(widths[index],display_width(value))
-    return [min(60,max(10,width+2)) for width in widths]
+    return [min(60,max(10,int(width*1.1)+3)) for width in widths]
 _DUP_PAREN_NAME_RE=re.compile(r'^\s*([^\s(（]+?)\s*[(（]\s*\1\s*[)）]\s*$')
 def clean_invited_name(value):
     text=str('' if value is None else value).strip()

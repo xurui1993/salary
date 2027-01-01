@@ -219,6 +219,90 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
             finally:
                 wb2.close()
 
+    def test_deficit_driven_review_status_and_quark_board_invite_fallback(self):
+        from decimal import Decimal
+        target_riders = {
+            "534406911": {"rider_id": "534406911", "rider_name": "倪胜龙", "station": "金盏站", "cycle": "2026-12", "bill_amount": Decimal("1")},
+            "247172140": {"rider_id": "247172140", "rider_name": "蒋霖", "station": "金盏站", "cycle": "2026-12", "bill_amount": Decimal("2")},
+            "546252348": {"rider_id": "546252348", "rider_name": "祝煜皓", "station": "金盏站", "cycle": "2026-12", "bill_amount": Decimal("1")},
+            "280445148": {"rider_id": "280445148", "rider_name": "赵得凯", "station": "金盏站", "cycle": "2026-12", "bill_amount": Decimal("1")},
+            "118839265": {"rider_id": "118839265", "rider_name": "李栋", "station": "金盏站", "cycle": "2026-12", "bill_amount": Decimal("1")},
+            "999000111": {"rider_id": "999000111", "rider_name": "历史老拉新骑手", "station": "金盏站", "cycle": "2026-12", "bill_amount": Decimal("1")},
+        }
+        team_records = [
+            {
+                # Tier-1 paid: 蒋霖 -> 祝煜皓 (1元 each)
+                "templateId": 2409916, "invitingParticipantId": 247172140, "invitingParticipantName": "蒋霖",
+                "invitedParticipantId": 546252348, "invitedName": "祝煜皓", "inviteStatus": 2, "entryStatus": 1,
+                "itemVOList": [{"startDate": "2026-09-07", "endDate": "2026-12-05", "inviteStatus": 10}],
+            },
+            {
+                # Tier-2b review (status=1) in current month: 倪胜龙 -> 蒋霖 (fills 倪胜龙 1元 + 蒋霖 deficit 1元)
+                "templateId": 2409916, "invitingParticipantId": 534406911, "invitingParticipantName": "倪胜龙",
+                "invitedParticipantId": 247172140, "invitedName": "蒋霖", "inviteStatus": 2, "entryStatus": 1,
+                "itemVOList": [
+                    {"startDate": "2026-09-07", "endDate": "2026-10-06", "inviteStatus": 1},
+                    {"startDate": "2026-09-07", "endDate": "2026-11-05", "inviteStatus": 10},
+                    {"startDate": "2026-09-07", "endDate": "2026-12-05", "inviteStatus": 1},
+                ],
+            },
+            {
+                # Review status=1 for already-balanced rider 546252348 -> MUST NOT be added (deficit == 0)!
+                "templateId": 2409916, "invitingParticipantId": 546252348, "invitingParticipantName": "祝煜皓",
+                "invitedParticipantId": 77777777, "invitedName": "无关新人", "inviteStatus": 2, "entryStatus": 1,
+                "itemVOList": [{"startDate": "2026-11-10", "endDate": "2026-12-09", "inviteStatus": 1}],
+            },
+        ]
+        tpls = {
+            "2409916": {
+                "templateId": 2409916,
+                "rules": [
+                    {"grade": 1, "effectiveDays": 30, "invitingBonus": 1, "invitedBonus": 1},
+                    {"grade": 2, "effectiveDays": 60, "invitingBonus": 1, "invitedBonus": 1},
+                    {"grade": 3, "effectiveDays": 90, "invitingBonus": 1, "invitedBonus": 1},
+                ],
+            }
+        }
+        invite_board_rows = [
+            # Rolled off live API (~90d): 2026-09-02 stage 3 ends 2026-11-30 (in lag window) -> MUST match!
+            {"邀请活动id": "2409916", "邀请状态": "奖励已发放，待到账", "邀请时间": "20260902", "任务活动id": "118073052",
+             "邀请人骑手id": "280445148", "被邀请人骑手id": "118839265", "邀请人站点名称": "金盏站", "邀请人入职站点名称": "金盏站",
+             "老人奖励总奖励金额": "1", "新人获得总奖励金额": "1"},
+            {"邀请活动id": "2409916", "邀请状态": "奖励已发放，待到账", "邀请时间": "20260902", "任务活动id": "118073054",
+             "邀请人骑手id": "280445148", "被邀请人骑手id": "118839265", "邀请人站点名称": "金盏站", "邀请人入职站点名称": "金盏站",
+             "老人奖励总奖励金额": "1", "新人获得总奖励金额": "1"},
+            {"邀请活动id": "2409916", "邀请状态": "奖励已发放，待到账", "邀请时间": "20260902", "任务活动id": "118073056",
+             "邀请人骑手id": "280445148", "被邀请人骑手id": "118839265", "邀请人站点名称": "金盏站", "邀请人入职站点名称": "金盏站",
+             "老人奖励总奖励金额": "1", "新人获得总奖励金额": "1"},
+            # Stale >4-month referral (2026-07-01): stage 3 ended 2026-09-28 -> MUST NOT match!
+            {"邀请活动id": "1000001", "邀请状态": "奖励已发放，待到账", "邀请时间": "20260701", "任务活动id": "10001",
+             "邀请人骑手id": "999000111", "被邀请人骑手id": "999000222", "邀请人站点名称": "金盏站", "邀请人入职站点名称": "金盏站",
+             "老人奖励总奖励金额": "1", "新人获得总奖励金额": "1"},
+            {"邀请活动id": "1000001", "邀请状态": "奖励已发放，待到账", "邀请时间": "20260701", "任务活动id": "10002",
+             "邀请人骑手id": "999000111", "被邀请人骑手id": "999000222", "邀请人站点名称": "金盏站", "邀请人入职站点名称": "金盏站",
+             "老人奖励总奖励金额": "1", "新人获得总奖励金额": "1"},
+            {"邀请活动id": "1000001", "邀请状态": "奖励已发放，待到账", "邀请时间": "20260701", "任务活动id": "10003",
+             "邀请人骑手id": "999000111", "被邀请人骑手id": "999000222", "邀请人站点名称": "金盏站", "邀请人入职站点名称": "金盏站",
+             "老人奖励总奖励金额": "1", "新人获得总奖励金额": "1"},
+        ]
+        sheets = build_monthly_activity_sheets(
+            city="北京", month="2026-12", target_riders=target_riders,
+            rider_names={"280445148": "赵得凯", "118839265": "李栋"},
+            short_board_rows=[], long_board_rows=[],
+            team_invite_records=team_records, team_invite_templates=tpls,
+            invite_board_rows=invite_board_rows,
+        )
+        inv_rows = sheets["邀请记录"][1]
+        self.assertEqual(len(inv_rows), 3)
+        self.assertEqual(sum(r[18] + r[19] for r in inv_rows), 6)
+        self.assertEqual(inv_rows[0][20], "本期第1期达标｜账单一致")
+        self.assertEqual(inv_rows[1][20], "第3期审核中已入账｜账单一致")
+        self.assertEqual(inv_rows[2][20], "本期第3期达标（看板补录）｜账单一致")
+        # Only the stale >4-month rider 999000111 remains in 未匹配活动收入
+        unm_rows = sheets["未匹配活动收入"][1]
+        self.assertEqual(len(unm_rows), 1)
+        self.assertEqual(unm_rows[0][2], "999000111")
+
     def test_append_sheets_writes_standard_format_and_degrades_gracefully(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "bill.xlsx"

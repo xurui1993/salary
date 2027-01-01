@@ -189,8 +189,8 @@ def _style_sheet(
     ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{max(1, len(rows) + 1)}"
     for col_idx, w in enumerate(widths, start=1):
         is_compact = (col_idx in highlight_cols or col_idx in extra_fill_objs) and headers[col_idx - 1] not in ("达标备注", "备注", "说明")
-        cap = 18 if is_compact else 48
-        ws.column_dimensions[get_column_letter(col_idx)].width = min(cap, max(10, w + 2))
+        cap = 20 if is_compact else 54
+        ws.column_dimensions[get_column_letter(col_idx)].width = min(cap, max(10, int(w * 1.1) + 3))
 
 
 def _write_receipt_sheet(ws, scope: dict, receipts: list[dict]):

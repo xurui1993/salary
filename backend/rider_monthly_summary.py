@@ -12,7 +12,7 @@ from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
 
 from download_archive import archive_filename
-from fengshen_activity_board import _is_bonus_header, _safe_cell
+from fengshen_activity_board import _display_width, _is_bonus_header, _safe_cell
 from fengshen_activity_trace import (
     BILL_AMOUNT_COL_INDICES,
     BILL_AMOUNT_HEADER_FILL,
@@ -281,9 +281,19 @@ def build_rider_monthly_summaries(root, config, files, items, cancelled, report=
                         hi_cols = {6, 7}
                     else:
                         hi_cols = {idx for idx, h in enumerate(merged_hdr, start=1) if _is_bonus_header(h) or h == '备注'}
+                    widths = [_display_width(h) for h in merged_hdr]
+                    for r_vals in merged_rows[:500]:
+                        for col_idx in range(len(merged_hdr)):
+                            raw_val = r_vals[col_idx] if col_idx < len(r_vals) else ''
+                            w = _display_width(_safe_cell(raw_val))
+                            if w > widths[col_idx]:
+                                widths[col_idx] = w
                     for col_idx, title in enumerate(merged_hdr):
-                        ws_out.set_column(col_idx, col_idx, 16)
                         c1 = col_idx + 1
+                        is_compact = (c1 in bill_cols or c1 in hi_cols) and title not in ('达标备注', '备注', '说明')
+                        cap = 20 if is_compact else 54
+                        col_w = min(cap, max(10, int(widths[col_idx] * 1.1) + 3))
+                        ws_out.set_column(col_idx, col_idx, col_w)
                         fmt = act_hdr_bill if c1 in bill_cols else (act_hdr_hi if c1 in hi_cols else act_hdr_base)
                         ws_out.write_string(0, col_idx, title, fmt)
                     for r_idx, r_vals in enumerate(merged_rows, start=1):
