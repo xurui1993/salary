@@ -12,8 +12,10 @@ from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
 
 from download_archive import archive_filename
-from fengshen_activity_trace import ACTIVITY_TRACE_SHEET_TITLE, TRACE_HEADERS
+from fengshen_activity_board import _is_bonus_header, _safe_cell
+from fengshen_activity_trace import MONTHLY_ACTIVITY_SHEETS
 from fengshen_bill import BillCollectionError
+from fengshen_merchant_exports import INVITATION_NEW_HEADER_START_COL
 from parttime_source import label, _locate_ub_sheet
 
 SUMMARY_CITY = '多城市汇总'
@@ -218,32 +220,67 @@ def build_rider_monthly_summaries(root, config, files, items, cancelled, report=
                     total_rows += 1
                 per_city_counts.append((city, path.name, city_rows))
 
-            # Merge `活动收入溯源明细` across cities if present in any source workbook
-            merged_trace_rows = []
-            for _city, path in source_paths:
-                wb_t = load_workbook(path, read_only=True, data_only=True)
-                try:
-                    if ACTIVITY_TRACE_SHEET_TITLE in wb_t.sheetnames:
-                        ws_t = wb_t[ACTIVITY_TRACE_SHEET_TITLE]
-                        it_t = ws_t.iter_rows(values_only=True)
-                        hdr_t = next(it_t, None)
-                        if hdr_t and [str(v or '').strip() for v in hdr_t] == TRACE_HEADERS:
-                            for r_t in it_t:
-                                vals_t = ['' if v is None else str(v) for v in r_t]
-                                if any(vals_t):
-                                    merged_trace_rows.append(vals_t)
-                finally:
-                    wb_t.close()
-            if merged_trace_rows:
-                trace_ws = book.add_worksheet(ACTIVITY_TRACE_SHEET_TITLE)
-                trace_ws.set_default_row(UB_ROW_HEIGHT)
-                trace_ws.freeze_panes(1, 0)
-                for col_idx, title in enumerate(TRACE_HEADERS):
-                    trace_ws.set_column(col_idx, col_idx, 16)
-                    trace_ws.write_string(0, col_idx, title, header_format)
-                for r_idx, r_vals in enumerate(merged_trace_rows, start=1):
-                    for col_idx, val in enumerate(r_vals[:len(TRACE_HEADERS)]):
-                        trace_ws.write_string(r_idx, col_idx, val, base_format)
+            # Merge any present native activity sheets (`邀请记录`, `短线活动明细`, `长线活动明细`) across cities
+            act_hdr_base = book.add_format({
+                'font_name': '微软雅黑', 'font_size': 10, 'font_color': '#000000',
+                'bg_color': '#FCE6D5', 'align': 'center', 'valign': 'vcenter',
+                'text_wrap': True, 'border': 1, 'border_color': '#D9D9D9',
+            })
+            act_hdr_hi = book.add_format({
+                'font_name': '微软雅黑', 'font_size': 10, 'font_color': '#000000',
+                'bg_color': '#FFFF00', 'align': 'center', 'valign': 'vcenter',
+                'text_wrap': True, 'border': 1, 'border_color': '#D9D9D9',
+            })
+            act_data_fmt = book.add_format({
+                'font_name': '微软雅黑', 'font_size': 10, 'font_color': '#000000',
+                'align': 'center', 'valign': 'vcenter',
+                'text_wrap': True, 'border': 1, 'border_color': '#D9D9D9',
+            })
+            for sheet_name in MONTHLY_ACTIVITY_SHEETS:
+                merged_hdr = None
+                merged_rows = []
+                for _city, path in source_paths:
+                    wb_a = load_workbook(path, read_only=True, data_only=True)
+                    try:
+                        if sheet_name in wb_a.sheetnames:
+                            ws_a = wb_a[sheet_name]
+                            it_a = ws_a.iter_rows(values_only=True)
+                            hdr_a = next(it_a, None)
+                            if not hdr_a:
+                                continue
+                            hdr_list = [str(v or '').strip() for v in hdr_a]
+                            if merged_hdr is None:
+                                merged_hdr = hdr_list
+                            elif merged_hdr != hdr_list:
+                                continue
+                            for r_a in it_a:
+                                vals_a = list(r_a)
+                                if any(v not in (None, '') for v in vals_a):
+                                    merged_rows.append(vals_a)
+                    finally:
+                        wb_a.close()
+                if merged_hdr and merged_rows:
+                    ws_out = book.add_worksheet(sheet_name)
+                    ws_out.set_default_row(20)
+                    ws_out.set_row(0, 30)
+                    ws_out.freeze_panes(1, 0)
+                    if sheet_name == '邀请记录':
+                        hi_cols = set(range(INVITATION_NEW_HEADER_START_COL, len(merged_hdr) + 1))
+                    else:
+                        hi_cols = {idx for idx, h in enumerate(merged_hdr, start=1) if _is_bonus_header(h)}
+                    for col_idx, title in enumerate(merged_hdr):
+                        ws_out.set_column(col_idx, col_idx, 16)
+                        fmt = act_hdr_hi if (col_idx + 1) in hi_cols else act_hdr_base
+                        ws_out.write_string(0, col_idx, title, fmt)
+                    for r_idx, r_vals in enumerate(merged_rows, start=1):
+                        for col_idx in range(len(merged_hdr)):
+                            raw_val = r_vals[col_idx] if col_idx < len(r_vals) else ''
+                            val = _safe_cell(raw_val)
+                            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                                ws_out.write_number(r_idx, col_idx, val, act_data_fmt)
+                            else:
+                                ws_out.write_string(r_idx, col_idx, str(val), act_data_fmt)
+                    ws_out.autofilter(0, 0, len(merged_rows), len(merged_hdr) - 1)
 
             note = book.add_worksheet(SUMMARY_NOTE_SHEET_TITLE)
             note.set_column(0, 0, 16)

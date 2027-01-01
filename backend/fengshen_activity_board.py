@@ -12,11 +12,12 @@ import hashlib
 import json
 import os
 import unicodedata
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from openpyxl import Workbook, load_workbook
-from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from fengshen_bill import BillCollectionError, atomic_json
@@ -27,7 +28,11 @@ FBI_GET_REPORT_URL = "https://app2-edu.ele.me/kunkka-svr/fs/fbi/getReport"
 QUARK_PAGE_DETAIL_URL = "https://quark.alibaba.com/fbi/.json?action=report/FbiPageAction&event_submit_doGetPageDetail=true"
 QUARK_WIDGET_DATA_URL = "https://quark.alibaba.com/fbi/.json?action=report/WidgetAction&event_submit_doGetWidgetData=true"
 
-HEADER_FILL_HEX = "F8CBAD"
+HEADER_FILL_HEX = "FCE6D5"
+HIGHLIGHT_FILL_HEX = "FFFF00"
+BORDER_COLOR_ARGB = "FFD9D9D9"
+HEADER_ROW_HEIGHT = 30
+DATA_ROW_HEIGHT = 20
 PAGE_SIZE = 500
 MAX_PAGES_PER_TABLE = 200
 
@@ -91,16 +96,35 @@ def _display_width(value) -> int:
 def _safe_cell(value):
     if value is None:
         return ""
-    text = str(value)
-    if text[:1] in ("=", "+", "-", "@") and not _is_plain_number(text):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value
+    text = str(value).strip()
+    if not text:
+        return ""
+    # Convert <=15-digit pure integers or plain decimals to real numbers (General format)
+    if text.isdigit():
+        if len(text) <= 15 and (len(text) == 1 or not text.startswith("0")):
+            return int(text)
+        return text
+    if _is_plain_number(text):
+        digits_only = text.lstrip("+-").replace(".", "")
+        if len(digits_only) <= 15 and not (text.lstrip("+-").startswith("0") and "." not in text):
+            try:
+                d = Decimal(text)
+                return int(d) if d == d.to_integral_value() else float(d)
+            except (InvalidOperation, ValueError):
+                pass
+    if text[:1] in ("=", "+", "@") or (text.startswith("-") and len(text) > 1):
         return "'" + text
     return text
 
 
 def _is_plain_number(text: str) -> bool:
     try:
-        float(text)
-        return True
+        v = float(text)
+        return v == v and abs(v) != float("inf")
     except ValueError:
         return False
 
@@ -110,29 +134,46 @@ def _checksum(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def _style_sheet(ws, headers: list[str], rows: list[list]):
-    font = Font(name="微软雅黑", size=10, bold=False)
-    align = Alignment(horizontal="center", vertical="center", wrap_text=False)
-    fill = PatternFill(start_color=HEADER_FILL_HEX, end_color=HEADER_FILL_HEX, fill_type="solid")
+def _is_bonus_header(header: str) -> bool:
+    h = str(header or "").strip().lower()
+    return any(k in h for k in ("bonus", "奖金", "金额", "总奖励", "达标备注"))
+
+
+def _style_sheet(ws, headers: list[str], rows: list[list], *, highlight_cols: set[int] | None = None):
+    font = Font(name="微软雅黑", size=10, bold=False, color="FF000000")
+    align = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    thin = Side(style="thin", color=BORDER_COLOR_ARGB)
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    base_fill = PatternFill(start_color="FF" + HEADER_FILL_HEX, end_color="FF" + HEADER_FILL_HEX, fill_type="solid")
+    hi_fill = PatternFill(start_color="FF" + HIGHLIGHT_FILL_HEX, end_color="FF" + HIGHLIGHT_FILL_HEX, fill_type="solid")
+    if highlight_cols is None:
+        highlight_cols = {idx for idx, h in enumerate(headers, start=1) if _is_bonus_header(h)}
     ws.append(headers)
+    ws.row_dimensions[1].height = HEADER_ROW_HEIGHT
     for col_idx in range(1, len(headers) + 1):
         cell = ws.cell(1, col_idx)
         cell.font = font
         cell.alignment = align
-        cell.fill = fill
+        cell.border = border
+        cell.fill = hi_fill if col_idx in highlight_cols else base_fill
     widths = [_display_width(h) for h in headers]
     for row_idx, row in enumerate(rows, start=2):
-        safe_row = [_safe_cell(v) for v in row]
+        safe_row = [_safe_cell(row[i] if i < len(row) else "") for i in range(len(headers))]
         ws.append(safe_row)
+        ws.row_dimensions[row_idx].height = DATA_ROW_HEIGHT
         for col_idx, val in enumerate(safe_row, start=1):
             cell = ws.cell(row_idx, col_idx)
             cell.font = font
             cell.alignment = align
+            cell.border = border
+            cell.number_format = "General"
             if row_idx <= 502 and col_idx <= len(widths):
                 widths[col_idx - 1] = max(widths[col_idx - 1], _display_width(val))
     ws.freeze_panes = "A2"
+    ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{max(1, len(rows) + 1)}"
     for col_idx, w in enumerate(widths, start=1):
-        ws.column_dimensions[get_column_letter(col_idx)].width = min(48, max(10, w + 2))
+        cap = 18 if col_idx in highlight_cols and headers[col_idx - 1] != "达标备注" else 48
+        ws.column_dimensions[get_column_letter(col_idx)].width = min(cap, max(10, w + 2))
 
 
 def _write_receipt_sheet(ws, scope: dict, receipts: list[dict]):
