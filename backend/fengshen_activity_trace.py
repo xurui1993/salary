@@ -1,11 +1,12 @@
 """Monthly UB bill activity detail sheets builder (方案 B).
 
-Appends up to 3 native activity detail sheets to a Fengshen monthly UB bill workbook,
-filtered strictly to riders with non-zero `活动收入` in that month's bill, omitting any
-empty sheet so the workbook stays clean:
-  1. `邀请记录`       (exact 27-column standard invitation schema + styling)
-  2. `短线活动明细`   (short-term activity rows with bonus > 0)
-  3. `长线活动明细`   (long-term sub-activity rows with 总奖励 > 0)
+Appends up to 4 native sheets to a Fengshen monthly UB bill workbook,
+strictly matching ONLY current-bill-month rewards for riders with non-zero `活动收入`
+(never backfilling >4-month historical referrals, preventing cross-month duplicate conflicts):
+  1. `邀请记录`         (exact 27-column standard invitation schema; only referrals with a paid stage ending in bill month)
+  2. `短线活动明细`     (bonus > 0, clear/end date in bill month; includes `备注` indicating 直连 vs 计入月度账单)
+  3. `长线活动明细`     (总奖励 > 0, end date in bill month; includes `备注`)
+  4. `未匹配活动收入`   (only created when non-zero 活动收入 riders remain unmatched by the 3 tables above)
 """
 from __future__ import annotations
 
@@ -21,14 +22,15 @@ from openpyxl import load_workbook
 from fengshen_activity_board import (
     QuarkActivityBoardClient,
     _is_bonus_header,
-    _safe_cell,
     _style_sheet,
 )
 from fengshen_merchant_exports import (
     HEADERS as INVITATION_HEADERS,
     INVITATION_NEW_HEADER_START_COL,
-    MAX_INVITE_STAGES,
-    _numeric_cell_value,
+    PAID_GIFT_STATUSES,
+    _bonus_number,
+    _match_rule_for_gift,
+    _ordered_rules,
     clean_invited_name,
     date_value,
     invitation_row,
@@ -37,17 +39,20 @@ from fengshen_merchant_exports import (
 )
 from fengshen_merchant_protocol import INVITE_AUTH, INVITE_QUERY, INVITE_TEAMS, INVITE_TEMPLATES
 
-MONTHLY_ACTIVITY_SHEETS = ("邀请记录", "短线活动明细", "长线活动明细")
+MONTHLY_ACTIVITY_SHEETS = ("邀请记录", "短线活动明细", "长线活动明细", "未匹配活动收入")
 
 SHORT_ACTIVITY_HEADERS = [
     "城市", "骑手ID", "骑手姓名", "站点ID", "活动ID", "活动名称", "活动类型",
     "是否直连活动", "活动状态", "开始日期", "结束日期", "结算日期",
-    "完单量", "奖金", "预估达成档位", "预估奖金",
+    "完单量", "奖金", "预估达成档位", "预估奖金", "备注",
 ]
 LONG_ACTIVITY_HEADERS = [
     "城市", "运力线骑手ID", "平台骑手ID", "骑手姓名", "站点ID", "父活动ID", "活动ID",
     "第几期", "活动名称", "活动类型", "活动状态", "活动开始日期", "活动结束日期",
-    "是否达标", "有效出勤天数", "总完单量", "总积分", "总奖励",
+    "是否达标", "有效出勤天数", "总完单量", "总积分", "总奖励", "备注",
+]
+UNMATCHED_ACTIVITY_HEADERS = [
+    "城市", "站点名称", "骑手ID", "骑手姓名", "账单周期", "账单活动收入", "说明",
 ]
 
 
@@ -94,22 +99,29 @@ def _parse_loose_date(value) -> dt.date | None:
         return None
 
 
-def _read_monthly_bill_riders(workbook_path: Path) -> tuple[set[str], dict[str, str]]:
-    """Read set of rider_ids with non-zero 活动收入 and full rider_id->name lookup from Sheet 1."""
+def _is_direct_wallet_activity(direct_flag: str) -> bool:
+    txt = str(direct_flag or "").strip()
+    return "直连" in txt and "非直连" not in txt
+
+
+def _read_monthly_bill_riders(workbook_path: Path) -> tuple[dict[str, dict], dict[str, str]]:
+    """Read non-zero 活动收入 rider info map and full rider_id->name lookup from Sheet 1."""
     wb = load_workbook(workbook_path, read_only=True, data_only=True)
     try:
         ws = wb.active
         it = ws.iter_rows(values_only=True)
         header = next(it, None)
         if not header:
-            return set(), {}
+            return {}, {}
         cols = {str(h or "").strip(): idx for idx, h in enumerate(header)}
         kid_idx = cols.get("骑手ID")
         name_idx = cols.get("骑手姓名")
+        station_idx = cols.get("骑手所属站点名称")
+        cycle_idx = cols.get("账单周期")
         act_idx = cols.get("活动收入")
         if kid_idx is None or act_idx is None:
-            return set(), {}
-        target_rids: set[str] = set()
+            return {}, {}
+        target_riders: dict[str, dict] = {}
         rider_names: dict[str, str] = {}
         for row in it:
             if len(row) <= max(kid_idx, act_idx):
@@ -120,15 +132,24 @@ def _read_monthly_bill_riders(workbook_path: Path) -> tuple[set[str], dict[str, 
             rname = clean_invited_name(row[name_idx]) if name_idx is not None and len(row) > name_idx else ""
             if rname and kid not in rider_names:
                 rider_names[kid] = rname
-            if _dec(row[act_idx]) != 0:
-                target_rids.add(kid)
-        return target_rids, rider_names
+            amt = _dec(row[act_idx])
+            if amt != 0:
+                station = str(row[station_idx] or "").strip() if station_idx is not None and len(row) > station_idx else ""
+                cycle = str(row[cycle_idx] or "").strip() if cycle_idx is not None and len(row) > cycle_idx else ""
+                target_riders[kid] = {
+                    "rider_id": kid,
+                    "rider_name": rname,
+                    "station": station,
+                    "cycle": cycle,
+                    "bill_amount": amt,
+                }
+        return target_riders, rider_names
     finally:
         wb.close()
 
 
 def _fetch_team_invite_records(client, agency_id: str, log) -> tuple[list[dict], dict[str, dict | None]]:
-    """Best-effort fetch of current-agency team-invite records and their template bonus rules."""
+    """Fetch current-agency live team-invite records and their template bonus rules."""
     from fengshen_http import TEAMS_URL
 
     client.request_json("GET", INVITE_AUTH)
@@ -170,85 +191,24 @@ def _fetch_team_invite_records(client, agency_id: str, log) -> tuple[list[dict],
     return records, templates
 
 
-def _board_group_to_invitation_row(city: str, tid: str, er_id: str, ee_id: str, grp: list[dict[str, str]], names: dict[str, str]) -> list:
-    """Convert Quark BI 邀请活动明细 stage rows into the exact 27-column standard 邀请记录 row."""
-    grp = sorted(grp, key=lambda r: (int(r["任务活动id"]) if str(r.get("任务活动id") or "").isdigit() else 0))
-    first = grp[0]
-    inv_date = _parse_loose_date(first.get("邀请时间"))
-    inv_date_txt = inv_date.isoformat() if inv_date else str(first.get("邀请时间") or "")
-    times, statuses, inv_amts, ee_amts, paid_stages = [], [], [], [], []
-    inv_total, ee_total = Decimal("0"), Decimal("0")
-    for idx in range(MAX_INVITE_STAGES):
-        if idx < len(grp):
-            r = grp[idx]
-            st_txt = str(r.get("邀请状态") or "").strip() or "-"
-            er_a = _dec(r.get("老人奖励总奖励金额"))
-            ee_a = _dec(r.get("新人获得总奖励金额"))
-            if inv_date is not None:
-                est_end = inv_date + dt.timedelta(days=30 * (idx + 1) - 1)
-                t_txt = f"{inv_date.isoformat()}至{est_end.isoformat()}"
-            else:
-                s_d = _parse_loose_date(r.get("活动开始日期"))
-                e_d = _parse_loose_date(r.get("活动结束日期"))
-                t_txt = f"{s_d.isoformat()}至{e_d.isoformat()}" if s_d and e_d else "-"
-            is_paid = er_a > 0 or ee_a > 0 or "发放" in st_txt or "打款" in st_txt
-            if is_paid:
-                paid_stages.append(idx + 1)
-                inv_total += er_a
-                ee_total += ee_a
-                inv_amts.append(_numeric_cell_value(er_a))
-                ee_amts.append(_numeric_cell_value(ee_a))
-            else:
-                inv_amts.append(0)
-                ee_amts.append(0)
-            times.append(t_txt)
-            statuses.append("任务已打款" if is_paid else st_txt)
-        else:
-            times.append("-")
-            statuses.append("-")
-            inv_amts.append(0)
-            ee_amts.append(0)
-    remark = f"第{'、'.join(str(s) for s in paid_stages)}期达标" if paid_stages else "无达标"
-    return [
-        city,
-        tid,
-        er_id,
-        names.get(er_id, ""),
-        ee_id,
-        names.get(ee_id, ""),
-        str(first.get("邀请人站点名称") or ""),
-        str(first.get("邀请人入职站点名称") or "-"),
-        "有效邀请" if paid_stages else str(first.get("邀请状态") or ""),
-        inv_date_txt,
-        "",
-        "已入职" if ee_id and ee_id != "0" else "未入职",
-        *times,
-        *statuses,
-        *inv_amts,
-        *ee_amts,
-        _numeric_cell_value(inv_total),
-        _numeric_cell_value(ee_total),
-        remark,
-    ]
-
-
 def build_monthly_activity_sheets(
     *,
     city: str,
     month: str,
-    target_rids: set[str],
+    target_riders: dict[str, dict],
     rider_names: dict[str, str],
-    invite_board_rows: list[dict[str, str]],
     short_board_rows: list[dict[str, str]],
     long_board_rows: list[dict[str, str]],
     team_invite_records: list[dict] | None = None,
     team_invite_templates: dict[str, dict | None] | None = None,
 ) -> dict[str, tuple[list[str], list[list]]]:
-    """Build filtered data for the 3 native activity sheets (only riders with 活动收入 != 0)."""
-    if not target_rids:
+    """Build strictly current-month activity sheets for riders with non-zero 活动收入."""
+    if not target_riders:
         return {}
 
-    month_start, month_end = _month_bounds(month)
+    target_rids = set(target_riders.keys())
+    month_start, _month_end = _month_bounds(month)
+    lag_start = month_start - dt.timedelta(days=5)
     month_ym = month.strip()[:7]
     names = dict(rider_names)
     for rec in (team_invite_records or []):
@@ -263,9 +223,15 @@ def build_monthly_activity_sheets(
         if ee_id and ee_name and ee_id not in names:
             names[ee_id] = ee_name
 
-    # 1. 邀请记录 (27 columns)
+    matched_rids: set[str] = set()
+    direct_only_rids: set[str] = set()
+    other_month_invite_rids: set[str] = set()
+
+    # 1. 邀请记录 — Two-tier settlement window (S2):
+    #    Tier 1: strictly paid stage with endDate in `month_ym`
+    #    Tier 2: ONLY for riders still unmatched after Tier 1, check paid stage ending in [month_start-5d, month_start-1d]
     invite_rows: list[list] = []
-    covered_keys: set[tuple[str, str, str]] = set()
+    invite_lag_candidates: list[tuple[dict, dict | None, set[str]]] = []
     for rec in (team_invite_records or []):
         if not isinstance(rec, dict) or rec.get("templateId") is None:
             continue
@@ -275,27 +241,45 @@ def build_monthly_activity_sheets(
         if er_id not in target_rids and ee_id not in target_rids:
             continue
         tpl = (team_invite_templates or {}).get(tid)
-        invite_rows.append(invitation_row(rec, city=city, template=tpl))
-        covered_keys.add((tid, er_id, ee_id))
+        rules = _ordered_rules(tpl)
+        gifts = rec.get("itemVOList") or []
+        tier1_hits: set[str] = set()
+        tier2_hits: set[str] = set()
+        for idx, gift in enumerate(gifts):
+            if not isinstance(gift, dict):
+                continue
+            try:
+                status_code = int(gift.get("inviteStatus"))
+            except (TypeError, ValueError):
+                continue
+            if status_code not in PAID_GIFT_STATUSES:
+                continue
+            end_d = _parse_loose_date(gift.get("endDate"))
+            if end_d is None:
+                continue
+            rule = _match_rule_for_gift(gift, idx, rules)
+            inv_b = _bonus_number(rule.get("invitingBonus")) if rule else None
+            ee_b = _bonus_number(rule.get("invitedBonus")) if rule else None
+            stage_rids: set[str] = set()
+            if er_id in target_rids and (inv_b is None or inv_b > 0):
+                stage_rids.add(er_id)
+            if ee_id in target_rids and (ee_b is None or ee_b > 0):
+                stage_rids.add(ee_id)
+            if not stage_rids:
+                continue
+            if end_d.strftime("%Y-%m") == month_ym:
+                tier1_hits.update(stage_rids)
+            elif lag_start <= end_d < month_start:
+                tier2_hits.update(stage_rids)
+            else:
+                other_month_invite_rids.update(stage_rids)
+        if tier1_hits:
+            matched_rids.update(tier1_hits)
+            invite_rows.append(invitation_row(rec, city=city, template=tpl))
+        elif tier2_hits:
+            invite_lag_candidates.append((rec, tpl, tier2_hits))
 
-    inv_groups: dict[tuple[str, str, str], list[dict[str, str]]] = {}
-    for row in invite_board_rows:
-        tid = str(row.get("邀请活动id") or "").strip()
-        er_id = str(row.get("邀请人骑手id") or "").strip()
-        ee_id = str(row.get("被邀请人骑手id") or "").strip()
-        if er_id not in target_rids and ee_id not in target_rids:
-            continue
-        if (tid, er_id, ee_id) in covered_keys:
-            continue
-        inv_date = _parse_loose_date(row.get("邀请时间"))
-        if inv_date is not None and not (month_start - dt.timedelta(days=120) <= inv_date <= month_end):
-            continue
-        inv_groups.setdefault((tid, er_id, ee_id), []).append(row)
-    for (tid, er_id, ee_id), grp in inv_groups.items():
-        if any(_dec(r.get("老人奖励总奖励金额")) > 0 or _dec(r.get("新人获得总奖励金额")) > 0 for r in grp):
-            invite_rows.append(_board_group_to_invitation_row(city, tid, er_id, ee_id, grp, names))
-
-    # 2. 短线活动明细
+    # 2. 短线活动明细 (strictly clear/end date in month_ym, bonus > 0; keep 直连 with explicit 备注)
     short_rows: list[list] = []
     for row in short_board_rows:
         rid = str(row.get("courier_id") or "").strip()
@@ -303,14 +287,16 @@ def build_monthly_activity_sheets(
             continue
         clear_d = _parse_loose_date(row.get("latest_clear_date"))
         end_d = _parse_loose_date(row.get("end_date"))
-        start_d = _parse_loose_date(row.get("start_date"))
-        in_month = (
-            (clear_d is not None and clear_d.strftime("%Y-%m") == month_ym)
-            or (end_d is not None and end_d.strftime("%Y-%m") == month_ym)
-            or (clear_d is None and end_d is None and start_d is not None and start_d.strftime("%Y-%m") == month_ym)
-        )
-        if not in_month:
+        ref_d = clear_d if clear_d is not None else end_d
+        if ref_d is None or ref_d.strftime("%Y-%m") != month_ym:
             continue
+        direct_flag = str(row.get("是否直连活动") or "").strip()
+        is_direct = _is_direct_wallet_activity(direct_flag)
+        remark = "直连钱包（不计入月度账单）" if is_direct else "计入月度账单"
+        if is_direct:
+            direct_only_rids.add(rid)
+        else:
+            matched_rids.add(rid)
         short_rows.append([
             city,
             rid,
@@ -319,7 +305,7 @@ def build_monthly_activity_sheets(
             str(row.get("activity_id") or ""),
             str(row.get("活动名称") or ""),
             str(row.get("活动类型") or ""),
-            str(row.get("是否直连活动") or ""),
+            direct_flag,
             str(row.get("活动状态") or ""),
             str(row.get("start_date") or ""),
             str(row.get("end_date") or ""),
@@ -328,10 +314,12 @@ def build_monthly_activity_sheets(
             row.get("bonus") or 0,
             str(row.get("预估达成档位") or ""),
             row.get("预估奖金") or 0,
+            remark,
         ])
 
-    # 3. 长线活动明细
+    # 3. 长线活动明细 (Tier 1: end date in month_ym; Tier 2: lag fallback for unmatched riders)
     long_rows: list[list] = []
+    long_lag_candidates: list[tuple[str, dict[str, str]]] = []
     for row in long_board_rows:
         rid1 = str(row.get("运力线骑手id") or "").strip()
         rid2 = str(row.get("平台骑手id") or "").strip()
@@ -339,28 +327,65 @@ def build_monthly_activity_sheets(
         if not matched_rid or _dec(row.get("总奖励")) <= 0:
             continue
         end_d = _parse_loose_date(row.get("活动结束日期"))
-        start_d = _parse_loose_date(row.get("活动开始日期"))
-        if end_d and end_d.strftime("%Y-%m") != month_ym and (not start_d or start_d.strftime("%Y-%m") != month_ym):
+        if end_d is None:
             continue
-        long_rows.append([
+        if end_d.strftime("%Y-%m") == month_ym:
+            matched_rids.add(matched_rid)
+            long_rows.append([
+                city, rid1, rid2, names.get(matched_rid, ""),
+                str(row.get("team_id") or ""), str(row.get("父活动id") or ""),
+                str(row.get("activity_id") or ""), str(row.get("第几期") or ""),
+                str(row.get("活动名称") or ""), str(row.get("活动类型") or ""),
+                str(row.get("活动状态") or ""), str(row.get("活动开始日期") or "")[:10],
+                str(row.get("活动结束日期") or "")[:10], str(row.get("是否达标") or ""),
+                row.get("active_day") or 0, row.get("total_order_count") or 0,
+                row.get("总积分") or 0, row.get("总奖励") or 0, "计入月度账单",
+            ])
+        elif lag_start <= end_d < month_start:
+            long_lag_candidates.append((matched_rid, row))
+
+    # Tier 2 fallback: ONLY for riders STILL unmatched after Tier 1 across all 3 activity types
+    for rec, tpl, cand_rids in invite_lag_candidates:
+        if any(r not in matched_rids for r in cand_rids):
+            row_vals = invitation_row(rec, city=city, template=tpl)
+            row_vals[-1] = f"{row_vals[-1]}（上月末延迟入账）"
+            invite_rows.append(row_vals)
+            matched_rids.update(cand_rids)
+    for matched_rid, row in long_lag_candidates:
+        if matched_rid not in matched_rids:
+            rid1 = str(row.get("运力线骑手id") or "").strip()
+            rid2 = str(row.get("平台骑手id") or "").strip()
+            matched_rids.add(matched_rid)
+            long_rows.append([
+                city, rid1, rid2, names.get(matched_rid, ""),
+                str(row.get("team_id") or ""), str(row.get("父活动id") or ""),
+                str(row.get("activity_id") or ""), str(row.get("第几期") or ""),
+                str(row.get("活动名称") or ""), str(row.get("活动类型") or ""),
+                str(row.get("活动状态") or ""), str(row.get("活动开始日期") or "")[:10],
+                str(row.get("活动结束日期") or "")[:10], str(row.get("是否达标") or ""),
+                row.get("active_day") or 0, row.get("total_order_count") or 0,
+                row.get("总积分") or 0, row.get("总奖励") or 0, "计入月度账单（上月末延迟入账）",
+            ])
+
+    # 4. 未匹配活动收入 (only if any bill rider with 活动收入 != 0 did not match the 3 tables)
+    unmatched_rows: list[list] = []
+    for rid, info in target_riders.items():
+        if rid in matched_rids:
+            continue
+        if rid in direct_only_rids:
+            reason = "当月仅命中直连钱包短线活动（不计入月度账单），账单活动收入请核查其他活动或历史拉新"
+        elif rid in other_month_invite_rids:
+            reason = "实时拉新记录存在非本月达标期次（已按当期过滤防冲突），请核对跨月入账归属"
+        else:
+            reason = "未命中当期拉新及短长线活动明细（可能为超4个月历史拉新、跨月结算或平台专项激励）"
+        unmatched_rows.append([
             city,
-            rid1,
-            rid2,
-            names.get(matched_rid, ""),
-            str(row.get("team_id") or ""),
-            str(row.get("父活动id") or ""),
-            str(row.get("activity_id") or ""),
-            str(row.get("第几期") or ""),
-            str(row.get("活动名称") or ""),
-            str(row.get("活动类型") or ""),
-            str(row.get("活动状态") or ""),
-            str(row.get("活动开始日期") or "")[:10],
-            str(row.get("活动结束日期") or "")[:10],
-            str(row.get("是否达标") or ""),
-            row.get("active_day") or 0,
-            row.get("total_order_count") or 0,
-            row.get("总积分") or 0,
-            row.get("总奖励") or 0,
+            info["station"],
+            rid,
+            info["rider_name"],
+            info["cycle"] or month_ym,
+            str(info["bill_amount"]),
+            reason,
         ])
 
     sheets: dict[str, tuple[list[str], list[list]]] = {}
@@ -370,6 +395,8 @@ def build_monthly_activity_sheets(
         sheets["短线活动明细"] = (SHORT_ACTIVITY_HEADERS, short_rows)
     if long_rows:
         sheets["长线活动明细"] = (LONG_ACTIVITY_HEADERS, long_rows)
+    if unmatched_rows:
+        sheets["未匹配活动收入"] = (UNMATCHED_ACTIVITY_HEADERS, unmatched_rows)
     return sheets
 
 
@@ -393,8 +420,13 @@ def _write_activity_sheets_into_workbook(
             ws = wb.create_sheet(title=name)
             if name == "邀请记录":
                 hi_cols = set(range(INVITATION_NEW_HEADER_START_COL, len(headers) + 1))
+            elif name == "未匹配活动收入":
+                hi_cols = {6, 7}  # F(账单活动收入), G(说明)
             else:
-                hi_cols = {idx for idx, h in enumerate(headers, start=1) if _is_bonus_header(h)}
+                hi_cols = {
+                    idx for idx, h in enumerate(headers, start=1)
+                    if _is_bonus_header(h) or h == "备注"
+                }
             _style_sheet(ws, headers, rows, highlight_cols=hi_cols)
         wb.active = wb.sheetnames.index(first_sheet)
         temporary = workbook_path.with_name(workbook_path.name + ".act.part")
@@ -413,10 +445,10 @@ def append_activity_income_trace_sheet(
     client,
     log=lambda msg: None,
 ) -> dict:
-    """Enrich a monthly UB bill workbook with non-empty native activity sheets (non-blocking on error)."""
+    """Enrich a monthly UB bill workbook with strictly current-month activity sheets (non-blocking)."""
     workbook_path = Path(workbook_path)
-    target_rids, rider_names = _read_monthly_bill_riders(workbook_path)
-    if not target_rids:
+    target_riders, rider_names = _read_monthly_bill_riders(workbook_path)
+    if not target_riders:
         log(f"[活动明细] {city} {month} 月度账单无非零活动收入，不附加空活动子表")
         return {"riders": 0, "sheets": {}, "status": "empty"}
 
@@ -425,7 +457,6 @@ def append_activity_income_trace_sheet(
     query_end = month_end.isoformat()
     try:
         board = QuarkActivityBoardClient(client, log=log)
-        _, invite_board_rows = board.fetch_table("invite", agency_id=str(agency_id))
         _, short_board_rows = board.fetch_table(
             "short", agency_id=str(agency_id), start_date=query_start, end_date=query_end
         )
@@ -436,14 +467,13 @@ def append_activity_income_trace_sheet(
         try:
             team_records, team_templates = _fetch_team_invite_records(client, str(agency_id), log)
         except Exception as invite_exc:
-            log(f"[活动明细] {city} 拉新实时接口读取失败（已降级使用看板全量数据）：{invite_exc}")
+            log(f"[活动明细] {city} 拉新实时接口读取失败（未补全历史老拉新）：{invite_exc}")
 
         sheets = build_monthly_activity_sheets(
             city=city,
             month=month,
-            target_rids=target_rids,
+            target_riders=target_riders,
             rider_names=rider_names,
-            invite_board_rows=invite_board_rows,
             short_board_rows=short_board_rows,
             long_board_rows=long_board_rows,
             team_invite_records=team_records,
@@ -451,9 +481,9 @@ def append_activity_income_trace_sheet(
         )
         _write_activity_sheets_into_workbook(workbook_path, sheets)
         counts = {name: len(rows) for name, (_, rows) in sheets.items()}
-        log(f"[活动明细] {city} {month} 已附加活动子表：{counts or '无命中记录'}")
-        return {"riders": len(target_rids), "sheets": counts, "status": "ok"}
+        log(f"[活动明细] {city} {month} 已附加当期活动子表：{counts or '无命中记录'}")
+        return {"riders": len(target_riders), "sheets": counts, "status": "ok"}
     except Exception as exc:
         reason = str(exc) or type(exc).__name__
         log(f"[活动明细] {city} {month} 活动明细拉取失败（已保留原月度账单）：{reason}")
-        return {"riders": len(target_rids), "sheets": {}, "status": "degraded", "error": reason}
+        return {"riders": len(target_riders), "sheets": {}, "status": "degraded", "error": reason}

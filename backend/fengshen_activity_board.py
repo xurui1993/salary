@@ -33,7 +33,7 @@ HIGHLIGHT_FILL_HEX = "FFFF00"
 BORDER_COLOR_ARGB = "FFD9D9D9"
 HEADER_ROW_HEIGHT = 30
 DATA_ROW_HEIGHT = 20
-PAGE_SIZE = 500
+PAGE_SIZE = 5000
 MAX_PAGES_PER_TABLE = 200
 
 # Verified widget IDs, fallback names, and condition widget mappings on reportId=1834532.

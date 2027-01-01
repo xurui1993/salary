@@ -73,8 +73,14 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
         self.assertEqual(row[26], "第1期达标（第1期拉新配置缺失）")
 
     def test_build_monthly_activity_sheets_splits_by_type_and_omits_empty(self):
-        target_rids = {"1125212371", "1154205036", "1136540181", "1101162074"}
-        rider_names = {"1125212371": "钟锰", "1154205036": "尹隆", "1136540181": "潘烊烊", "1134008694": "钟项", "1101162074": "杨剑恒"}
+        from decimal import Decimal
+        target_riders = {
+            "1125212371": {"rider_id": "1125212371", "rider_name": "钟锰", "station": "新沙站", "cycle": "2026-10", "bill_amount": Decimal("1")},
+            "1154205036": {"rider_id": "1154205036", "rider_name": "尹隆", "station": "新沙站", "cycle": "2026-10", "bill_amount": Decimal("1")},
+            "1136540181": {"rider_id": "1136540181", "rider_name": "潘烊烊", "station": "新沙站", "cycle": "2026-10", "bill_amount": Decimal("523")},
+            "1101162074": {"rider_id": "1101162074", "rider_name": "杨剑恒", "station": "福永站", "cycle": "2026-10", "bill_amount": Decimal("50")},
+        }
+        rider_names = {"1125212371": "钟锰", "1154205036": "尹隆", "1136540181": "潘烊烊", "1101162074": "杨剑恒"}
         team_records = [
             {
                 "templateId": 2411636,
@@ -89,25 +95,26 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
                 "itemVOList": [
                     {"startDate": "2026-09-24", "endDate": "2026-10-23", "inviteStatus": 10},
                 ],
-            }
+            },
+            {
+                # Different month (2026-11) -> MUST NOT enter 2026-10 sheet!
+                "templateId": 2411636,
+                "invitingParticipantId": 1125212371,
+                "invitingParticipantName": "钟锰",
+                "invitedParticipantId": 88888888,
+                "invitedName": "跨月新人",
+                "inviteStatus": 2,
+                "entryStatus": 1,
+                "teamName": "新沙站",
+                "entryTeamName": "新沙站",
+                "itemVOList": [
+                    {"startDate": "2026-10-24", "endDate": "2026-11-22", "inviteStatus": 10},
+                ],
+            },
         ]
         team_templates = {
             "2411636": {"templateId": 2411636, "rules": [{"grade": 1, "effectiveDays": 30, "invitingBonus": 1, "invitedBonus": 1}]}
         }
-        invite_board_rows = [
-            {
-                "邀请活动id": "2111932",
-                "任务活动id": "115616236",
-                "邀请人骑手id": "1134008694",
-                "被邀请人骑手id": "1136540181",
-                "邀请时间": "20260820",
-                "邀请状态": "奖励已发放，待到账",
-                "邀请人站点名称": "新沙站",
-                "邀请人入职站点名称": "新沙站",
-                "新人获得总奖励金额": "523",
-                "老人奖励总奖励金额": "970",
-            }
-        ]
         short_board_rows = [
             {
                 "courier_id": "1101162074",
@@ -116,14 +123,16 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
                 "activity_id": "510670174",
                 "活动名称": "恶劣天气激励",
                 "活动类型": "冲单奖",
+                "是否直连活动": "非直连",
                 "start_date": "2026-10-13",
                 "end_date": "2026-10-15",
                 "latest_clear_date": "2026-10-17",
             },
             {
-                "courier_id": "9999999",  # Not in target_rids -> filtered out
+                "courier_id": "9999999",
                 "bonus": "50",
                 "activity_id": "510670174",
+                "是否直连活动": "非直连",
                 "start_date": "2026-10-13",
                 "end_date": "2026-10-15",
                 "latest_clear_date": "2026-10-17",
@@ -132,23 +141,62 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
         sheets = build_monthly_activity_sheets(
             city="深圳",
             month="2026-10",
-            target_rids=target_rids,
+            target_riders=target_riders,
             rider_names=rider_names,
-            invite_board_rows=invite_board_rows,
             short_board_rows=short_board_rows,
             long_board_rows=[],
             team_invite_records=team_records,
             team_invite_templates=team_templates,
         )
-        self.assertEqual(set(sheets.keys()), {"邀请记录", "短线活动明细"})
+        self.assertEqual(set(sheets.keys()), {"邀请记录", "短线活动明细", "未匹配活动收入"})
         self.assertNotIn("长线活动明细", sheets)
         inv_hdrs, inv_rows = sheets["邀请记录"]
         self.assertEqual(inv_hdrs, HEADERS)
-        self.assertEqual(len(inv_rows), 2)
+        self.assertEqual(len(inv_rows), 1)  # Only 2026-10 paid referral, NOT 2026-11!
+        self.assertEqual(inv_rows[0][5], "尹隆")
         short_hdrs, short_rows = sheets["短线活动明细"]
         self.assertEqual(len(short_rows), 1)
-        self.assertEqual(short_rows[0][1], "1101162074")
-        self.assertEqual(short_rows[0][2], "杨剑恒")
+        self.assertEqual(short_rows[0][-1], "计入月度账单")
+        _, unmatched_rows = sheets["未匹配活动收入"]
+        self.assertEqual(len(unmatched_rows), 1)
+        self.assertEqual(unmatched_rows[0][2], "1136540181")
+        self.assertIn("历史拉新", unmatched_rows[0][6])
+
+    def test_s2_two_tier_lag_catches_unmatched_without_duplicating_matched(self):
+        from decimal import Decimal
+        target_riders = {
+            "100": {"rider_id": "100", "rider_name": "已命中老骑手", "station": "S1", "cycle": "2026-12", "bill_amount": Decimal("1")},
+            "200": {"rider_id": "200", "rider_name": "月末延迟新人", "station": "S1", "cycle": "2026-12", "bill_amount": Decimal("1")},
+        }
+        team_records = [
+            {
+                "templateId": 1, "invitingParticipantId": 100, "invitingParticipantName": "已命中老骑手",
+                "invitedParticipantId": 101, "invitedName": "当月新人", "inviteStatus": 2, "entryStatus": 1,
+                "itemVOList": [{"startDate": "2026-11-15", "endDate": "2026-12-14", "inviteStatus": 10}],
+            },
+            {
+                # Same inviter 100, ended 11-28: MUST NOT be added because 100 already matched in Tier 1!
+                "templateId": 1, "invitingParticipantId": 100, "invitingParticipantName": "已命中老骑手",
+                "invitedParticipantId": 102, "invitedName": "上月已结算新人", "inviteStatus": 2, "entryStatus": 1,
+                "itemVOList": [{"startDate": "2026-10-30", "endDate": "2026-11-28", "inviteStatus": 10}],
+            },
+            {
+                # Rider 200 NOT matched in Tier 1, ended 11-29: MUST be caught by Tier 2 lag fallback!
+                "templateId": 1, "invitingParticipantId": 999, "invitingParticipantName": "他人",
+                "invitedParticipantId": 200, "invitedName": "月末延迟新人", "inviteStatus": 2, "entryStatus": 1,
+                "itemVOList": [{"startDate": "2026-10-31", "endDate": "2026-11-29", "inviteStatus": 10}],
+            },
+        ]
+        tpls = {"1": {"templateId": 1, "rules": [{"grade": 1, "effectiveDays": 30, "invitingBonus": 1, "invitedBonus": 1}]}}
+        sheets = build_monthly_activity_sheets(
+            city="三亚", month="2026-12", target_riders=target_riders, rider_names={},
+            short_board_rows=[], long_board_rows=[], team_invite_records=team_records, team_invite_templates=tpls,
+        )
+        self.assertEqual(set(sheets.keys()), {"邀请记录"})
+        inv_rows = sheets["邀请记录"][1]
+        self.assertEqual(len(inv_rows), 2)
+        self.assertEqual([r[5] for r in inv_rows], ["当月新人", "月末延迟新人"])
+        self.assertIn("上月末延迟入账", inv_rows[1][-1])
 
     def test_append_sheets_writes_standard_format_and_degrades_gracefully(self):
         with tempfile.TemporaryDirectory() as tmp:

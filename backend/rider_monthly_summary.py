@@ -266,8 +266,10 @@ def build_rider_monthly_summaries(root, config, files, items, cancelled, report=
                     ws_out.freeze_panes(1, 0)
                     if sheet_name == '邀请记录':
                         hi_cols = set(range(INVITATION_NEW_HEADER_START_COL, len(merged_hdr) + 1))
+                    elif sheet_name == '未匹配活动收入':
+                        hi_cols = {6, 7}
                     else:
-                        hi_cols = {idx for idx, h in enumerate(merged_hdr, start=1) if _is_bonus_header(h)}
+                        hi_cols = {idx for idx, h in enumerate(merged_hdr, start=1) if _is_bonus_header(h) or h == '备注'}
                     for col_idx, title in enumerate(merged_hdr):
                         ws_out.set_column(col_idx, col_idx, 16)
                         fmt = act_hdr_hi if (col_idx + 1) in hi_cols else act_hdr_base
