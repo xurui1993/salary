@@ -296,7 +296,7 @@ def build_monthly_activity_sheets(
         if tier1_hits:
             matched_rids.update(tier1_hits)
             invite_entries.append((rec, tpl, tier1_stages, False))
-        elif tier2_hits:
+        if tier2_hits:
             invite_lag_candidates.append((rec, tpl, tier2_stages, tier2_hits))
 
     # 2. 短线活动明细 (strictly clear/end date in month_ym, bonus > 0; keep 直连 with explicit 备注)
@@ -369,16 +369,107 @@ def build_monthly_activity_sheets(
         elif lag_start <= end_d < month_start:
             long_lag_candidates.append((matched_rid, row))
 
-    # Tier 2 fallback: ONLY for riders STILL unmatched after Tier 1 across all 3 activity types
-    # Track exact role_rids that triggered each entry so an already-matched inviter/invitee is NOT double-counted!
-    invite_entries_with_active: list[tuple[dict, dict | None, list[int], bool, set[str]]] = [
-        (rec, tpl, stages, False, target_rids) for rec, tpl, stages, _ in invite_entries
-    ]
-    for rec, tpl, cand_stages, cand_rids in invite_lag_candidates:
-        unmatched_in_cand = {r for r in cand_rids if r not in matched_rids}
-        if unmatched_in_cand:
-            invite_entries_with_active.append((rec, tpl, cand_stages, True, unmatched_in_cand))
-            matched_rids.update(unmatched_in_cand)
+    # Compute Tier-1 per-rider totals first so Tier-2 lag stages only fill genuine positive bill deficits
+    # (catches both completely-unmatched lag riders like 林领 AND same-record lag+current like 潘启禄->王达,
+    #  while NEVER double-counting riders whose bill is already fully explained by Tier 1!)
+    tier1_rider_sum: dict[str, Decimal] = dict(other_activity_sum)
+    # Map rec_key -> index in invite_entries_with_active so same-record lag merges cleanly into the same row
+    entry_by_key: dict[tuple[str, str, str], int] = {}
+    invite_entries_with_active: list[dict] = []
+
+    for rec, tpl, stages, _ in invite_entries:
+        tid = str(rec.get("templateId") or "")
+        er_id = str(rec.get("invitingParticipantId") or "").strip()
+        ee_id = str(rec.get("invitedParticipantId") or "").strip()
+        rules = _ordered_rules(tpl)
+        gifts = rec.get("itemVOList") or []
+        p_inv, p_ee = Decimal("0"), Decimal("0")
+        missing_cfg: list[int] = []
+        for s_idx in stages:
+            gift = gifts[s_idx] if s_idx < len(gifts) else None
+            rule = _match_rule_for_gift(gift, s_idx, rules) if isinstance(gift, dict) else None
+            inv_b = _bonus_number(rule.get("invitingBonus")) if rule else None
+            ee_b = _bonus_number(rule.get("invitedBonus")) if rule else None
+            if inv_b is None or ee_b is None:
+                missing_cfg.append(s_idx + 1)
+            else:
+                if er_id in target_rids:
+                    p_inv += inv_b
+                if ee_id in target_rids:
+                    p_ee += ee_b
+        if er_id and p_inv > 0:
+            tier1_rider_sum[er_id] = tier1_rider_sum.get(er_id, Decimal("0")) + p_inv
+        if ee_id and p_ee > 0:
+            tier1_rider_sum[ee_id] = tier1_rider_sum.get(ee_id, Decimal("0")) + p_ee
+        key = (tid, er_id, ee_id)
+        entry_by_key[key] = len(invite_entries_with_active)
+        invite_entries_with_active.append({
+            "rec": rec, "tpl": tpl, "er_id": er_id, "ee_id": ee_id,
+            "t1_stages": list(stages), "t2_stages": [],
+            "period_inv": p_inv, "period_ee": p_ee,
+            "missing_cfg": missing_cfg,
+            "lag_er": False, "lag_ee": False,
+        })
+
+    # Deficit-aware Tier-2 fallback for invite lag stages ([month_start-5d, month_start-1d])
+    for rec, tpl, cand_stages, _cand_rids in invite_lag_candidates:
+        tid = str(rec.get("templateId") or "")
+        er_id = str(rec.get("invitingParticipantId") or "").strip()
+        ee_id = str(rec.get("invitedParticipantId") or "").strip()
+        rules = _ordered_rules(tpl)
+        gifts = rec.get("itemVOList") or []
+        add_inv, add_ee = Decimal("0"), Decimal("0")
+        added_stages: list[int] = []
+        missing_cfg: list[int] = []
+        lag_er, lag_ee = False, False
+        for s_idx in cand_stages:
+            gift = gifts[s_idx] if s_idx < len(gifts) else None
+            rule = _match_rule_for_gift(gift, s_idx, rules) if isinstance(gift, dict) else None
+            inv_b = _bonus_number(rule.get("invitingBonus")) if rule else None
+            ee_b = _bonus_number(rule.get("invitedBonus")) if rule else None
+            er_def = (target_riders[er_id]["bill_amount"] - tier1_rider_sum.get(er_id, Decimal("0"))) if er_id in target_rids else Decimal("0")
+            ee_def = (target_riders[ee_id]["bill_amount"] - tier1_rider_sum.get(ee_id, Decimal("0"))) if ee_id in target_rids else Decimal("0")
+            stage_used = False
+            if inv_b is None or ee_b is None:
+                if er_def > 0 or ee_def > 0:
+                    missing_cfg.append(s_idx + 1)
+                    stage_used = True
+                    if er_def > 0:
+                        matched_rids.add(er_id); lag_er = True
+                    if ee_def > 0:
+                        matched_rids.add(ee_id); lag_ee = True
+            else:
+                if er_id in target_rids and inv_b > 0 and er_def >= inv_b:
+                    add_inv += inv_b
+                    tier1_rider_sum[er_id] = tier1_rider_sum.get(er_id, Decimal("0")) + inv_b
+                    matched_rids.add(er_id); lag_er = True; stage_used = True
+                if ee_id in target_rids and ee_b > 0 and ee_def >= ee_b:
+                    add_ee += ee_b
+                    tier1_rider_sum[ee_id] = tier1_rider_sum.get(ee_id, Decimal("0")) + ee_b
+                    matched_rids.add(ee_id); lag_ee = True; stage_used = True
+            if stage_used:
+                added_stages.append(s_idx)
+        if not added_stages:
+            continue
+        key = (tid, er_id, ee_id)
+        if key in entry_by_key:
+            ent = invite_entries_with_active[entry_by_key[key]]
+            ent["t2_stages"].extend(added_stages)
+            ent["period_inv"] += add_inv
+            ent["period_ee"] += add_ee
+            ent["missing_cfg"].extend(missing_cfg)
+            ent["lag_er"] = ent["lag_er"] or lag_er
+            ent["lag_ee"] = ent["lag_ee"] or lag_ee
+        else:
+            entry_by_key[key] = len(invite_entries_with_active)
+            invite_entries_with_active.append({
+                "rec": rec, "tpl": tpl, "er_id": er_id, "ee_id": ee_id,
+                "t1_stages": [], "t2_stages": added_stages,
+                "period_inv": add_inv, "period_ee": add_ee,
+                "missing_cfg": missing_cfg,
+                "lag_er": lag_er, "lag_ee": lag_ee,
+            })
+
     for matched_rid, row in long_lag_candidates:
         if matched_rid not in matched_rids:
             rid1 = str(row.get("运力线骑手id") or "").strip()
@@ -400,50 +491,32 @@ def build_monthly_activity_sheets(
     # Build 21-column lean monthly 邀请记录 rows:
     # A..R (18 cols) + S(老骑手本期达标金额) + T(新骑手本期达标金额) + U(备注)
     invite_rider_sum: dict[str, Decimal] = {}
-    pre_invite_rows: list[tuple[list, str, str, list[int], list[int], bool, Decimal, Decimal, set[str]]] = []
-    for rec, tpl, matched_stages, is_lag, active_rids in invite_entries_with_active:
-        base = invitation_row(rec, city=city, template=tpl)
-        er_id = str(rec.get("invitingParticipantId") or "").strip()
-        ee_id = str(rec.get("invitedParticipantId") or "").strip()
-        rules = _ordered_rules(tpl)
-        gifts = rec.get("itemVOList") or []
-        period_inv = Decimal("0")
-        period_ee = Decimal("0")
-        missing_cfg: list[int] = []
-        for s_idx in matched_stages:
-            gift = gifts[s_idx] if s_idx < len(gifts) else None
-            rule = _match_rule_for_gift(gift, s_idx, rules) if isinstance(gift, dict) else None
-            inv_b = _bonus_number(rule.get("invitingBonus")) if rule else None
-            ee_b = _bonus_number(rule.get("invitedBonus")) if rule else None
-            if inv_b is None or ee_b is None:
-                missing_cfg.append(s_idx + 1)
-            else:
-                if er_id in active_rids:
-                    period_inv += inv_b
-                if ee_id in active_rids:
-                    period_ee += ee_b
-        if er_id and period_inv > 0:
-            invite_rider_sum[er_id] = invite_rider_sum.get(er_id, Decimal("0")) + period_inv
-        if ee_id and period_ee > 0:
-            invite_rider_sum[ee_id] = invite_rider_sum.get(ee_id, Decimal("0")) + period_ee
-        pre_invite_rows.append((base[:18], er_id, ee_id, matched_stages, missing_cfg, is_lag, period_inv, period_ee, active_rids))
+    for ent in invite_entries_with_active:
+        if ent["er_id"] and ent["period_inv"] > 0:
+            invite_rider_sum[ent["er_id"]] = invite_rider_sum.get(ent["er_id"], Decimal("0")) + ent["period_inv"]
+        if ent["ee_id"] and ent["period_ee"] > 0:
+            invite_rider_sum[ent["ee_id"]] = invite_rider_sum.get(ent["ee_id"], Decimal("0")) + ent["period_ee"]
 
     invite_rows: list[list] = []
-    for base18, er_id, ee_id, matched_stages, missing_cfg, is_lag, period_inv, period_ee, active_rids in pre_invite_rows:
-        stage_nums = "、".join(str(s + 1) for s in sorted(set(matched_stages)))
-        if is_lag:
-            er_active = er_id in active_rids and period_inv > 0
-            ee_active = ee_id in active_rids and period_ee > 0
-            role_note = "（仅新人本期入账）" if (ee_active and not er_active) else ("（仅老骑手本期入账）" if (er_active and not ee_active) else "")
-            prefix = f"上月末第{stage_nums}期延迟入账{role_note}"
+    for ent in invite_entries_with_active:
+        base = invitation_row(ent["rec"], city=city, template=ent["tpl"])
+        er_id, ee_id = ent["er_id"], ent["ee_id"]
+        period_inv, period_ee = ent["period_inv"], ent["period_ee"]
+        t1_nums = "、".join(str(s + 1) for s in sorted(set(ent["t1_stages"])))
+        t2_nums = "、".join(str(s + 1) for s in sorted(set(ent["t2_stages"])))
+        if t1_nums and t2_nums:
+            prefix = f"本期第{t1_nums}期+上月末第{t2_nums}期延迟入账"
+        elif t2_nums:
+            role_note = "（仅新人本期入账）" if (ent["lag_ee"] and not ent["lag_er"]) else ("（仅老骑手本期入账）" if (ent["lag_er"] and not ent["lag_ee"]) else "")
+            prefix = f"上月末第{t2_nums}期延迟入账{role_note}"
         else:
-            prefix = f"本期第{stage_nums}期达标"
-        if missing_cfg:
-            prefix += f"（第{'、'.join(str(s) for s in missing_cfg)}期配置缺失）"
+            prefix = f"本期第{t1_nums}期达标"
+        if ent["missing_cfg"]:
+            prefix += f"（第{'、'.join(str(s) for s in sorted(set(ent['missing_cfg'])))}期配置缺失）"
 
         diffs: list[str] = []
         for label_role, rid, row_amt in (("老骑手", er_id, period_inv), ("新人", ee_id, period_ee)):
-            if rid not in active_rids or row_amt <= 0:
+            if not rid or row_amt <= 0:
                 continue
             bill_amt = target_riders[rid]["bill_amount"] if rid in target_riders else Decimal("0")
             inv_tot = invite_rider_sum.get(rid, Decimal("0"))
@@ -459,7 +532,7 @@ def build_monthly_activity_sheets(
                 diffs.append(f"{label_role}账单差额{_fmt_diff(delta)}")
         remark = f"{prefix}｜{'；'.join(diffs)}" if diffs else f"{prefix}｜账单一致"
         invite_rows.append([
-            *base18,
+            *base[:18],
             _numeric_cell_value(period_inv),
             _numeric_cell_value(period_ee),
             remark,
