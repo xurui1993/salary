@@ -856,7 +856,7 @@ def _open_runner(config, log, cancelled, notify):
                     def rider_activity_detail(self, plan, raw):
                         from fengshen_activity_board import QuarkActivityBoardClient
                         self.client.select_city(plan.agency_id)
-                        return QuarkActivityBoardClient(self.client, log=progress_log).collect_workbook(
+                        return QuarkActivityBoardClient(self.client, log=lane_log).collect_workbook(
                             raw, city=plan.city, agency_id=plan.agency_id, start=plan.start, end=plan.end,
                         )
 
