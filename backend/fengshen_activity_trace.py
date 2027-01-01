@@ -456,6 +456,14 @@ def append_activity_income_trace_sheet(
     query_start = (month_start - dt.timedelta(days=10)).isoformat()
     query_end = month_end.isoformat()
     try:
+        # Fetch live team-invite records FIRST (before Quark BI cookies/redirects touch session)
+        team_records, team_templates = [], {}
+        try:
+            client.select_city(str(agency_id))
+            team_records, team_templates = _fetch_team_invite_records(client, str(agency_id), log)
+        except Exception as invite_exc:
+            log(f"[活动明细] {city} 拉新实时接口读取失败（未补全历史老拉新）：{invite_exc}")
+
         board = QuarkActivityBoardClient(client, log=log)
         _, short_board_rows = board.fetch_table(
             "short", agency_id=str(agency_id), start_date=query_start, end_date=query_end
@@ -463,11 +471,6 @@ def append_activity_income_trace_sheet(
         _, long_board_rows = board.fetch_table(
             "long", agency_id=str(agency_id), start_date=query_start, end_date=query_end
         )
-        team_records, team_templates = [], {}
-        try:
-            team_records, team_templates = _fetch_team_invite_records(client, str(agency_id), log)
-        except Exception as invite_exc:
-            log(f"[活动明细] {city} 拉新实时接口读取失败（未补全历史老拉新）：{invite_exc}")
 
         sheets = build_monthly_activity_sheets(
             city=city,
