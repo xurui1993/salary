@@ -1,3 +1,4 @@
+import datetime as dt
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,8 +17,9 @@ from fengshen_activity_trace import (
     _write_activity_sheets_into_workbook,
     append_activity_income_trace_sheet,
     build_monthly_activity_sheets,
+    format_and_enrich_rider_monthly_fast,
 )
-from fengshen_merchant_exports import HEADERS, invitation_row
+from fengshen_merchant_exports import HEADERS, invitation_row, invitation_rows_for_record
 
 
 class InviteBonusAndActivityTraceTests(unittest.TestCase):
@@ -51,13 +53,22 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
                 {"grade": 3, "effectiveDays": 90, "invitingBonus": 0, "invitedBonus": 700},
             ],
         }
-        row = invitation_row(record, city="深圳", template=template)
-        self.assertEqual(len(row), len(HEADERS))
-        self.assertEqual(row[5], "尹隆")
-        self.assertEqual(row[12:15], ["2026-09-24至2026-10-23", "2026-09-24至2026-11-22", "2026-09-24至2026-12-22"])
-        self.assertEqual(row[15:18], ["任务已打款", "任务已打款", "无效邀请"])
-        self.assertEqual(row[18:24], [970, 0, 0, 523, 523, 0])
-        self.assertEqual(row[24:27], [970, 1046, "第1、2期达标"])
+        rows = invitation_rows_for_record(record, city="深圳", template=template)
+        self.assertEqual(len(HEADERS), 22)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0][5], "尹隆")
+        self.assertEqual(rows[0][12:15], ["2026-09-24至2026-10-23", "2026-09-24至2026-11-22", "2026-09-24至2026-12-22"])
+        self.assertEqual(rows[0][15:18], ["任务已打款", "任务已打款", "无效邀请"])
+        self.assertEqual(rows[0][18:22], [2610, "第1期", 970, 523])
+        self.assertEqual(rows[1][18:22], [2611, "第2期", 0, 523])
+        # Single-month filter
+        filtered = invitation_rows_for_record(record, city="深圳", template=template, target_months={"2026-11"})
+        self.assertEqual(len(filtered), 1)
+        self.assertEqual(filtered[0][18:22], [2611, "第2期", 0, 523])
+        # Unmatched month leaves S-V blank
+        unmatched = invitation_rows_for_record(record, city="深圳", template=template, target_months={"2026-12"})
+        self.assertEqual(len(unmatched), 1)
+        self.assertEqual(unmatched[0][18:22], ["", "", "", ""])
 
     def test_invitation_row_missing_template_marks_paid_total_unknown(self):
         record = {
@@ -73,8 +84,7 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
             ],
         }
         row = invitation_row(record, city="三亚", template=None)
-        self.assertEqual(row[18:26], [0, 0, 0, 0, 0, 0, 0, 0])
-        self.assertEqual(row[26], "第1期达标（第1期拉新配置缺失）")
+        self.assertEqual(row[18:22], [2610, "第1期（第1期配置缺失）", 0, 0])
 
     def test_build_monthly_activity_sheets_splits_by_type_and_omits_empty(self):
         from decimal import Decimal
@@ -156,13 +166,14 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
         self.assertNotIn("长线活动明细", sheets)
         inv_hdrs, inv_rows = sheets["邀请记录"]
         self.assertEqual(inv_hdrs, MONTHLY_INVITATION_HEADERS)
-        self.assertEqual(len(inv_hdrs), 21)
+        self.assertEqual(len(inv_hdrs), 22)
         self.assertEqual(len(inv_rows), 1)  # Only 2026-10 paid referral, NOT 2026-11!
         self.assertEqual(inv_rows[0][5], "尹隆")
-        self.assertEqual(inv_rows[0][18:20], [1, 1])  # S(老骑手本期达标金额), T(新骑手本期达标金额)
-        self.assertEqual(inv_rows[0][20], "本期第1期达标｜账单一致")
+        self.assertEqual(inv_rows[0][18:22], [2610, "第1期", 1, 1])  # S(发放月份), T(达标期数, 无"本期"/"账单一致"), U(老), V(新)
         short_hdrs, short_rows = sheets["短线活动明细"]
+        self.assertEqual(len(short_hdrs), 18)
         self.assertEqual(len(short_rows), 1)
+        self.assertEqual(short_rows[0][13], 2610)
         self.assertEqual(short_rows[0][-1], "计入月度账单")
         _, unmatched_rows = sheets["未匹配活动收入"]
         self.assertEqual(len(unmatched_rows), 1)
@@ -203,21 +214,27 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
         inv_rows = sheets["邀请记录"][1]
         self.assertEqual(len(inv_rows), 2)
         self.assertEqual([r[5] for r in inv_rows], ["当月新人", "月末延迟新人"])
-        self.assertEqual(inv_rows[1][18:20], [0, 1])  # 老骑手999不在本月账单(0), 新人200在本月账单(1) -> sum == 账单总额!
-        self.assertEqual(inv_rows[1][20], "上月末第1期T+2入账（仅新人本期入账）｜账单一致")
-        # Verify S1:U1 light blue header fill (#FFBDD7EE) when written to workbook
+        self.assertEqual(inv_rows[1][18:22], [2612, "第1期", 0, 1])  # S(2612), T(第1期, 无冗余后缀), U(0), V(1)
+        # Verify S1:V1 yellow header fill (#FFFFFF00) and native numeric/row heights when written to workbook
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "ub.xlsx"
-            wb = Workbook(); wb.save(p); wb.close()
+            wb = Workbook()
+            ws0 = wb.active
+            ws0.append(["账单ID", "骑手ID"])
+            ws0.append(["bill_1", "100"])
+            wb.save(p); wb.close()
             _write_activity_sheets_into_workbook(p, sheets)
             wb2 = load_workbook(p)
             try:
                 ws = wb2["邀请记录"]
                 self.assertEqual(ws["A1"].fill.fgColor.rgb, "FFFCE6D5")
                 self.assertEqual(ws["R1"].fill.fgColor.rgb, "FFFCE6D5")
-                self.assertEqual(ws["S1"].fill.fgColor.rgb, "FFBDD7EE")
-                self.assertEqual(ws["T1"].fill.fgColor.rgb, "FFBDD7EE")
-                self.assertEqual(ws["U1"].fill.fgColor.rgb, "FFBDD7EE")
+                for col_coord in ("S1", "T1", "U1", "V1"):
+                    self.assertEqual(ws[col_coord].fill.fgColor.rgb, "FFFFFF00")
+                self.assertEqual(ws["S2"].value, 2612)
+                self.assertIsInstance(ws["S2"].value, int)
+                self.assertEqual(ws.row_dimensions[1].height, 30)
+                self.assertEqual(ws.row_dimensions[2].height, 20)
             finally:
                 wb2.close()
 
@@ -296,10 +313,14 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
         )
         inv_rows = sheets["邀请记录"][1]
         self.assertEqual(len(inv_rows), 3)
-        self.assertEqual(sum(r[18] + r[19] for r in inv_rows), 6)
-        self.assertEqual(inv_rows[0][20], "本期第1期达标｜账单一致")
-        self.assertEqual(inv_rows[1][20], "第3期审核中已入账｜账单一致")
-        self.assertEqual(inv_rows[2][20], "本期第3期达标（看板补录）｜账单一致")
+        self.assertEqual(sum(r[20] + r[21] for r in inv_rows), 6)
+        self.assertEqual(inv_rows[0][18:20], [2612, "第1期"])
+        self.assertEqual(inv_rows[1][18:20], [2612, "第3期"])
+        self.assertEqual(inv_rows[2][18:20], [2612, "第3期"])
+        # No row should ever contain "本期" or "账单一致"
+        for row in inv_rows:
+            self.assertNotIn("本期", str(row[19]))
+            self.assertNotIn("账单一致", str(row[19]))
         # Only the stale >4-month rider 999000111 remains in 未匹配活动收入
         unm_rows = sheets["未匹配活动收入"][1]
         self.assertEqual(len(unm_rows), 1)
@@ -358,10 +379,58 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
         self.assertEqual(set(sheets.keys()), {"邀请记录", "长线活动明细"})
         inv_rows = sheets["邀请记录"][1]
         self.assertEqual(len(inv_rows), 1)
-        self.assertEqual(inv_rows[0][18:20], [1, 2])
-        self.assertIn("账单一致", inv_rows[0][20])
+        self.assertEqual(inv_rows[0][18:22], [2612, "第1、2期", 1, 2])
         self.assertEqual(len(sheets["长线活动明细"][1]), 1)
+        self.assertEqual(sheets["长线活动明细"][1][0][17], 2612)
         self.assertEqual(_compute_remaining_deficits(target_riders, sheets), {})
+
+    def test_discrepancy_suffix_only_added_on_mismatch(self):
+        from decimal import Decimal
+        target_riders = {
+            "100": {"rider_id": "100", "rider_name": "老骑手", "station": "S1", "cycle": "2026-12", "bill_amount": Decimal("5")},
+        }
+        team_records = [{
+            "templateId": 1, "invitingParticipantId": 100, "invitingParticipantName": "老骑手",
+            "invitedParticipantId": 200, "invitedName": "新人", "inviteStatus": 2, "entryStatus": 1,
+            "itemVOList": [{"startDate": "2026-11-15", "endDate": "2026-12-14", "inviteStatus": 10}],
+        }]
+        tpls = {"1": {"templateId": 1, "rules": [{"grade": 1, "effectiveDays": 30, "invitingBonus": 1, "invitedBonus": 0}]}}
+        sheets = build_monthly_activity_sheets(
+            city="北京", month="2026-12", target_riders=target_riders, rider_names={},
+            short_board_rows=[], long_board_rows=[], team_invite_records=team_records, team_invite_templates=tpls,
+        )
+        inv_rows = sheets["邀请记录"][1]
+        self.assertEqual(inv_rows[0][19], "第1期｜老骑手账单差额+4")
+
+    def test_single_pass_format_and_enrich_filters_separation_and_converts_types(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp) / "raw.xlsx"
+            out = Path(tmp) / "out.xlsx"
+            wb = Workbook()
+            ws = wb.active
+            ws.title = "骑手薪资文件"
+            ws.append(["前置说明行"])
+            ws.append(["账单ID", "代理商ID", "骑手所属站点ID", "骑手所属站点名称", "骑手ID", "骑手姓名", "账单周期", "创建日期", "活动收入"])
+            ws.append(["BILL001", "31029692", "917580878", "普通站", "1001", "张三", "2026-12", "2026-12-01", "0.00"])
+            ws.append(["BILL002", "31029692", "917580879", "某站-取分离", "1002", "李四", "2026-12", "2026-12-01", "0.00"])
+            wb.save(raw); wb.close()
+            res = format_and_enrich_rider_monthly_fast(
+                raw, out, city="北京", include_separation=False,
+            )
+            self.assertEqual(res["separation"], {"column": "骑手所属站点名称", "rows_before": 2, "rows_after": 1})
+            wb2 = load_workbook(out)
+            try:
+                ws2 = wb2["骑手薪资文件"]
+                self.assertEqual(ws2.max_row, 2)
+                self.assertEqual(ws2["B2"].value, 31029692)
+                self.assertIsInstance(ws2["B2"].value, int)
+                self.assertEqual(ws2["C2"].value, 917580878)
+                self.assertIsInstance(ws2["C2"].value, int)
+                self.assertEqual(ws2["G2"].value, "2026-12")
+                self.assertIsInstance(ws2["H2"].value, (dt.date, dt.datetime))
+                self.assertEqual(ws2["I2"].value, 0)
+            finally:
+                wb2.close()
 
     def test_board_exact_effective_days_and_short_plus_invite_deficit_trigger(self):
         from decimal import Decimal
@@ -435,7 +504,7 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
             wb.save(path)
             wb.close()
 
-            with patch("fengshen_activity_trace.QuarkActivityBoardClient.fetch_table", side_effect=RuntimeError("看板超时")):
+            with patch("fengshen_activity_board.QuarkActivityBoardClient.fetch_table", side_effect=RuntimeError("看板超时")):
                 res = append_activity_income_trace_sheet(
                     path, city="深圳", agency_id="31030116", month="2026-10", client=object()
                 )
@@ -466,6 +535,8 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
             self.assertEqual(proof["rows"], 6)
             wb_m = load_workbook(target)
             try:
+                self.assertEqual(wb_m.sheetnames, ["邀请活动明细", "短线活动明细", "长线活动明细"])
+                self.assertNotIn("采集记录", wb_m.sheetnames)
                 ws_s = wb_m["短线活动明细"]
                 self.assertEqual(ws_s.freeze_panes, "A2")
                 self.assertEqual(ws_s["A1"].fill.fgColor.rgb, "FFFCE6D5")

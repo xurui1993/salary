@@ -100,11 +100,27 @@ def parse_date(value, epoch=None):
     raise SourceError("日期缺失或格式错误，应包含完整年月日")
 
 
+_PLAIN_MONEY_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
+
+
 def money(value):
-    if value is None or str(value).strip() == "":
+    if value is None or value == "":
         return None
+    t = type(value)
+    if t is int:
+        return str(value)
+    if t is str:
+        text = value.strip()
+        if not text:
+            return None
+        if _PLAIN_MONEY_RE.match(text):
+            return text
+    else:
+        text = str(value).strip()
+        if not text:
+            return None
     try:
-        number = Decimal(str(value).strip().replace(",", ""))
+        number = Decimal(text.replace(",", ""))
         if not number.is_finite():
             raise InvalidOperation
         return format(number, "f")
@@ -363,72 +379,34 @@ def convert_text_numbers(cell, header):
 
 
 def format_rider_monthly_workbook(source, target):
-    """按确认的成品规格重排平台原始导出：删前置说明行，统一表头/数据样式与列宽。"""
-    from openpyxl import Workbook
-    from openpyxl.cell import WriteOnlyCell
-    from excel_styles import prepared_write_only_rows, style_applier
-    from workbook_policy import compression
+    """按统一成品规格高速重排平台原始导出（calamine 单遍读 + xlsxwriter 流式写）：
+    删前置说明行、<=15位ID/金额全转常规数值、原生日期、自适应表头行高(30/42pt)与20pt数据行、智能列宽。
+    """
+    from fengshen_excel_fast import StyledWorkbookWriter, fast_read_xlsx_sheet
 
-    src_book = None
-    out_book = None
-    try:
-        src_book = load_workbook(source, read_only=True, data_only=False)
-        out_book = Workbook(write_only=True)
-        src_sheet, header_row = _locate_ub_sheet(src_book)
-        out_sheet = out_book.create_sheet(src_sheet.title)
-        prepared_write_only_rows(out_sheet)
-        rows = src_sheet.iter_rows(min_row=header_row)
-        raw_header = list(next(rows, ()))
-        while raw_header and raw_header[-1].value is None:
-            raw_header.pop()
-        max_col = len(raw_header)
-        for letter, width in UB_FORMATTED_WIDTHS.items():
-            if column_index_from_string(letter) <= max_col:
-                out_sheet.column_dimensions[letter].width = width
-        out_sheet.sheet_format.defaultRowHeight = UB_ROW_HEIGHT
-        out_sheet.freeze_panes = "A2"
-
-        header_style = style_applier(out_sheet, font=UB_FONT, alignment=UB_ALIGNMENT)
-        data_style = style_applier(out_sheet, font=UB_FONT, alignment=UB_ALIGNMENT)
-        headers = {}
-        header_cells = []
-        for col_idx, src_cell in enumerate(raw_header, 1):
-            val = src_cell.value.strip() if isinstance(src_cell.value, str) else src_cell.value
-            cell = WriteOnlyCell(out_sheet, value=val)
-            if val is not None:
-                if not isinstance(val, str) and getattr(src_cell, "data_type", None):
-                    cell.data_type = src_cell.data_type
-                if getattr(src_cell, "number_format", None):
-                    cell.number_format = src_cell.number_format
-                header_style(cell)
-                cell.fill = UB_HEADER_FILL
-            headers[col_idx] = label(val)
-            header_cells.append(cell)
-        out_sheet.append(header_cells)
-
-        for src_row in rows:
-            out_row = []
-            for col_idx, src_cell in enumerate(src_row[:max_col], 1):
-                val = src_cell.value
-                cell = WriteOnlyCell(out_sheet, value=val)
-                if val is not None:
-                    if getattr(src_cell, "data_type", None):
-                        cell.data_type = src_cell.data_type
-                    if getattr(src_cell, "number_format", None):
-                        cell.number_format = src_cell.number_format
-                    data_style(cell)
-                    convert_text_numbers(cell, headers.get(col_idx, ""))
-                out_row.append(cell)
-            out_sheet.append(out_row)
-
-        Path(target).parent.mkdir(parents=True, exist_ok=True)
-        with compression(3):
-            out_book.save(target)
-    finally:
-        if src_book is not None:
-            src_book.close()
-        if out_book is not None:
-            out_book.close()
+    sheet_title, all_rows = fast_read_xlsx_sheet(Path(source), sheet_index=0)
+    if not all_rows:
+        raise SourceError("UB 骑手账单文件为空")
+    header_idx = None
+    for idx, row in enumerate(all_rows[:12]):
+        cleaned = [label(v) for v in row]
+        if "账单ID" in cleaned and "骑手ID" in cleaned:
+            header_idx = idx
+            break
+    if header_idx is None:
+        header_idx = 0
+    raw_hdr = list(all_rows[header_idx])
+    while raw_hdr and (raw_hdr[-1] is None or str(raw_hdr[-1]).strip() == ""):
+        raw_hdr.pop()
+    headers = [str(v).strip() if isinstance(v, str) else str(v or "") for v in raw_hdr]
+    n_cols = len(headers)
+    data_rows = [
+        list(r[:n_cols])
+        for r in all_rows[header_idx + 1:]
+        if any(v not in (None, "") for v in r[:n_cols])
+    ]
+    with StyledWorkbookWriter(Path(target)) as writer:
+        writer.write_sheet(sheet_title or "骑手薪资文件", headers, data_rows, parse_dates=True, autofilter=True)
     return Path(target)
 
 
@@ -438,13 +416,17 @@ def read_rider_bill(path, cleaned=False):
             rows = list(csv.reader(source))
         header_index = 0
     else:
-        workbook = load_workbook(path, read_only=True, data_only=True)
-        try:
-            sheet, header_row = _locate_ub_sheet(workbook)
-            rows = list(sheet.iter_rows(values_only=True))
-        finally:
-            workbook.close()
-        header_index = header_row - 1
+        from fengshen_excel_fast import fast_read_xlsx_sheet
+
+        _, rows = fast_read_xlsx_sheet(Path(path), sheet_index=0)
+        header_index = None
+        for idx, row in enumerate(rows[:12]):
+            cleaned_hdr = [label(v) for v in row]
+            if "账单ID" in cleaned_hdr and "骑手ID" in cleaned_hdr:
+                header_index = idx
+                break
+        if header_index is None:
+            raise SourceError("UB 骑手账单缺少表头行")
     if len(rows) <= header_index:
         raise SourceError("UB 骑手账单缺少表头行")
     headers = [label(v) for v in rows[header_index]]
@@ -456,24 +438,34 @@ def read_rider_bill(path, cleaned=False):
         raise SourceError("UB 表头存在空列或清洗后重名列，需核对原始导出")
     result = []
     bill_ids = set()
+    n_cols = len(headers)
+    col_kinds = [
+        0 if name in ID_COLUMNS else 1 if (name in TEXT_COLUMNS or "原因" in name) else 2
+        for name in headers
+    ]
+    bill_id_idx = headers.index("账单ID")
+    _id = identifier
+    _mon = money
     for number, row in enumerate(rows[header_index + 1:], header_index + 2):
-        if not any(v is not None and str(v).strip() for v in row):
+        if not any(v not in (None, "") and (type(v) is not str or v.strip()) for v in row):
             continue
-        if any(v is not None and str(v).strip() for v in row[len(headers):]):
+        if len(row) > n_cols and any(v not in (None, "") and (type(v) is not str or v.strip()) for v in row[n_cols:]):
             raise SourceError(f"UB 第 {number} 行存在无表头的数据")
-        cleaned_row = []
-        for column, name in enumerate(headers):
-            value = row[column] if column < len(row) else None
-            if name in ID_COLUMNS:
-                value = identifier(value)
+        r_len = len(row)
+        cleaned_row = [None] * n_cols
+        for column in range(n_cols):
+            value = row[column] if column < r_len else None
+            kind = col_kinds[column]
+            if kind == 0:
+                value = _id(value)
                 if not value:
                     raise SourceError(f"UB 第 {number} 行编号缺失")
-            elif name in TEXT_COLUMNS or "原因" in name:
-                value = str(value).strip() if value is not None else ""
+            elif kind == 1:
+                value = value.strip() if type(value) is str else (str(value).strip() if value is not None else "")
             else:
-                value = money(value)
-            cleaned_row.append(value)
-        bill_id = cleaned_row[headers.index("账单ID")]
+                value = _mon(value)
+            cleaned_row[column] = value
+        bill_id = cleaned_row[bill_id_idx]
         if bill_id in bill_ids:
             raise SourceError("UB 账单ID重复，已停止；不按骑手ID去重或合并")
         bill_ids.add(bill_id)

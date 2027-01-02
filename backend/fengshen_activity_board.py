@@ -1,9 +1,12 @@
 """Official Fengshen rider activity dashboard (商对骑活动看板, Quark BI reportId=1834532) collector.
 
-Collects three rider-level detail tables via Quark BI's read-only widget data API:
-  1. 邀请活动明细 (骑手达标明细, mmhyj63vm_smgjec)
-  2. 短线活动明细 (短线活动骑手圈选明细, 7qqxoh9n)
-  3. 长线活动明细 (子活动_圈选骑手明细, mm4128jhe_bpakdp)
+Produces 3 unified, streamlined sheets (NO 采集记录 sheet):
+  1. 邀请活动明细 — synced 1:1 with 线上拉新 (22 cols: A-R light orange + S-V yellow: 发放月份/达标期数/老骑手奖励金额/新骑手奖励金额)
+  2. 短线活动明细 — streamlined 18 cols with 发放月份 (YYMM), 奖金, 备注 (直连 vs 计入月度账单)
+  3. 长线活动明细 — streamlined 20 cols with 发放月份 (YYMM), 总奖励, 备注
+
+Uses fast `xlsxwriter` streaming writes, Rust `python_calamine` reads, task-level shared Quark BI auth & short cache,
+and 6-thread concurrent live invite/template fetches.
 """
 from __future__ import annotations
 
@@ -16,11 +19,23 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from fengshen_bill import BillCollectionError, atomic_json
+from fengshen_excel_fast import (
+    StyledWorkbookWriter,
+    fast_read_all_sheets,
+    format_yymm,
+)
+from fengshen_merchant_exports import (
+    HEADERS as INVITATION_HEADERS,
+    INVITATION_HIGHLIGHT_COLS,
+    _numeric_cell_value,
+    _ordered_rules,
+    clean_invited_name,
+    invitation_rows_for_record,
+)
 
 ACTIVITY_BOARD_REPORT_ID = 1834532
 ACTIVITY_BOARD_SOURCE_URL = "https://a.ele.me/app/fnjp-gfe/fearow/index.html?resourceId=1834532#/fbi"
@@ -65,24 +80,22 @@ TABLE_SPECS = {
 }
 
 DEFAULT_HEADERS = {
-    "invite": [
-        "城市", "运力线", "战区", "城市(看板)", "子商id", "子商名称", "总商id", "总商名称",
-        "邀请活动id", "活动状态", "邀请状态", "邀请时间", "活动开始日期", "活动结束日期",
-        "任务活动id", "邀请人骑手id", "邀请人站点id", "邀请人站点名称", "被邀请人骑手id",
-        "邀请人入职站点id", "邀请人入职站点名称", "总达标期数", "新人获得总奖励金额", "老人奖励总奖励金额",
-    ],
+    "invite": list(INVITATION_HEADERS),
     "short": [
-        "城市", "courier_id", "completed_order_num", "bonus", "预估达成档位", "预估奖金",
-        "activity_year", "bu_name", "city_name", "运力线", "代理商名称", "代理商id",
-        "总商id", "总商名称", "team_id", "activity_id", "活动组id", "活动名称", "活动类型",
-        "是否直连活动", "最后更新时间", "活动状态", "start_date", "end_date", "latest_clear_date",
+        "城市", "骑手ID", "骑手姓名", "站点ID", "活动ID", "活动名称", "活动类型",
+        "是否直连活动", "活动状态", "开始日期", "结束日期", "结算日期",
+        "完单量", "发放月份", "奖金", "预估达成档位", "预估奖金", "备注",
     ],
     "long": [
-        "城市", "运力线骑手id", "平台骑手id", "是否圈选骑手", "是否达标", "总奖励", "总积分",
-        "active_day", "total_order_count", "activity_year", "bu_name", "city_name", "运力线",
-        "活动形式", "代理商id", "代理商名称", "总商id", "总商名称", "team_id", "activity_id",
-        "父活动id", "活动对象", "第几期", "活动名称", "活动状态", "活动类型", "活动开始日期", "活动结束日期",
+        "城市", "运力线骑手ID", "平台骑手ID", "骑手姓名", "站点ID", "父活动ID", "活动ID",
+        "第几期", "活动名称", "活动类型", "活动状态", "活动开始日期", "活动结束日期",
+        "是否达标", "有效出勤天数", "总完单量", "总积分", "发放月份", "总奖励", "备注",
     ],
+}
+SHEET_HIGHLIGHT_COLS = {
+    "邀请活动明细": set(INVITATION_HIGHLIGHT_COLS),
+    "短线活动明细": {14, 15, 17, 18},
+    "长线活动明细": {18, 19, 20},
 }
 
 
@@ -91,6 +104,14 @@ def _display_width(value) -> int:
     for line in str("" if value is None else value).split("\n"):
         width = max(width, sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in line))
     return width
+
+
+def _is_plain_number(text: str) -> bool:
+    try:
+        v = float(text)
+        return v == v and abs(v) != float("inf")
+    except ValueError:
+        return False
 
 
 def _safe_cell(value):
@@ -103,7 +124,6 @@ def _safe_cell(value):
     text = str(value).strip()
     if not text:
         return ""
-    # Convert <=15-digit pure integers or plain decimals to real numbers (General format)
     if text.isdigit():
         if len(text) <= 15 and (len(text) == 1 or not text.startswith("0")):
             return int(text)
@@ -121,14 +141,6 @@ def _safe_cell(value):
     return text
 
 
-def _is_plain_number(text: str) -> bool:
-    try:
-        v = float(text)
-        return v == v and abs(v) != float("inf")
-    except ValueError:
-        return False
-
-
 def _checksum(path: Path) -> str:
     with Path(path).open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -136,7 +148,7 @@ def _checksum(path: Path) -> str:
 
 def _is_bonus_header(header: str) -> bool:
     h = str(header or "").strip().lower()
-    return any(k in h for k in ("bonus", "奖金", "金额", "总奖励", "达标备注"))
+    return any(k in h for k in ("bonus", "奖金", "金额", "总奖励", "达标备注", "发放月份", "达标期数", "备注"))
 
 
 def _style_sheet(
@@ -147,6 +159,7 @@ def _style_sheet(
     highlight_cols: set[int] | None = None,
     extra_fills: dict[int, str] | None = None,
 ):
+    """Legacy openpyxl sheet styler retained for backwards-compatible callers/tests."""
     font = Font(name="微软雅黑", size=10, bold=False, color="FF000000")
     align = Alignment(horizontal="center", vertical="center", wrap_text=True)
     thin = Side(style="thin", color=BORDER_COLOR_ARGB)
@@ -189,25 +202,20 @@ def _style_sheet(
     ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{max(1, len(rows) + 1)}"
     for col_idx, w in enumerate(widths, start=1):
         is_compact = (col_idx in highlight_cols or col_idx in extra_fill_objs) and headers[col_idx - 1] not in ("达标备注", "备注", "说明")
-        cap = 20 if is_compact else 54
+        cap = 24 if is_compact else 50
         ws.column_dimensions[get_column_letter(col_idx)].width = min(cap, max(10, int(w * 1.1) + 3))
 
 
-def _write_receipt_sheet(ws, scope: dict, receipts: list[dict]):
-    ws.append(["来源网址", ACTIVITY_BOARD_SOURCE_URL])
-    ws.append(["筛选范围", json.dumps(scope, ensure_ascii=False)])
-    ws.append([])
-    ws.append(["商家编号", "范围", "表名", "日期范围", "数据行数", "处理结果", "说明"])
-    for item in receipts:
-        ws.append([
-            item.get("business_id", ""),
-            item.get("city", ""),
-            item.get("table", ""),
-            item.get("period", ""),
-            item.get("row_count", 0),
-            item.get("result", ""),
-            item.get("message", ""),
-        ])
+def _months_in_range(start: str, end: str) -> set[str]:
+    d1 = dt.date.fromisoformat(start[:10])
+    d2 = dt.date.fromisoformat(end[:10])
+    out: set[str] = set()
+    cur = d1.replace(day=1)
+    end_first = d2.replace(day=1)
+    while cur <= end_first:
+        out.add(cur.strftime("%Y-%m"))
+        cur = dt.date(cur.year + (1 if cur.month == 12 else 0), 1 if cur.month == 12 else cur.month + 1, 1)
+    return out
 
 
 class QuarkActivityBoardClient:
@@ -239,7 +247,6 @@ class QuarkActivityBoardClient:
         qurl = ((payload.get("data") or {}) if isinstance(payload, dict) else {}).get("url")
         if not qurl:
             raise BillCollectionError("风神骑士活动看板未返回访问地址，请检查登录状态和看板权限")
-        # Establish Quark session cookies
         page_resp = self.client.session.get(qurl, timeout=(10, 30))
         if page_resp.status_code != 200:
             raise BillCollectionError(f"风神骑士活动看板页面加载失败（HTTP {page_resp.status_code}）")
@@ -377,8 +384,24 @@ class QuarkActivityBoardClient:
         agency_id: str,
         start: str,
         end: str,
+        all_months: bool = True,
+        cache=None,
     ) -> Path:
-        """Collect all 3 activity tables into one multi-sheet workbook for a city and date range."""
+        """Collect 3 streamlined activity sheets (NO 采集记录) via fast xlsxwriter.
+
+        - 邀请活动明细: exact 22-col schema synced with 线上拉新 (live INVITE_QUERY + concurrent INVITE_TEMPLATES)
+        - 短线活动明细: streamlined 18 cols with 发放月份 (YYMM), 奖金, 备注
+        - 长线活动明细: streamlined 20 cols with 发放月份 (YYMM), 总奖励, 备注
+        """
+        from fengshen_activity_trace import (
+            BOARD_PAID_INVITE_STATUS_KEYWORDS,
+            SETTLEMENT_LAG_DAYS,
+            _dec,
+            _fetch_team_invite_records,
+            _is_direct_wallet_activity,
+            _parse_loose_date,
+        )
+
         raw = Path(raw)
         raw.mkdir(parents=True, exist_ok=True)
         scope = {
@@ -387,52 +410,152 @@ class QuarkActivityBoardClient:
             "agency_id": str(agency_id),
             "start": start,
             "end": end,
+            "all_months": bool(all_months),
         }
         atomic_json(raw / "scope.json", scope)
-        wb = Workbook()
-        # Remove default sheet; we add our 3 data sheets + receipt sheet
-        wb.remove(wb.active)
-        receipts = []
-        total_rows = 0
+        target_months = None if all_months else _months_in_range(start, end)
+        agency_str = str(agency_id)
 
-        for key in ("invite", "short", "long"):
-            spec = TABLE_SPECS[key]
-            period_label = "全量（不限邀请日期）" if key == "invite" else f"{start} 至 {end}"
-            self.log(f"[下载] {city} {spec['sheet']}（{period_label}）...")
-            cols, records = self.fetch_table(
-                key,
-                agency_id=str(agency_id),
-                start_date=None if key == "invite" else start,
-                end_date=None if key == "invite" else end,
+        # 1. 邀请活动明细 — synced 1:1 with 线上拉新 (fetch live records BEFORE Quark BI touches session!)
+        self.log(f"[下载] {city} 邀请活动明细（同步线上拉新22列口径）...")
+        live_recs, tpl_map = [], (cache.templates if cache is not None else {})
+        try:
+            self.client.select_city(agency_str)
+            live_recs, tpl_map = _fetch_team_invite_records(self.client, agency_str, self.log, cache=cache)
+        except Exception as exc:
+            self.log(f"[下载] {city} 线上拉新实时记录读取失败：{exc}")
+
+        names: dict[str, str] = {}
+        invite_rows: list[list] = []
+        for rec in live_recs:
+            if not isinstance(rec, dict) or rec.get("templateId") is None:
+                continue
+            er_id = str(rec.get("invitingParticipantId") or "").strip()
+            ee_id = str(rec.get("invitedParticipantId") or "").strip()
+            er_n = clean_invited_name(rec.get("invitingParticipantName"))
+            ee_n = clean_invited_name(rec.get("invitedName"))
+            if er_id and er_n:
+                names.setdefault(er_id, er_n)
+            if ee_id and ee_n:
+                names.setdefault(ee_id, ee_n)
+            tid = str(rec["templateId"])
+            invite_rows.extend(
+                invitation_rows_for_record(rec, city=city, template=tpl_map.get(tid), target_months=target_months)
             )
-            # Prepend '城市' column if not already first
-            if cols:
-                headers = ["城市"] + [f"{c}(看板)" if c == "城市" else c for c in cols]
-                rows = [[city] + [rec.get(c, "") for c in cols] for rec in records]
-            else:
-                headers = DEFAULT_HEADERS[key]
-                rows = []
-            ws = wb.create_sheet(title=spec["sheet"])
-            _style_sheet(ws, headers, rows)
-            total_rows += len(rows)
-            receipts.append({
-                "business_id": str(agency_id),
-                "city": city,
-                "table": spec["sheet"],
-                "period": period_label,
-                "row_count": len(rows),
-                "result": "已导出",
-                "message": "短线活动已过滤奖金>0" if key == "short" else "",
-            })
 
-        ws_rcpt = wb.create_sheet(title="采集记录")
-        _write_receipt_sheet(ws_rcpt, scope, receipts)
+        # Widen Quark BI query start windows (date_cond filters on 活动开始日期!)
+        start_d = dt.date.fromisoformat(start[:10])
+        end_d = dt.date.fromisoformat(end[:10])
+        if all_months:
+            short_q_start = min(start_d - dt.timedelta(days=25), end_d - dt.timedelta(days=150)).isoformat()
+            long_q_start = min(start_d - dt.timedelta(days=65), end_d - dt.timedelta(days=180)).isoformat()
+        else:
+            short_q_start = (start_d - dt.timedelta(days=25)).isoformat()
+            long_q_start = (start_d - dt.timedelta(days=65)).isoformat()
+
+        # 2. 短线活动明细 (18 cols, shared cache across cities)
+        self.log(f"[下载] {city} 短线活动明细...")
+        if cache is not None:
+            raw_short = cache.fetch_short(self.client, agency_str, short_q_start, end, self.log)
+        else:
+            _, raw_short = self.fetch_table("short", agency_id=agency_str, start_date=short_q_start, end_date=end)
+        short_rows: list[list] = []
+        for row in raw_short:
+            r_ag = str(row.get("代理商id") or "").strip()
+            if r_ag and r_ag != agency_str:
+                continue
+            bonus_dec = _dec(row.get("bonus"))
+            if bonus_dec <= 0:
+                continue
+            clear_d = _parse_loose_date(row.get("latest_clear_date"))
+            end_d = _parse_loose_date(row.get("end_date"))
+            ref_d = clear_d if clear_d is not None else (end_d + dt.timedelta(days=SETTLEMENT_LAG_DAYS) if end_d else None)
+            if target_months is not None and (ref_d is None or ref_d.strftime("%Y-%m") not in target_months):
+                continue
+            rid = str(row.get("courier_id") or "").strip()
+            direct_flag = str(row.get("是否直连活动") or "").strip()
+            remark = "直连钱包（不计入月度账单）" if _is_direct_wallet_activity(direct_flag) else "计入月度账单"
+            short_rows.append([
+                city,
+                rid,
+                str(row.get("骑手姓名") or row.get("courier_name") or "").strip() or names.get(rid, ""),
+                str(row.get("team_id") or ""),
+                str(row.get("activity_id") or ""),
+                str(row.get("活动名称") or ""),
+                str(row.get("活动类型") or ""),
+                direct_flag,
+                str(row.get("活动状态") or ""),
+                str(row.get("start_date") or ""),
+                str(row.get("end_date") or ""),
+                str(row.get("latest_clear_date") or ""),
+                row.get("completed_order_num") or 0,
+                format_yymm(ref_d) if ref_d else "",
+                row.get("bonus") or 0,
+                str(row.get("预估达成档位") or ""),
+                row.get("预估奖金") or 0,
+                remark,
+            ])
+
+        # 3. 长线活动明细 (20 cols)
+        self.log(f"[下载] {city} 长线活动明细...")
+        if cache is not None:
+            raw_long = cache.fetch_long(self.client, agency_str, long_q_start, end, self.log)
+        else:
+            _, raw_long = self.fetch_table("long", agency_id=agency_str, start_date=long_q_start, end_date=end)
+        long_rows: list[list] = []
+        for row in raw_long:
+            r_ag = str(row.get("代理商id") or "").strip()
+            if r_ag and r_ag != agency_str:
+                continue
+            reward_dec = _dec(row.get("总奖励"))
+            if reward_dec <= 0:
+                continue
+            end_d = _parse_loose_date(row.get("活动结束日期"))
+            settle_d = end_d + dt.timedelta(days=SETTLEMENT_LAG_DAYS) if end_d else None
+            if target_months is not None and (settle_d is None or settle_d.strftime("%Y-%m") not in target_months):
+                continue
+            rid1 = str(row.get("运力线骑手id") or "").strip()
+            rid2 = str(row.get("平台骑手id") or "").strip()
+            long_rows.append([
+                city,
+                rid1,
+                rid2,
+                names.get(rid1, "") or names.get(rid2, ""),
+                str(row.get("team_id") or ""),
+                str(row.get("父活动id") or ""),
+                str(row.get("activity_id") or ""),
+                str(row.get("第几期") or ""),
+                str(row.get("活动名称") or ""),
+                str(row.get("活动类型") or ""),
+                str(row.get("活动状态") or ""),
+                str(row.get("活动开始日期") or "")[:10],
+                str(row.get("活动结束日期") or "")[:10],
+                str(row.get("是否达标") or ""),
+                row.get("active_day") or 0,
+                row.get("total_order_count") or 0,
+                row.get("总积分") or 0,
+                format_yymm(settle_d) if settle_d else "",
+                row.get("总奖励") or 0,
+                "计入月度账单",
+            ])
 
         output = raw / "result.xlsx"
-        temporary = raw / "result.xlsx.part"
-        wb.save(temporary)
-        wb.close()
-        os.replace(temporary, output)
+        sheet_data = [
+            ("邀请活动明细", DEFAULT_HEADERS["invite"], invite_rows),
+            ("短线活动明细", DEFAULT_HEADERS["short"], short_rows),
+            ("长线活动明细", DEFAULT_HEADERS["long"], long_rows),
+        ]
+        with StyledWorkbookWriter(output) as writer:
+            for sname, hdrs, srows in sheet_data:
+                writer.write_sheet(
+                    sname,
+                    hdrs,
+                    srows,
+                    highlight_cols=SHEET_HIGHLIGHT_COLS.get(sname, set()),
+                    parse_dates=True,
+                    autofilter=True,
+                )
+        total_rows = len(invite_rows) + len(short_rows) + len(long_rows)
         atomic_json(raw / "result.json", {
             "rows": total_rows,
             "bytes": output.stat().st_size,
@@ -443,12 +566,11 @@ class QuarkActivityBoardClient:
 
 
 def merge_rider_activity_workbooks(sources: list[Path], target: Path, scope: dict) -> dict:
-    """Merge multiple city rider_activity_detail workbooks into one multi-city summary workbook."""
+    """Merge multiple city rider_activity_detail workbooks into one multi-city workbook (NO 采集记录 sheet)."""
     sources = [Path(s) for s in sources]
     if len(sources) < 2:
         raise BillCollectionError("骑士活动明细汇总至少需要两个城市文件")
     target = Path(target)
-    target.parent.mkdir(parents=True, exist_ok=True)
     sheet_names = [TABLE_SPECS[k]["sheet"] for k in ("invite", "short", "long")]
     merged_headers: dict[str, list[str]] = {}
     merged_rows: dict[str, list[list]] = {name: [] for name in sheet_names}
@@ -456,53 +578,30 @@ def merge_rider_activity_workbooks(sources: list[Path], target: Path, scope: dic
     for src in sources:
         if src.is_symlink() or not src.is_file():
             raise BillCollectionError("骑士活动明细城市文件不可用，未生成汇总")
-        wb = load_workbook(src, read_only=True, data_only=True)
-        try:
-            for name in sheet_names:
-                if name not in wb.sheetnames:
-                    continue
-                ws = wb[name]
-                it = ws.iter_rows(values_only=True)
-                hdr = next(it, None)
-                if not hdr:
-                    continue
-                hdr_list = [str(v or "").strip() for v in hdr]
-                if name not in merged_headers:
-                    merged_headers[name] = hdr_list
-                elif merged_headers[name] != hdr_list:
-                    raise BillCollectionError(f"多城市骑士活动明细「{name}」表头不一致，未生成汇总")
-                for row in it:
-                    vals = ["" if v is None else str(v) for v in row]
-                    if any(vals):
-                        merged_rows[name].append(vals)
-        finally:
-            wb.close()
+        sheets = dict(fast_read_all_sheets(src))
+        for name in sheet_names:
+            rows = sheets.get(name)
+            if not rows:
+                continue
+            hdr_list = [str(v or "").strip() for v in rows[0]]
+            if name not in merged_headers:
+                merged_headers[name] = hdr_list
+            elif merged_headers[name] != hdr_list:
+                raise BillCollectionError(f"多城市骑士活动明细「{name}」表头不一致，未生成汇总")
+            for row in rows[1:]:
+                if any(v not in (None, "") for v in row):
+                    merged_rows[name].append(list(row))
 
-    out_wb = Workbook()
-    out_wb.remove(out_wb.active)
-    receipts = []
     total_rows = 0
-    for key in ("invite", "short", "long"):
-        name = TABLE_SPECS[key]["sheet"]
-        hdrs = merged_headers.get(name) or DEFAULT_HEADERS[key]
-        rows = merged_rows[name]
-        ws = out_wb.create_sheet(title=name)
-        _style_sheet(ws, hdrs, rows)
-        total_rows += len(rows)
-        receipts.append({
-            "business_id": scope.get("商家编号", ""),
-            "city": "多城市",
-            "table": name,
-            "period": scope.get("日期范围", ""),
-            "row_count": len(rows),
-            "result": "已汇总",
-            "message": f"合并 {len(sources)} 个城市",
-        })
-    ws_rcpt = out_wb.create_sheet(title="采集记录")
-    _write_receipt_sheet(ws_rcpt, scope, receipts)
+    with StyledWorkbookWriter(target) as writer:
+        for key in ("invite", "short", "long"):
+            name = TABLE_SPECS[key]["sheet"]
+            hdrs = merged_headers.get(name) or DEFAULT_HEADERS[key]
+            rows = merged_rows[name]
+            hi = SHEET_HIGHLIGHT_COLS.get(name)
+            if hi is None or (len(hdrs) != len(DEFAULT_HEADERS[key])):
+                hi = {idx for idx, h in enumerate(hdrs, start=1) if _is_bonus_header(h)}
+            writer.write_sheet(name, hdrs, rows, highlight_cols=hi, parse_dates=True, autofilter=True)
+            total_rows += len(rows)
 
-    temporary = target.with_name(target.name + ".part")
-    out_wb.save(temporary)
-    out_wb.close()
-    os.replace(temporary, target)
     return {"rows": total_rows, "sources": len(sources)}

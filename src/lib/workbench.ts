@@ -1032,15 +1032,15 @@ const DATASET_CARD_META_MAP: Record<string, Omit<DatasetCardMeta, 'id'>> = {
   // 风神数据
   invitation_records: {
     title: '线上拉新',
-    scopeTag: '城市·全量',
+    scopeTag: '城市·按月/全量',
     tone: 'city',
-    desc: '支持多选城市，下载各城市全部线上拉新记录及第1~3期达标金额',
+    desc: '支持导出全部月份（默认）或按月筛选，同步风神账单发放月份、达标期数及奖励金额',
   },
   rider_activity_detail: {
     title: '骑士活动明细',
-    scopeTag: '城市·账期',
+    scopeTag: '城市·按月/全量',
     tone: 'city',
-    desc: '直采风神商对骑活动看板（邀请活动、短线活动、长线活动明细）',
+    desc: '邀请活动与线上拉新22列一致，短/长线同步发放月份与奖励金额（无采集记录表）',
   },
   attendance_detail: {
     title: '骑手出勤',
@@ -1636,6 +1636,7 @@ export interface ExecutionRailSummaryInput {
   rawCount?: number;
   merchantOnly: boolean;
   merchantSnapshotOnly: boolean;
+  invitationAllMonthsActive?: boolean;
   merchantDateValid: boolean;
   validDates: boolean;
   includeSeparation: boolean;
@@ -1679,6 +1680,7 @@ export function buildExecutionRailSummary(input: ExecutionRailSummaryInput): Exe
     rawCount = datasetsCount,
     merchantOnly,
     merchantSnapshotOnly,
+    invitationAllMonthsActive,
     merchantDateValid,
     validDates,
     includeSeparation,
@@ -1713,6 +1715,9 @@ export function buildExecutionRailSummary(input: ExecutionRailSummaryInput): Exe
   if (abnormalRidersOnly) {
     periodText = '全量最新档案';
     periodSpanBadge = '不限账期';
+  } else if (invitationAllMonthsActive) {
+    periodText = '全部月份（按发放月分列）';
+    periodSpanBadge = '不限月份';
   } else if (!isSnapshotScope) {
     if (sortedMonths.length > 1) {
       if (blueOnly || !areMonthsContiguous(sortedMonths)) {

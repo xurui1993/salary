@@ -291,6 +291,7 @@ def validate_request(payload, today=None):
             isinstance(selected, list) and "delivery_waybill" in selected):
         raise ValidationError("仅运单数据支持全城送筛选")
     if 'merchant_by_city' in payload and type(payload['merchant_by_city']) is not bool:raise ValidationError('城市商家选项必须为布尔值')
+    if 'invitation_all_months' in payload and type(payload['invitation_all_months']) is not bool:raise ValidationError('线上拉新导出全部月份选项必须为布尔值')
     if isinstance(selected,list) and selected and all(isinstance(kind,str) and kind in MERCHANT_DATASETS for kind in selected):
         if not selected or any(not isinstance(kind,str) or kind not in MERCHANT_DATASETS for kind in selected) or task_intent.get('task_kind','download')!='download':raise ValidationError('商家资料请单独下载，可同时选择邀请记录和出勤明细')
         legacy=selected_cities in (None,[],[MERCHANT]) and not payload.get('merchant_by_city')
@@ -305,8 +306,14 @@ def validate_request(payload, today=None):
                 first,last=dt.date.fromisoformat(payload['start']),dt.date.fromisoformat(payload['end'])
                 if first>last or first<today-dt.timedelta(days=90) or last>=today:raise ValueError()
             except ValueError:raise ValidationError('出勤明细须选择最近90天内、早于今天的有效起止日期') from None
+        elif INVITATIONS in selected and payload.get('invitation_all_months') is False:
+            try:
+                if any(not isinstance(payload.get(k),str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}',payload[k]) for k in ('start','end')):raise ValueError()
+                first,last=dt.date.fromisoformat(payload['start']),dt.date.fromisoformat(payload['end'])
+                if first>last or last>today:raise ValueError()
+            except ValueError:raise ValidationError('线上拉新按月筛选须选择有效的起止日期（不能晚于今天）') from None
         else:first=last=today
-        return {**task_intent,'cities':[MERCHANT] if legacy else list(dict.fromkeys(selected_cities)),**({} if legacy else {'merchant_by_city':True}),'datasets':[k for k in DATASETS if k in selected],'start':first.isoformat(),'end':last.isoformat(),'months':covered_months(first,last)}
+        return {**task_intent,'cities':[MERCHANT] if legacy else list(dict.fromkeys(selected_cities)),**({} if legacy else {'merchant_by_city':True}),**({'invitation_all_months':payload['invitation_all_months']} if 'invitation_all_months' in payload else {}),'datasets':[k for k in DATASETS if k in selected],'start':first.isoformat(),'end':last.isoformat(),'months':covered_months(first,last)}
     if isinstance(selected, list) and any(key in XIAOXIANG_SELECTION for key in selected):
         if (task_intent.get('task_kind', 'download') != 'download'
                 or not all(isinstance(key, str) and key in XIAOXIANG_SELECTION for key in selected)):
@@ -540,7 +547,8 @@ def validate_request(payload, today=None):
             **({"refresh_history": True} if payload.get("refresh_history") else {}),
             **({"order_export_concurrency": payload["order_export_concurrency"]}
                if "order_export_concurrency" in payload else {}),
-            **({"waybill_all_city_send": True} if payload.get("waybill_all_city_send") else {})}
+            **({"waybill_all_city_send": True} if payload.get("waybill_all_city_send") else {}),
+            **({"invitation_all_months": payload["invitation_all_months"]} if "invitation_all_months" in payload else {})}
 
 
 def _order_batch_cache_path(owner):
@@ -772,15 +780,17 @@ def _open_runner(config, log, cancelled, notify):
                     batch_sources = True
                     generation_processes = True
 
-                    def __init__(self, client, auth):
+                    def __init__(self, client, auth, activity_cache=None):
+                        from fengshen_activity_trace import ActivityTraceCache
                         self.client = client
                         self.log = lane_log
                         self.auth = LockedAuth(auth)
+                        self.activity_cache = activity_cache if activity_cache is not None else ActivityTraceCache()
                         self._daily = DailyHttpCollector(client, log=lane_log)
                         self._reports = ReportHttpCollector(client, log=lane_log)
                         self._riders = RiderHttpCollector(client, log=lane_log, cancelled=cancelled, auth=self.auth)
                         from fengshen_merchant_exports import MerchantCollector
-                        self._merchant = MerchantCollector(client, log=lane_log)
+                        self._merchant = MerchantCollector(client, log=lane_log, shared_templates=self.activity_cache.templates)
 
                     def lanes(self, count):
                         while len(runners) < count:
@@ -791,7 +801,7 @@ def _open_runner(config, log, cancelled, notify):
                                                   wait_login_indefinitely=config.get('task_kind') == 'payroll_source',
                                                   owner=config.get('owner'))
                             extra.auth_handler = lambda extra=extra: refresh_lane(extra)
-                            runners.append(HTTPRunner(extra, extra_auth))
+                            runners.append(HTTPRunner(extra, extra_auth, activity_cache=self.activity_cache))
                         return runners[:count]
 
                     @contextmanager
@@ -854,10 +864,16 @@ def _open_runner(config, log, cancelled, notify):
                         return self._riders.salary_plan_binding(plan, raw)
 
                     def rider_activity_detail(self, plan, raw):
-                        from fengshen_activity_board import QuarkActivityBoardClient
                         self.client.select_city(plan.agency_id)
-                        return QuarkActivityBoardClient(self.client, log=lane_log).collect_workbook(
-                            raw, city=plan.city, agency_id=plan.agency_id, start=plan.start, end=plan.end,
+                        board = self.activity_cache.get_board_client(self.client, lane_log)
+                        return board.collect_workbook(
+                            raw,
+                            city=plan.city,
+                            agency_id=plan.agency_id,
+                            start=plan.start,
+                            end=plan.end,
+                            all_months=(config.get("invitation_all_months") is True),
+                            cache=self.activity_cache,
                         )
 
                     def resume_detail(self, plan, raw, source_dir):
@@ -1277,8 +1293,17 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
         derived = None
         include = separation_filter.filter_direction(config)
         pre_formatted = bool(description.get('pre_formatted'))
+        is_formatted_rider_monthly = (
+            description['dataset'] == 'rider_monthly'
+            and not pre_formatted
+            and description.get('artifact_role') != 'summary'
+            and not (
+                description['dataset'] in auto_dependency_datasets
+                and 'abnormal_followup' not in config.get('datasets', ())
+            )
+        )
         if (description['dataset'] in separation_filter.COLUMNS and include is not None
-                and not pre_formatted):
+                and not pre_formatted and not is_formatted_rider_monthly):
             # 新选项仅在勾选排除时过滤；不勾选保留全量。历史任务沿用原方向。
             if path == target:
                 raise BillCollectionError("取分离过滤不能就地覆盖原文件")
@@ -1304,33 +1329,39 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             derived = path
             progress_log(f"[格式化] {description['city']} 骑手数据明细："
                          "保留 17 列并统一日期格式")
-        if description['dataset'] == 'rider_monthly' and not (
-                description['dataset'] in auto_dependency_datasets
-                and 'abnormal_followup' not in config.get('datasets', ())):
-            # 取分离过滤会重写副本并丢失样式；格式化必须在过滤之后执行。
-            # 仅作扣款方案换绑情况等内部依赖（且未勾选异常跟进）时跳过成品重排以节省数十秒本地耗时。
+        if is_formatted_rider_monthly:
+            # 单次流式完成：calamine 读一次 -> 内存取分离过滤 -> 内存活动核对 -> xlsxwriter 一次写完。
             if path == target:
                 raise BillCollectionError("骑手月度账单格式化不能就地覆盖原文件")
             from download_pipeline import reserve_local_work
+            from fengshen_activity_trace import format_and_enrich_rider_monthly_fast
             reserve_local_work()
-            path = format_rider_monthly_workbook(
-                path, path.parent / ('.格式化_' + uuid.uuid4().hex + '.xlsx'))
+            trace_ctx = description.pop('_activity_trace', None) or {}
+            out_path = path.parent / ('.格式化_' + uuid.uuid4().hex + '.xlsx')
+            fast_res = format_and_enrich_rider_monthly_fast(
+                path,
+                out_path,
+                city=trace_ctx.get('city') or description['city'],
+                agency_id=trace_ctx.get('agency_id'),
+                month=trace_ctx.get('month'),
+                client=trace_ctx.get('client'),
+                include_separation=include,
+                cache=trace_ctx.get('cache'),
+                log=progress_log,
+            )
+            if fast_res.get('separation') is not None:
+                separation = fast_res['separation']
+                progress_log(
+                    f"[过滤] {description['city']} {description['dataset']} 取分离站点过滤"
+                    f"（{'仅保留' if include else '排除'}）："
+                    f"{separation['rows_before']} → {separation['rows_after']} 行"
+                )
+            path = out_path
             if derived is not None and derived != path:
                 derived.unlink(missing_ok=True)
             derived = path
             progress_log(f"[格式化] {description['city']} 骑手月度账单："
                          "删除前置说明行并统一成品样式")
-            trace_ctx = description.pop('_activity_trace', None)
-            if trace_ctx and trace_ctx.get('client') is not None:
-                from fengshen_activity_trace import append_activity_income_trace_sheet
-                append_activity_income_trace_sheet(
-                    path,
-                    city=trace_ctx['city'],
-                    agency_id=trace_ctx['agency_id'],
-                    month=trace_ctx['month'],
-                    client=trace_ctx['client'],
-                    log=progress_log,
-                )
         else:
             description.pop('_activity_trace', None)
         source_size, source_hash = path.stat().st_size, _hash(path)
@@ -1773,6 +1804,8 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                     city=description['city'];directory=merchant_source_directory(root,description['dataset'],city);context.update(raw=directory,kind=description['dataset'])
                     source=(config.get('resume_merchant_sources') or {}).get(merchant_source_key(city,description['dataset']))
                     scope={} if city==MERCHANT else {'city':city,'agency_id':mapping[city]}
+                    if description['dataset']==INVITATIONS and config.get('invitation_all_months') is False:
+                        scope={**scope,'all_months':False,'months':list(config.get('months') or [description['start'][:7]])}
                     path=runner.merchant_source(description['dataset'],directory,description['start'],description['end'],source,**scope)
                     merchant_outputs.append((description,path))
                     return [publish(path,root,description)]
@@ -2358,8 +2391,10 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                         directory = source_directory(root, kind, city)
                         context.update(raw=directory, kind=kind)
                         source = config.get('resume_merchant_sources', {}).get(source_key(city, kind))
-                        path = runner.merchant_source(kind, directory, description['start'], description['end'], source,
-                                                      city=city, agency_id=mapping[city])
+                        scope = {'city': city, 'agency_id': mapping[city]}
+                        if kind == INVITATIONS and config.get('invitation_all_months') is False:
+                            scope.update(all_months=False, months=list(config.get('months') or [description['start'][:7]]))
+                        path = runner.merchant_source(kind, directory, description['start'], description['end'], source, **scope)
                         return [publish(path, root, description)]
                     run_step([description], city_bill)
                 if 'payment_binding' in city_selected:
@@ -2690,6 +2725,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                                 desc["_activity_trace"] = {
                                     "city": city, "agency_id": plan.agency_id,
                                     "month": month, "client": runner.client,
+                                    "cache": getattr(runner, "activity_cache", None),
                                 }
                             return [publish(source, output, desc)]
                         run_step([item(city, "rider_monthly", request.start, request.end)], monthly)

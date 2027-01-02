@@ -96,7 +96,6 @@ export interface DynamicPlatformScopeReq {
 }
 
 const FENGSHEN_NO_DATE_DATASETS = new Set([
-  'invitation_records',
   'rider_info',
   'goods_rent',
   'baize_employees',

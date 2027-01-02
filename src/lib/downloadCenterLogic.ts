@@ -2,7 +2,7 @@ export interface DownloadUser { id: string; username: string; role: string; enab
 export type DownloadFetch = (url: string, init?: RequestInit) => Promise<Response>;
 export interface ItemSelection { city: string; dataset: string; start: string; end: string }
 export interface Recovery { mode: 'resume_existing' | 'retry_unsubmitted' | 'blocked'; reason: string }
-export interface CreateSelection { cities: string[]; datasets: string[]; start: string; end: string; refresh_history?: boolean; waybill_all_city_send?: boolean; lanorange_months?: string[]; mdr_projects?: string[]; include_separation?: boolean; exclude_separation?: boolean; merchant_by_city?: boolean; xiaoxiang_all_dates?: boolean; followup_mode?: 'fulltime' | 'parttime'; task_kind?: 'download' | 'generate'; generation_target?: string }
+export interface CreateSelection { cities: string[]; datasets: string[]; start: string; end: string; refresh_history?: boolean; waybill_all_city_send?: boolean; lanorange_months?: string[]; mdr_projects?: string[]; include_separation?: boolean; exclude_separation?: boolean; merchant_by_city?: boolean; xiaoxiang_all_dates?: boolean; invitation_all_months?: boolean; followup_mode?: 'fulltime' | 'parttime'; task_kind?: 'download' | 'generate'; generation_target?: string }
 export interface RequestAttempt<T> { request_id: string; payload: T }
 // abnormal_riders（异常骑手整理生成表）依赖新蓝橙全量成品。
 export const isBaize = (id: string) => id === 'baize_employees';
@@ -39,7 +39,7 @@ export const PHASE_LABELS: Record<string, string> = {
 export function phaseLabel(phase?: string) { return phase ? PHASE_LABELS[phase] || '正在处理' : ''; }
 export function itemKey(item: ItemSelection) { return JSON.stringify([item.city, item.dataset, item.start, item.end]); }
 export function selectionKey(value: CreateSelection) {
-  if(value.datasets.length&&value.datasets.every(isMerchant))return JSON.stringify({datasets:[...value.datasets].sort(),scope:value.merchant_by_city?'city_merchants':'current_merchant',...(value.merchant_by_city?{cities:[...value.cities].sort()}:{}),...(value.datasets.includes('attendance_detail')?{start:value.start,end:value.end}:{})});
+  if(value.datasets.length&&value.datasets.every(isMerchant))return JSON.stringify({datasets:[...value.datasets].sort(),scope:value.merchant_by_city?'city_merchants':'current_merchant',...(value.merchant_by_city?{cities:[...value.cities].sort()}:{}),...(value.datasets.includes('attendance_detail')||value.invitation_all_months===false?{start:value.start,end:value.end}:{}),...(value.invitation_all_months!==undefined?{invitation_all_months:value.invitation_all_months}:{})});
   if (value.datasets.length === 1 && isRiderArchive(value.datasets[0])) return JSON.stringify({datasets: ['rider_archive'], scope: 'snapshot'});
   if (value.datasets.length === 1 && isBaize(value.datasets[0])) return JSON.stringify({datasets: ['baize_employees'], scope: 'all'});
   if (value.datasets.length > 1 && value.datasets.every(isPayoutPlatform)) return JSON.stringify({datasets: [...value.datasets].sort(), scope: 'all'});
@@ -60,6 +60,7 @@ export function selectionKey(value: CreateSelection) {
     ...(value.lanorange_months?.length ? {lanorange_months: [...value.lanorange_months].sort()} : {}),
     ...(value.include_separation ? { include_separation: true } : {}),
     ...(value.exclude_separation !== undefined ? { exclude_separation: value.exclude_separation } : {}),
+    ...(value.invitation_all_months !== undefined ? { invitation_all_months: value.invitation_all_months } : {}),
     ...(value.followup_mode === 'parttime' ? { followup_mode: 'parttime' } : {}) });
 }
 export function newRequestId() {

@@ -55,7 +55,7 @@ class MerchantTests(unittest.TestCase):
     def test_invitation_all_pages_no_filters_and_parallel_gift_lines(self):
         path=self.collect();book=load_workbook(path,read_only=True);self.addCleanup(book.close)
         self.assertEqual(book.sheetnames,['邀请记录'])
-        rows=list(book['邀请记录'].values);self.assertEqual(list(rows[0]),HEADERS);self.assertEqual(len(rows),44);self.assertEqual(rows[1][0],MERCHANT);self.assertEqual(rows[1][11],'未入职');self.assertEqual(rows[1][12],'2026-10-01至2026-10-31');self.assertEqual(rows[1][15],'任务冲单中');self.assertEqual(rows[1][16],'任务审核中');self.assertEqual(rows[1][18:26],(0,0,0,0,0,0,0,0));self.assertEqual(rows[1][26],'无达标');self.assertFalse(self.api.posts)
+        rows=list(book['邀请记录'].values);self.assertEqual(list(rows[0]),HEADERS);self.assertEqual(len(HEADERS),22);self.assertEqual(len(rows),44);self.assertEqual(rows[1][0],MERCHANT);self.assertEqual(rows[1][11],'未入职');self.assertEqual(rows[1][12],'2026-10-01至2026-10-31');self.assertEqual(rows[1][15],'任务冲单中');self.assertEqual(rows[1][16],'任务审核中');self.assertEqual(rows[1][18:22],(None,None,None,None));self.assertFalse(self.api.posts)
         self.assertEqual([b['pageNum'] for _,u,b in self.api.calls if u==INVITE_QUERY],[1,2,3,1])
         self.assertEqual(len([u for _,u,_ in self.api.calls if u==INVITE_TEMPLATES]),1)
     def test_invitation_shows_every_platform_field_with_city_first(self):
@@ -64,11 +64,13 @@ class MerchantTests(unittest.TestCase):
         path=self.collect();book=load_workbook(path,read_only=True);self.addCleanup(book.close);rows=list(book['邀请记录'].values)
         self.assertEqual(list(rows[0]),HEADERS)
         record=rows[1]
-        self.assertEqual(record[:12],(MERCHANT,2751612,1160452791,'合成邀请人',1167140117,'合成新人0','合成站','-','进行中','2026-10-27 16:13:04','2026-10-28 09:00:00','未入职'))
+        self.assertEqual(record[:9],(MERCHANT,2751612,1160452791,'合成邀请人',1167140117,'合成新人0','合成站','-','进行中'))
+        self.assertEqual(record[9],dt.datetime(2026,10,27,16,13,4))
+        self.assertEqual(record[10],dt.datetime(2026,10,28,9,0,0))
+        self.assertEqual(record[11],'未入职')
         self.assertEqual(record[12:15],('2026-10-01至2026-10-31','2026-10-01至2026-11-30','-'))
         self.assertEqual(record[15:18],('任务已打款','任务审核中','-'))
-        self.assertEqual(record[18:24],(100,0,0,50,0,0))
-        self.assertEqual(record[24:27],(100,50,'第1期达标'))
+        self.assertEqual(record[18:22],(2611,'第1期',100,50))
     def test_invitation_workbook_uses_attachment_standard_style_and_auto_width(self):
         path=self.collect();wb=load_workbook(path);self.addCleanup(wb.close)
         self.assertEqual(wb.sheetnames,['邀请记录'])
@@ -76,7 +78,7 @@ class MerchantTests(unittest.TestCase):
         self.assertEqual(sheet.freeze_panes,'A2')
         self.assertEqual(sheet.row_dimensions[1].height,30)
         self.assertEqual(sheet.row_dimensions[2].height,20)
-        for coord,rgb in (('A1','FFFCE6D5'),('R1','FFFCE6D5'),('S1','FFFFFF00'),('AA1','FFFFFF00')):
+        for coord,rgb in (('A1','FFFCE6D5'),('R1','FFFCE6D5'),('S1','FFFFFF00'),('V1','FFFFFF00')):
             cell=sheet[coord];self.assertEqual((cell.font.name,cell.font.size),('微软雅黑',10.0));self.assertFalse(cell.font.bold)
             self.assertEqual(cell.alignment.horizontal,'center');self.assertEqual(cell.alignment.vertical,'center');self.assertTrue(cell.alignment.wrap_text)
             self.assertEqual(cell.fill.fgColor.rgb,rgb);self.assertEqual(cell.border.left.style,'thin')
@@ -128,6 +130,7 @@ class MerchantTests(unittest.TestCase):
             self.assertFalse((self.root/field/'result.xlsx').exists())
     def test_scope_validator_ignores_invite_dates_and_enforces_attendance_official_window(self):
         today=dt.date(2026,11,1);value=validate_request({'datasets':[INVITATIONS],'cities':[],'start':'bad','end':'bad'},today=today);self.assertEqual(value['cities'],[MERCHANT]);self.assertEqual(value['start'],'2026-11-01')
+        filtered=validate_request({'datasets':[INVITATIONS],'cities':[],'invitation_all_months':False,'start':'2026-10-01','end':'2026-10-31'},today=today);self.assertFalse(filtered['invitation_all_months']);self.assertEqual(filtered['months'],['2026-10'])
         with self.assertRaises(ValidationError):validate_request({'datasets':[INVITATIONS,ATTENDANCE],'cities':['伪造站点'],'start':'2026-10-01','end':'2026-10-31'},today=today)
         value=validate_request({'datasets':[INVITATIONS,ATTENDANCE],'cities':[MERCHANT],'start':'2026-10-01','end':'2026-10-31'},today=today);self.assertEqual(value['cities'],[MERCHANT]);self.assertEqual(len(_initial_items(value)),2);self.assertEqual(len(_requested_items(value)),2)
         for payload in ({'datasets':[ATTENDANCE],'start':'2026-10-01','end':'2026-11-01'},{'datasets':[INVITATIONS,'delivery_fee']},{'datasets':[INVITATIONS,{}]}):

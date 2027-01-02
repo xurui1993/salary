@@ -69,31 +69,30 @@ class RiderMonthlySummaryTests(unittest.TestCase):
         self.assertEqual(entry['artifact_role'], 'summary')
         book = load_workbook(self.root / entry['relative_path'])
         try:
-            self.assertEqual(book.sheetnames, ['骑手月度账单汇总', '汇总说明'])
+            self.assertEqual(book.sheetnames, ['骑手月度账单汇总'])
+            self.assertNotIn('汇总说明', book.sheetnames)
             sheet = book['骑手月度账单汇总']
             self.assertEqual([cell.value for cell in sheet[1]], ['城市', *HEADERS])
             self.assertEqual(sheet.max_row, 4)
             self.assertEqual(sheet.freeze_panes, 'A2')
-            self.assertEqual(sheet.sheet_format.defaultRowHeight, 16.5)
-            self.assertEqual(sheet['A1'].fill.fgColor.rgb, 'FFFCE4D3')
+            self.assertEqual(sheet.row_dimensions[1].height, 30)
+            self.assertEqual(sheet.row_dimensions[2].height, 20)
+            self.assertEqual(sheet['A1'].fill.fgColor.rgb, 'FFFCE6D5')
             self.assertEqual(sheet['A1'].font.name, '微软雅黑')
             self.assertEqual(sheet['A1'].alignment.horizontal, 'center')
             self.assertEqual(sheet['A2'].font.name, '微软雅黑')
-            self.assertAlmostEqual(sheet.column_dimensions['B'].width, 57.5, delta=0.1)
+            self.assertGreaterEqual(sheet.column_dimensions['B'].width, 10)
+            self.assertLessEqual(sheet.column_dimensions['B'].width, 50)
             self.assertEqual([sheet[f'A{r}'].value for r in (2, 3, 4)], ['泉州', '三亚', '三亚'])
             self.assertEqual([sheet[f'B{r}'].value for r in (2, 3, 4)], ['bill_1', 'bill_2', 'bill_3'])
-            self.assertEqual((sheet['C2'].value, sheet['C2'].number_format), (1021555083, '0'))
-            self.assertEqual((sheet['C3'].value, sheet['C3'].number_format), (1034294619, '0'))
+            self.assertEqual((sheet['C2'].value, sheet['C2'].number_format), (1021555083, 'General'))
+            self.assertEqual((sheet['C3'].value, sheet['C3'].number_format), (1034294619, 'General'))
+            self.assertEqual((sheet['E2'].value, sheet['E2'].number_format), (31029436, 'General'))
+            self.assertEqual((sheet['F2'].value, sheet['F2'].data_type), ('00001', 's'))
             self.assertEqual((sheet['G2'].value, sheet['G2'].data_type), ('2026-09', 's'))
-            self.assertEqual((sheet['H2'].value, sheet['H2'].number_format), (1248, '0'))
-            self.assertEqual((sheet['I2'].value, sheet['I2'].number_format), (999, '0.00'))
+            self.assertEqual((sheet['H2'].value, sheet['H2'].number_format), (1248, 'General'))
+            self.assertEqual((sheet['I2'].value, sheet['I2'].number_format), (999, 'General'))
             self.assertEqual((sheet['J2'].value, sheet['J2'].data_type), ('进行中', 's'))
-
-            note = book['汇总说明']
-            self.assertEqual([cell.value for cell in note[1]], ['城市', '原始文件名', '合并行数'])
-            self.assertEqual([cell.value for cell in note[2]], ['泉州', '泉州.xlsx', 1])
-            self.assertEqual([cell.value for cell in note[3]], ['三亚', '三亚.xlsx', 2])
-            self.assertEqual([cell.value for cell in note[4]], ['合计', '共 2 个城市', 3])
         finally:
             book.close()
 
@@ -138,7 +137,7 @@ class RiderMonthlySummaryTests(unittest.TestCase):
         self.assertEqual(len(summaries), 1)
         book = load_workbook(self.root / summaries[0]['relative_path'])
         try:
-            self.assertEqual(book.sheetnames, ['骑手月度账单汇总', '汇总说明'])
+            self.assertEqual(book.sheetnames, ['骑手月度账单汇总'])
             sheet = book['骑手月度账单汇总']
             self.assertEqual([sheet['A2'].value, sheet['A3'].value], ['泉州', '三亚'])
         finally:

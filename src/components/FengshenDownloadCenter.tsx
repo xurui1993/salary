@@ -125,6 +125,7 @@ interface DownloadRun {
   include_separation?: boolean;
   exclude_separation?: boolean;
   xiaoxiang_all_dates?: boolean;
+  invitation_all_months?: boolean;
   order_progress?: { batches?: number; batch?: number; obtained?: number; downloaded?: number; processed?: number;
     cached_days?: number; download_bytes?: number; processed_rows?: number; elapsed_seconds?: number; stage?: string };
   summary_progress?: { stage?: 'merging' | 'completed' | 'failed'; current?: number; total?: number; city?: string; month?: string };
@@ -374,11 +375,12 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const [selectedMonths, setSelectedMonths] = useState<string[]>(() => [defaultMonthRange().month]);
   const [lanorangeMonths, setLanorangeMonths] = useState<string[]>(() => [defaultMonthRange().month]);
   const [xiaoxiangAllDates, setXiaoxiangAllDates] = useState(false);
+  const [invitationAllMonths, setInvitationAllMonths] = useState(true);
   const [mdrSelectedProjects, setMdrSelectedProjects] = useState<string[]>([]);
   const [includeSeparation, setIncludeSeparation] = useState(false);
   const [excludeSeparation, setExcludeSeparation] = useState(true);
   const [followupMode, setFollowupMode] = useState<FollowupMode>('fulltime');
-  const scopeSelections = useRef<Record<string, {cities:string[];start:string;end:string;selectedMonths:string[];includeSeparation:boolean;excludeSeparation:boolean;allDates:boolean}>>({});
+  const scopeSelections = useRef<Record<string, {cities:string[];start:string;end:string;selectedMonths:string[];includeSeparation:boolean;excludeSeparation:boolean;allDates:boolean;invitationAllMonths?:boolean}>>({});
   const [runs, setRuns] = useState<DownloadRun[]>([]);
   const [cityPickerOpen, setCityPickerOpen] = useState(false);
   const [citySearch, setCitySearch] = useState('');
@@ -509,6 +511,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       includeSeparation,
       excludeSeparation,
       allDates: xiaoxiangAllDates,
+      invitationAllMonths,
     };
     const savedScope = scopeSelections.current[selectionScope];
     if (savedScope) {
@@ -520,6 +523,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       setIncludeSeparation(savedScope.includeSeparation);
       setExcludeSeparation(savedScope.excludeSeparation);
       setXiaoxiangAllDates(savedScope.allDates);
+      setInvitationAllMonths(savedScope.invitationAllMonths ?? true);
     } else if (taskKind === 'generate') {
       const period = defaultMonthRange();
       setCities([]);
@@ -561,11 +565,12 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       includeSeparation,
       excludeSeparation,
       allDates: xiaoxiangAllDates,
+      invitationAllMonths,
     };
-  }, [selectionScope, cities, start, end, selectedMonths, includeSeparation, excludeSeparation, xiaoxiangAllDates]);
+  }, [selectionScope, cities, start, end, selectedMonths, includeSeparation, excludeSeparation, xiaoxiangAllDates, invitationAllMonths]);
   useEffect(() => {
     const previous = createAttempt.current?.payload;
-    if (previous) { setCities(previous.cities); setDatasets(previous.datasets); setStart(previous.start); setEnd(previous.end); setRefreshHistory(!!previous.refresh_history); setWaybillAllCitySend(!!previous.waybill_all_city_send); setXiaoxiangAllDates(!!previous.xiaoxiang_all_dates); const restoredMonths = Array.isArray(previous.lanorange_months) ? previous.lanorange_months : []; setLanorangeMonths(restoredMonths); if (restoredMonths.length) setSelectedMonths(restoredMonths); setIncludeSeparation(!!previous.include_separation); setExcludeSeparation(previous.exclude_separation??true); }
+    if (previous) { setCities(previous.cities); setDatasets(previous.datasets); setStart(previous.start); setEnd(previous.end); setRefreshHistory(!!previous.refresh_history); setWaybillAllCitySend(!!previous.waybill_all_city_send); setXiaoxiangAllDates(!!previous.xiaoxiang_all_dates); setInvitationAllMonths(previous.invitation_all_months !== false); const restoredMonths = Array.isArray(previous.lanorange_months) ? previous.lanorange_months : []; setLanorangeMonths(restoredMonths); if (restoredMonths.length) setSelectedMonths(restoredMonths); setIncludeSeparation(!!previous.include_separation); setExcludeSeparation(previous.exclude_separation??true); }
   }, []);
   const [uncertainRetry, setUncertainRetry] = useState(!!retryAttempt.current);
   const [retryPending, setRetryPending] = useState(false);
@@ -847,7 +852,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
 
   const getPlatformScope = (plat: DownloadPlatform) => {
     if (plat === selectionScope) {
-      return { cities, start, end, selectedMonths, includeSeparation, excludeSeparation, allDates: xiaoxiangAllDates };
+      return { cities, start, end, selectedMonths, includeSeparation, excludeSeparation, allDates: xiaoxiangAllDates, invitationAllMonths };
     }
     const saved = scopeSelections.current[plat];
     if (saved) return saved;
@@ -860,6 +865,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       includeSeparation: false,
       excludeSeparation: true,
       allDates: false,
+      invitationAllMonths: true,
     };
   };
 
@@ -905,7 +911,12 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     rawSelectedDatasets.length > 0 &&
     selectedGeneratorIds.length === 0 &&
     rawSelectedDatasets.every(isMerchant);
-  const merchantSnapshotOnly: boolean = merchantOnly && !rawSelectedDatasets.includes('attendance_detail');
+  const invitationOrActivityOnly: boolean =
+    rawSelectedDatasets.length > 0 &&
+    selectedGeneratorIds.length === 0 &&
+    rawSelectedDatasets.every(id => id === 'invitation_records' || id === 'rider_activity_detail');
+  const invitationAllMonthsActive: boolean = invitationOrActivityOnly && invitationAllMonths;
+  const merchantSnapshotOnly: boolean = merchantOnly && !rawSelectedDatasets.includes('attendance_detail') && invitationAllMonths;
   const hasAttendance = activeDatasets.includes('attendance_detail');
   const noCity = payoutOnly || abnormalRidersOnly;
   const noDate = payoutOnly || abnormalRidersOnly;
@@ -997,12 +1008,12 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     }
   },[xiaoxiangOnly,xiaoxiangAllDatesActive,dailyDate,activeSelectedMonthsKey]);
   useLayoutEffect(() => {
-    if (waybillOnly || xiaoxiangOnly || mdrOnly || payoutOnly || archiveOnly || merchantSnapshotOnly || abnormalRidersOnly) return;
+    if (waybillOnly || xiaoxiangOnly || mdrOnly || payoutOnly || archiveOnly || merchantSnapshotOnly || invitationAllMonthsActive || abnormalRidersOnly) return;
     if (end > dailyDate) setEnd(dailyDate);
     if (start > dailyDate) setStart(dailyDate);
-  }, [waybillOnly, xiaoxiangOnly, mdrOnly, payoutOnly, archiveOnly, merchantSnapshotOnly, abnormalRidersOnly, dailyDate, start, end]);
+  }, [waybillOnly, xiaoxiangOnly, mdrOnly, payoutOnly, archiveOnly, merchantSnapshotOnly, invitationAllMonthsActive, abnormalRidersOnly, dailyDate, start, end]);
   const downloadWorkbenchRef = useRef<HTMLElement | null>(null);
-  const merchantDateValid=merchantSnapshotOnly||(validDates&&start>=attendanceFirst&&end<=attendanceLast);
+  const merchantDateValid=merchantSnapshotOnly||(hasAttendance?(validDates&&start>=attendanceFirst&&end<=attendanceLast):(validDates&&end<=todayStr));
   const invalidBaizeMix = !platform && datasets.some(isPayoutPlatform) && !datasets.every(isPayoutPlatform);
   const invalidXiaoxiangMix = !platform && datasets.some(isXiaoxiang) && !xiaoxiangOnly;
   const availableMdrProjects = React.useMemo<Array<{ code: string; name: string }>>(() => {
@@ -1170,7 +1181,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       )) &&
       (activePlatform !== 'fengshen' || groupedByPlatform.fengshen.length === 0 || (
         !invalidMerchantMix &&
-        (abnormalRidersOnly || (activeSelectedMonths.length > 0 ? monthRunChunks.length > 0 : validDates))
+        (abnormalRidersOnly || invitationAllMonthsActive || (activeSelectedMonths.length > 0 ? monthRunChunks.length > 0 : validDates))
       )) &&
       (activePlatform !== 'xiaoxiang' || groupedByPlatform.xiaoxiang.length === 0 || (
         archiveOnly || xiaoxiangDateValid
@@ -1184,7 +1195,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
         ? cities.length > 0 && merchantDateValid
         : archiveOnly || payoutOnly || abnormalRidersOnly ||
           (xiaoxiangDated && xiaoxiangDateValid) ||
-          (cities.length > 0 && (activeSelectedMonths.length > 0 ? monthRunChunks.length > 0 : validDates))) &&
+          (cities.length > 0 && (invitationAllMonthsActive || (activeSelectedMonths.length > 0 ? monthRunChunks.length > 0 : validDates)))) &&
       (groupedByPlatform.lanorange_mdr.length === 0 || cities.length > 0);
 
   const monthlyDatasets = rawSelectedDatasets.filter(dataset => MONTHLY_DATASETS.has(dataset));
@@ -1227,7 +1238,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
         ? xiaoxiangFirst
         : xiaoxiangDated
           ? (monthRunChunks[0]?.start || start)
-          : mdrOnly || payoutOnly || merchantSnapshotOnly
+          : mdrOnly || payoutOnly || merchantSnapshotOnly || invitationAllMonthsActive
             ? shanghaiToday()
             : (monthRunChunks[0]?.start || start),
     end: archiveOnly
@@ -1236,10 +1247,11 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
         ? dailyDate
         : xiaoxiangDated
           ? (monthRunChunks[monthRunChunks.length - 1]?.end || end)
-          : mdrOnly || payoutOnly || merchantSnapshotOnly
+          : mdrOnly || payoutOnly || merchantSnapshotOnly || invitationAllMonthsActive
             ? shanghaiToday()
             : (monthRunChunks[monthRunChunks.length - 1]?.end || end),
     ...(xiaoxiangAllDatesActive ? { xiaoxiang_all_dates: true } : {}),
+    ...(rawSelectedDatasets.some(id => id === 'invitation_records' || id === 'rider_activity_detail') ? { invitation_all_months: invitationAllMonthsActive } : {}),
     ...(refreshHistory && rawSelectedDatasets.some(dataset => ['fraud', 'problem'].includes(dataset)) ? { refresh_history: true } : {}),
     ...(waybillAllCitySend && rawSelectedDatasets.includes('delivery_waybill') ? { waybill_all_city_send: true } : {}),
     ...(mdrNeedsMonths ? { lanorange_months: resolvedLanorangeMonths } : {}),
@@ -1368,15 +1380,21 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       if (!fNonBaize.length) continue;
       const fRawDatasets = fNonBaize.filter(id => !isGenerator(id));
       const fAbnormalOnly = fNonBaize.every(id => id === 'abnormal_riders');
+      const fInvitationOrActivityOnly =
+        fRawDatasets.length > 0 &&
+        fNonBaize.filter(isGenerator).length === 0 &&
+        fRawDatasets.every(id => id === 'invitation_records' || id === 'rider_activity_detail');
+      const fInvAllMonths = fInvitationOrActivityOnly && (pScope.invitationAllMonths ?? true);
       const fMerchantSnap =
         fRawDatasets.length > 0 &&
         fNonBaize.filter(isGenerator).length === 0 &&
         fRawDatasets.every(isMerchant) &&
-        !fRawDatasets.includes('attendance_detail');
+        !fRawDatasets.includes('attendance_detail') &&
+        fInvAllMonths;
       const fHasAtt = fNonBaize.includes('attendance_detail');
       const fWaybillOnly = fNonBaize.length > 0 && fNonBaize.every(id => id === 'delivery_waybill');
       const fMonths = pScope.selectedMonths.filter(m => priceMonthOptions.includes(m));
-      const fChunks = !fAbnormalOnly && fMonths.length > 0
+      const fChunks = !fAbnormalOnly && !fInvAllMonths && fMonths.length > 0
         ? buildMultiMonthRunRanges(fMonths, today, {
             capAtYesterday: !fWaybillOnly,
             minDate: fHasAtt ? attendanceFirst : undefined,
@@ -1387,10 +1405,11 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
         task_kind: 'download',
         cities: pScope.cities,
         datasets: fRawDatasets,
-        start: fMerchantSnap ? today : (fChunks[0]?.start || pScope.start),
-        end: fMerchantSnap ? today : (fChunks[fChunks.length - 1]?.end || pScope.end),
+        start: fMerchantSnap || fInvAllMonths ? today : (fChunks[0]?.start || pScope.start),
+        end: fMerchantSnap || fInvAllMonths ? today : (fChunks[fChunks.length - 1]?.end || pScope.end),
         ...(refreshHistory && fRawDatasets.some(d => ['fraud', 'problem'].includes(d)) ? { refresh_history: true } : {}),
         ...(waybillAllCitySend && fRawDatasets.includes('delivery_waybill') ? { waybill_all_city_send: true } : {}),
+        ...(fRawDatasets.some(id => id === 'invitation_records' || id === 'rider_activity_detail') ? { invitation_all_months: fInvAllMonths } : {}),
         ...(fRawDatasets.some(isMerchant) ? { merchant_by_city: true } : {}),
         ...(!fAbnormalOnly && !fRawDatasets.every(isMerchant) ? { exclude_separation: pScope.excludeSeparation } : {}),
       };
@@ -1500,6 +1519,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       maxDaysPerRun: xiaoxiangDated ? 31 : undefined,
     });
     setXiaoxiangAllDates(false);
+    if (invitationOrActivityOnly) setInvitationAllMonths(false);
     setSelectedMonths(single);
     setLanorangeMonths(single);
     if (chunks.length > 0) {
@@ -1538,6 +1558,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     setWaybillAllCitySend(run.waybill_all_city_send === true);
     setLanorangeMonths(Array.isArray(run.lanorange_months) ? run.lanorange_months : []);
     setXiaoxiangAllDates(run.xiaoxiang_all_dates === true);
+    setInvitationAllMonths(run.invitation_all_months !== false);
     setSelectedMonths(run.xiaoxiang_all_dates === true ? [] : runMonths);
     setIncludeSeparation(false);
     setExcludeSeparation(run.exclude_separation??true);
@@ -1556,6 +1577,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     setLanorangeMonths([range.month]);
     setWaybillAllCitySend(false);
     setXiaoxiangAllDates(false);
+    setInvitationAllMonths(true);
     setIncludeSeparation(false);
     setExcludeSeparation(true);
     setRefreshHistory(false);
@@ -2031,6 +2053,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     rawCount: datasets.filter(id => !isGenerator(id)).length,
     merchantOnly,
     merchantSnapshotOnly,
+    invitationAllMonthsActive,
     merchantDateValid,
     validDates,
     includeSeparation,
@@ -2682,6 +2705,10 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                                     <span className="wb-step-count-pill tabular-nums">
                                       近12个月全量
                                     </span>
+                                  ) : invitationAllMonthsActive ? (
+                                    <span className="wb-step-count-pill tabular-nums">
+                                      全部月份（按发放月分列）
+                                    </span>
                                   ) : activeSelectedMonths.length === 1 ? (
                                     <span className="wb-step-count-pill tabular-nums">
                                       已选 {activeSelectedMonths[0]}
@@ -2693,7 +2720,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                                   ) : null}
                                 </div>
                                 <div className="wbx-date-step__tools">
-                                  {!mdrOnly && !xiaoxiangAllDatesActive && (
+                                  {!mdrOnly && !xiaoxiangAllDatesActive && !invitationAllMonthsActive && (
                                     <WorkbenchDatePicker
                                       mode="range"
                                       compact
@@ -2711,6 +2738,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                                       disabled={formLocked}
                                       onChange={nextDate => {
                                         setXiaoxiangAllDates(false);
+                                        if (invitationOrActivityOnly) setInvitationAllMonths(false);
                                         setSelectedMonths([]);
                                         setStart(nextDate);
                                         setEnd(nextDate);
@@ -2719,6 +2747,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                                       }}
                                       onRangeChange={(nextStart, nextEnd) => {
                                         setXiaoxiangAllDates(false);
+                                        if (invitationOrActivityOnly) setInvitationAllMonths(false);
                                         setSelectedMonths([]);
                                         setStart(nextStart);
                                         setEnd(nextEnd);
@@ -2726,6 +2755,21 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                                         setDuplicateApproval('');
                                       }}
                                     />
+                                  )}
+                                  {invitationOrActivityOnly && (
+                                    <label className={`wbx-date-all-toggle${invitationAllMonthsActive ? ' is-active' : ''}`}>
+                                      <input
+                                        type="checkbox"
+                                        checked={invitationAllMonthsActive}
+                                        disabled={formLocked}
+                                        onChange={event => {
+                                          setInvitationAllMonths(event.target.checked);
+                                          setDuplicateApproval('');
+                                          setRequestError('');
+                                        }}
+                                      />
+                                      <span>导出全部月份</span>
+                                    </label>
                                   )}
                                   {xiaoxiangDated && (
                                     <label className={`wbx-date-all-toggle${xiaoxiangAllDatesActive ? ' is-active' : ''}`}>
@@ -2756,7 +2800,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                             const monthDisabled = formLocked || invalidSpan || (hasAttendance && (monthRange.end < attendanceFirst || monthRange.start > attendanceLast));
                             const expectedStart = hasAttendance && monthRange.start < attendanceFirst ? attendanceFirst : monthRange.start;
                             const expectedEnd = hasAttendance && monthRange.end > attendanceLast ? attendanceLast : monthRange.end;
-                            const selected = !monthDisabled && activeSelectedMonths.includes(month);
+                            const selected = !monthDisabled && !invitationAllMonthsActive && activeSelectedMonths.includes(month);
                             const spanDays = !invalidSpan ? (computeDateRangeSpanDays(expectedStart, expectedEnd) ?? 0) : 0;
                             const tipBody = invalidSpan
                               ? '本月暂无昨日及更早的可采集数据'
@@ -2785,6 +2829,17 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                               </HoverDetailCard>
                             );
                           })}
+                          </div>
+                        )}
+                        {invitationAllMonthsActive && (
+                          <div className="wb-baize-inline-banner mt-3" role="status">
+                            <div className="wb-baize-banner-pill">
+                              <span className="wb-city-check-box shrink-0" aria-hidden="true">✓</span>
+                              <span className="wb-baize-banner-title">导出全部月份（默认）</span>
+                            </div>
+                            <span className="wb-baize-banner-desc">
+                              按 T+2 发放月份（YYMM）自动拆分达标期数与奖励金额（未达标留空）；点击上方任意月份可切换为按月筛选。
+                            </span>
                           </div>
                         )}
                         {xiaoxiangAllDatesActive && (

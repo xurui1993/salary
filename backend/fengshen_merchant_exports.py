@@ -12,27 +12,27 @@ from fengshen_orders import secure_file_url,SHANGHAI
 from tabular_export_workbook import TabularWorkbook
 from fengshen_merchant_protocol import INVITATIONS,ATTENDANCE,KINDS,MERCHANT,INVITE_AUTH,INVITE_TEAMS,INVITE_QUERY,INVITE_TEMPLATES,GRAY_URL,ATTENDANCE_EXPORT
 
-# 邀请记录成品：严格按标准附件 26 列 + 达标备注列（共 27 列），单 Sheet 无采集记录表。
+# 邀请记录成品：统一 22 列（A-R 浅橙基础 18 列 + S-V 黄色 4 列：发放月份/达标期数/老骑手奖励金额/新骑手奖励金额），单 Sheet 无采集记录表。
 MAX_INVITE_STAGES=3
 PAID_GIFT_STATUSES=frozenset({10,12})
+INVITE_SETTLEMENT_LAG_DAYS=2
 HEADERS=['城市','活动ID','邀请人ID','邀请人','新人ID','新人姓名','邀请站点','入职站点','邀请状态','邀请时间','入职时间','新人入职状态',
          '第1期活动时间','第2期活动时间','第3期活动时间',
          '第1期达成状态','第2期达成状态','第3期达成状态',
-         '第1期老骑手达标金额','第2期老骑手达标金额','第3期老骑手达标金额',
-         '第1期新人达标金额','第2期新人达标金额','第3期新人达标金额',
-         '老骑手已达标总金额','新人已达标总金额','达标备注']
+         '发放月份','达标期数','老骑手奖励金额','新骑手奖励金额']
 INVITE_STATUS={1:'进行中',2:'有效邀请',3:'无效邀请'};ENTRY_STATUS={0:'未入职',1:'已入职'}
 GIFT_STATUS={0:'任务冲单中',1:'任务审核中',2:'无效邀请',3:'',4:'无效邀请',5:'无效邀请',6:'无效邀请',7:'无效邀请',8:'任务审核中',9:'无效邀请',10:'任务已打款',11:'无效邀请',12:'任务已打款',13:'进行中',14:'无效邀请'}
 MAX_BYTES=200*1024*1024
 WIDTH_SAMPLE_ROWS=500
 INVITATION_HEADER_FILL='FCE6D5'
 INVITATION_NEW_HEADER_FILL='FFFF00'
-INVITATION_NEW_HEADER_START_COL=19  # 1-based: S1:AA1
+INVITATION_NEW_HEADER_START_COL=19  # 1-based: S1:V1 (发放月份、达标期数、老骑手奖励金额、新骑手奖励金额)
+INVITATION_HIGHLIGHT_COLS=frozenset({19,20,21,22})
 INVITATION_FREEZE_PANES='A2'
 INVITATION_HEADER_HEIGHT=30
 INVITATION_DATA_HEIGHT=20
 INVITATION_BORDER_COLOR='FFD9D9D9'
-INVITATION_NUMERIC_COLS=frozenset(range(18,26))  # 0-based indices for S..Z (19..26)
+INVITATION_NUMERIC_COLS=frozenset({18,20,21})    # 0-based indices for S(发放月份), U(老骑手奖励金额), V(新骑手奖励金额)
 INVITATION_ID_NUMERIC_COLS=frozenset({1,2,4})    # 0-based indices for B(活动ID), C(邀请人ID), E(新人ID)
 # 出勤明细成品列宽：逐列复刻用户确认的标准附件（原文件含合并区间7-8与13-16）。
 ATTENDANCE_WIDTHS=[10.5,22,19,16.125,11.125,7.375,8,8,11.375,8,9.625,6.375,12.25,12.25,12.25,12.25,11.375]
@@ -125,83 +125,93 @@ def _safe_excel_cell(value, col_index):
         except ValueError:return "'"+text
     return text
 def write_invitation_workbook(target, rows, sheet_title='邀请记录'):
-    """Write single-sheet invitation workbook with exact standard styling (no 采集记录 sheet)."""
-    target=Path(target);temporary=target.with_name(target.name+'.part')
-    wb=Workbook();ws=wb.active;ws.title=sheet_title
-    font=Font(name='微软雅黑',size=10,bold=False,color='FF000000')
-    align=Alignment(horizontal='center',vertical='center',wrap_text=True)
-    thin=Side(style='thin',color=INVITATION_BORDER_COLOR)
-    border=Border(left=thin,right=thin,top=thin,bottom=thin)
-    header_fill=PatternFill(start_color='FF'+INVITATION_HEADER_FILL,end_color='FF'+INVITATION_HEADER_FILL,fill_type='solid')
-    new_header_fill=PatternFill(start_color='FF'+INVITATION_NEW_HEADER_FILL,end_color='FF'+INVITATION_NEW_HEADER_FILL,fill_type='solid')
-    ws.append(HEADERS)
-    ws.row_dimensions[1].height=INVITATION_HEADER_HEIGHT
-    for col_idx in range(1,len(HEADERS)+1):
-        cell=ws.cell(1,col_idx);cell.font=font;cell.alignment=align;cell.border=border
-        cell.fill=new_header_fill if col_idx>=INVITATION_NEW_HEADER_START_COL else header_fill
-    widths=[display_width(h) for h in HEADERS]
-    for row_idx,row in enumerate(rows,start=2):
-        values=[_safe_excel_cell(row[c] if c<len(row) else '',c) for c in range(len(HEADERS))]
-        ws.append(values)
-        ws.row_dimensions[row_idx].height=INVITATION_DATA_HEIGHT
-        for col_idx,val in enumerate(values,start=1):
-            cell=ws.cell(row_idx,col_idx);cell.font=font;cell.alignment=align;cell.border=border
-            cell.number_format='General'
-            if row_idx<=WIDTH_SAMPLE_ROWS+1:
-                widths[col_idx-1]=max(widths[col_idx-1],display_width(val))
-    ws.freeze_panes=INVITATION_FREEZE_PANES
-    ws.auto_filter.ref=f'A1:{get_column_letter(len(HEADERS))}{max(1,len(rows)+1)}'
-    for col_idx,w in enumerate(widths,start=1):
-        # For wrapped header columns in S:AA, keep compact readable width while allowing wrap
-        cap=20 if col_idx>=INVITATION_NEW_HEADER_START_COL and col_idx<len(HEADERS) else 54
-        ws.column_dimensions[get_column_letter(col_idx)].width=min(cap,max(10,int(w*1.1)+3))
-    wb.save(temporary);wb.close();os.replace(temporary,target)
-def invitation_row(record, city=MERCHANT, template=None):
+    """Write single-sheet 22-col invitation workbook via fast xlsxwriter (native numbers/dates, yellow S1:V1)."""
+    from fengshen_excel_fast import StyledWorkbookWriter
+
+    with StyledWorkbookWriter(Path(target)) as writer:
+        writer.write_sheet(
+            sheet_title,
+            HEADERS,
+            rows,
+            highlight_cols=set(INVITATION_HIGHLIGHT_COLS),
+            parse_dates=True,
+            autofilter=True,
+        )
+
+
+def _format_yymm(date_obj):
+    return int(date_obj.strftime('%y%m'))
+
+
+def _base_invitation_18(record, city=MERCHANT):
     gifts=record.get('itemVOList') or []
     if not isinstance(gifts,list) or any(not isinstance(g,dict) for g in gifts):raise BillCollectionError('新人礼列表结构变化')
-    rules=_ordered_rules(template)
-    times=[];statuses=[];inv_amounts=[];ee_amounts=[];paid_stages=[];missing_config_stages=[]
-    inviting_paid=Decimal('0');invited_paid=Decimal('0')
+    times=[];statuses=[]
     for idx in range(MAX_INVITE_STAGES):
         gift=gifts[idx] if idx<len(gifts) else None
         if gift is not None:
             time_text='至'.join([date_value(gift['startDate']).isoformat(),date_value(gift['endDate']).isoformat()]) if gift.get('startDate') and gift.get('endDate') else '-'
-            status_code=gift.get('inviteStatus')
-            status_text=label(status_code,GIFT_STATUS)
-            try:is_paid=int(status_code) in PAID_GIFT_STATUSES
-            except (TypeError,ValueError):is_paid=False
-            if is_paid:
-                paid_stages.append(idx+1)
-                rule=_match_rule_for_gift(gift,idx,rules)
-                inv_b=_bonus_number(rule.get('invitingBonus')) if rule else None
-                ee_b=_bonus_number(rule.get('invitedBonus')) if rule else None
-                if inv_b is None or ee_b is None:
-                    missing_config_stages.append(idx+1)
-                    inv_amounts.append(0);ee_amounts.append(0)
-                else:
-                    inviting_paid+=inv_b;invited_paid+=ee_b
-                    inv_amounts.append(_numeric_cell_value(inv_b))
-                    ee_amounts.append(_numeric_cell_value(ee_b))
-            else:
-                inv_amounts.append(0);ee_amounts.append(0)
-            times.append(time_text);statuses.append(status_text)
+            statuses.append(label(gift.get('inviteStatus'),GIFT_STATUS))
+            times.append(time_text)
         else:
             times.append('-');statuses.append('-')
-            inv_amounts.append(0);ee_amounts.append(0)
-    if paid_stages:
-        remark=f"第{'、'.join(str(s) for s in paid_stages)}期达标"
-        if missing_config_stages:
-            remark+=f"（第{'、'.join(str(s) for s in missing_config_stages)}期拉新配置缺失）"
-    else:
-        remark='无达标'
     return [city,number(record['templateId']),identifier(record.get('invitingParticipantId')),
             record.get('invitingParticipantName') or '',identifier(record.get('invitedParticipantId')),
             clean_invited_name(record.get('invitedName')),
             record.get('teamName') or '',record.get('entryTeamName') or '-',
             label(record.get('inviteStatus'),INVITE_STATUS),display_time(record.get('inviteDate')),
             display_time(record.get('entryDate')),label(record.get('entryStatus'),ENTRY_STATUS),
-            *times,*statuses,*inv_amounts,*ee_amounts,
-            _numeric_cell_value(inviting_paid),_numeric_cell_value(invited_paid),remark]
+            *times,*statuses]
+
+
+def invitation_rows_for_record(record, city=MERCHANT, template=None, *, target_months=None):
+    """Build 22-col invitation row(s) split by T+2 settlement month (`YYMM`).
+
+    - `target_months=None` (全部月份): splits paid stages by settlement month (`endDate+2d -> YYMM`), 1 row per month;
+      unqualified records emit 1 row with S-V blank (`''`).
+    - `target_months={'2026-12'}` (按月筛选): emits matching month row(s); records without a stage in `target_months`
+      emit 1 row with S-V blank (`''`).
+    """
+    base=_base_invitation_18(record,city=city)
+    gifts=record.get('itemVOList') or []
+    rules=_ordered_rules(template)
+    by_month={}  # 'YYYY-MM' -> {'yymm': int, 'stages': list[int], 'inv': Decimal, 'ee': Decimal, 'missing': list[int]}
+    for idx in range(MAX_INVITE_STAGES):
+        gift=gifts[idx] if idx<len(gifts) else None
+        if gift is None:continue
+        try:is_paid=int(gift.get('inviteStatus')) in PAID_GIFT_STATUSES
+        except (TypeError,ValueError):is_paid=False
+        if not is_paid:continue
+        end_raw=gift.get('endDate')
+        if not end_raw:continue
+        settle_d=date_value(end_raw)+dt.timedelta(days=INVITE_SETTLEMENT_LAG_DAYS)
+        ym=settle_d.strftime('%Y-%m')
+        if target_months is not None and ym not in target_months:
+            continue
+        bucket=by_month.setdefault(ym,{'yymm':_format_yymm(settle_d),'stages':[],'inv':Decimal('0'),'ee':Decimal('0'),'missing':[]})
+        bucket['stages'].append(idx+1)
+        rule=_match_rule_for_gift(gift,idx,rules)
+        inv_b=_bonus_number(rule.get('invitingBonus')) if rule else None
+        ee_b=_bonus_number(rule.get('invitedBonus')) if rule else None
+        if inv_b is None or ee_b is None:
+            bucket['missing'].append(idx+1)
+        else:
+            bucket['inv']+=inv_b;bucket['ee']+=ee_b
+    if not by_month:
+        return [[*base,'','','','']]
+    out=[]
+    for ym in sorted(by_month.keys()):
+        b=by_month[ym]
+        stage_text=f"第{'、'.join(str(s) for s in b['stages'])}期"
+        if b['missing']:
+            stage_text+=f"（第{'、'.join(str(s) for s in b['missing'])}期配置缺失）"
+        out.append([*base,b['yymm'],stage_text,_numeric_cell_value(b['inv']),_numeric_cell_value(b['ee'])])
+    return out
+
+
+def invitation_row(record, city=MERCHANT, template=None):
+    """Single-row helper (returns first 22-col row for record; A-R are always complete)."""
+    return invitation_rows_for_record(record,city=city,template=template)[0]
 def segments(start,end,gray_dates=(),days=7):
     first,last=dt.date.fromisoformat(start),dt.date.fromisoformat(end);breaks={date_value(d) for d in gray_dates};result=[]
     while first<=last:
@@ -274,7 +284,8 @@ def _source_tables(path,folder):
             with zipfile.ZipFile(path) as zcheck:
                 for zn in zcheck.namelist():
                     if zn.startswith('xl/worksheets/') and zn.endswith('.xml'):
-                        if b'<f' in zcheck.read(zn):
+                        zdata = zcheck.read(zn)
+                        if b'<f>' in zdata or b'<f ' in zdata:
                             has_formula_tag = True
                             break
         except Exception:
@@ -321,10 +332,115 @@ def hours_value(value):
     return round(int(hours)+int(minutes)/60,2)
 
 
+def _can_parallel_invite_http(client):
+    try:
+        import requests as _req
+        return isinstance(getattr(client, 'session', None), _req.Session)
+    except Exception:
+        return False
+
+
+def _parallel_invite_get_json(client, url, params_list, *, max_workers=10):
+    """Concurrent read-only GET helper for zapdos.ele.me invite endpoints (thread-local cloned sessions)."""
+    if not params_list:
+        return []
+    if len(params_list) == 1 or not _can_parallel_invite_http(client):
+        return [client.request_json('GET', url, params=p) for p in params_list]
+    import requests as _req
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from requests.adapters import HTTPAdapter
+
+    base_cookies = client.session.cookies
+    headers = {
+        'Accept': 'application/json',
+        'Origin': 'https://aero-rush.ele.me',
+        'Referer': 'https://aero-rush.ele.me/team-invite/index.html',
+    }
+    timeout = getattr(client, 'timeout', (10, 30))
+    local = threading.local()
+    sessions = []
+    lock = threading.Lock()
+
+    def _get_session():
+        s = getattr(local, 'session', None)
+        if s is None:
+            s = _req.Session()
+            adapter = HTTPAdapter(pool_connections=max_workers + 2, pool_maxsize=max_workers + 2)
+            s.mount('https://', adapter)
+            s.cookies.update(base_cookies)
+            local.session = s
+            with lock:
+                sessions.append(s)
+        return s
+
+    def _fetch_one(params):
+        client.checkpoint()
+        sess = _get_session()
+        last_err = None
+        for attempt in range(3):
+            try:
+                resp = sess.get(url, params=params, headers=headers, timeout=timeout, allow_redirects=False)
+                if resp.status_code == 429:
+                    client.cancelled.wait(2 ** (attempt + 1))
+                    client.checkpoint()
+                    continue
+                if resp.status_code == 200:
+                    return resp.json()
+                # Fall back to main client for auth refresh or detailed error reporting
+                return client.request_json('GET', url, params=params)
+            except Exception as exc:
+                last_err = exc
+                if attempt == 2:
+                    return client.request_json('GET', url, params=params)
+        if last_err:
+            raise last_err
+        return client.request_json('GET', url, params=params)
+
+    try:
+        with ThreadPoolExecutor(max_workers=min(max_workers, len(params_list)), thread_name_prefix='fs-inv') as pool:
+            return list(pool.map(_fetch_one, params_list))
+    finally:
+        for s in sessions:
+            try:
+                s.close()
+            except Exception:
+                pass
+
+
+def fetch_templates_concurrent(client, template_ids, *, shared_cache=None, max_workers=10):
+    """Fetch INVITE_TEMPLATES concurrently (up to 10 workers), reusing shared_cache across cities."""
+    cache = shared_cache if shared_cache is not None else {}
+    missing = sorted({str(t).strip() for t in template_ids if str(t or '').strip().isdigit()} - set(cache.keys()))
+    if not missing:
+        return cache
+    params_list = [{'activityType': 26, 'templateId': int(tid), 'pageNum': 1, 'pageSize': 20} for tid in missing]
+    try:
+        resps = _parallel_invite_get_json(client, INVITE_TEMPLATES, params_list, max_workers=max_workers)
+    except Exception:
+        resps = []
+        for p in params_list:
+            try:
+                resps.append(client.request_json('GET', INVITE_TEMPLATES, params=p))
+            except Exception:
+                resps.append(None)
+    for tid, resp in zip(missing, resps):
+        matched = None
+        values = (resp.get('data') or {}).get('value') if isinstance(resp, dict) else None
+        if isinstance(values, list):
+            matched = next((item for item in values if isinstance(item, dict) and str(item.get('templateId')) == tid), None)
+            if matched is None and values and isinstance(values[0], dict):
+                matched = values[0]
+        cache[tid] = matched
+    return cache
+
+
 class MerchantCollector:
-    def __init__(self,client,log=lambda value:None,crypt=dpapi):self.client=client;self.log=log;self.crypt=crypt
+    def __init__(self,client,log=lambda value:None,crypt=dpapi,shared_templates=None):
+        self.client=client;self.log=log;self.crypt=crypt
+        self.shared_templates=shared_templates if shared_templates is not None else {}
     def _check(self,scope):self.client.checkpoint();self.client.assert_city(scope['agency_id'])
-    def collect(self,kind,raw,start,end,resume=None,*,city=MERCHANT,agency_id=None):
+    def collect(self,kind,raw,start,end,resume=None,*,city=MERCHANT,agency_id=None,all_months=True,months=None):
         if kind not in KINDS:raise BillCollectionError('商家资料类型无效')
         raw=Path(raw);raw.mkdir(parents=True,exist_ok=True)
         if resume:
@@ -336,6 +452,10 @@ class MerchantCollector:
         if city!=MERCHANT:
             target=number(agency_id);self.client.select_city(target)
         identity=self.client.identity();agency=number(identity['agencyId']);scope={'kind':kind,'agency_id':agency,'start':start,'end':end}
+        if kind==INVITATIONS:
+            scope['all_months']=bool(all_months)
+            if not all_months and months:
+                scope['months']=list(months)
         if city!=MERCHANT:
             if agency!=target:raise BillCollectionError('当前风神商家与所选城市不一致，未提交导出')
             scope['city']=city
@@ -362,28 +482,21 @@ class MerchantCollector:
         ids=[key for key in visible_ids if key in current]
         if not ids:raise BillCollectionError('没有可核实属于当前商家的邀请站点，未扩大至其他商家')
         params={'activityType':26,'stationIds':json.dumps([int(v) for v in ids],separators=(',',':')),'pageSize':20}
-        def page(n):
-            data=self.client.request_json('GET',INVITE_QUERY,params={**params,'pageNum':n}).get('data')
+        def _validate_page(resp):
+            data=resp.get('data') if isinstance(resp,dict) else None
             if not isinstance(data,dict) or type(data.get('totalItems')) is not int or not isinstance(data.get('value'),list) or not 0<=data['totalItems']<=1000000:raise BillCollectionError('邀请记录分页结构变化')
             return data
-        first=page(1);total=first['totalItems'];count=0;pages=set();explicit=set();output=raw/'result.xlsx'
-        city=scope.get('city',MERCHANT);collected_rows=[];templates={};missing_templates=set()
-        def fetch_template(tid):
-            if tid in templates:return templates[tid]
-            try:
-                resp=self.client.request_json('GET',INVITE_TEMPLATES,params={'activityType':26,'templateId':int(tid),'pageNum':1,'pageSize':20})
-                values=(resp.get('data') or {}).get('value') if isinstance(resp,dict) else None
-                matched=None
-                if isinstance(values,list):
-                    matched=next((item for item in values if isinstance(item,dict) and str(item.get('templateId'))==tid),None)
-                    if matched is None and values and isinstance(values[0],dict):matched=values[0]
-                templates[tid]=matched
-                if matched is None:missing_templates.add(tid)
-                return matched
-            except Exception:
-                templates[tid]=None;missing_templates.add(tid);return None
-        for n in range(1,max(1,(total+19)//20)+1):
-            self.client.checkpoint();data=first if n==1 else page(n);rows=data['value']
+        first=_validate_page(self.client.request_json('GET',INVITE_QUERY,params={**params,'pageNum':1}))
+        total=first['totalItems'];total_pages=max(1,(total+19)//20)
+        page_datas=[first]
+        if total_pages>1:
+            rest_params=[{**params,'pageNum':n} for n in range(2,total_pages+1)]
+            rest_resps=_parallel_invite_get_json(self.client,INVITE_QUERY,rest_params,max_workers=10)
+            for resp in rest_resps:
+                page_datas.append(_validate_page(resp))
+        count=0;pages=set();explicit=set();raw_records=[]
+        for n,data in enumerate(page_datas,start=1):
+            self.client.checkpoint();rows=data['value']
             if data['totalItems']!=total or len(rows)!=min(20,max(0,total-count)):raise BillCollectionError('邀请记录数量或分页发生变化，请重新读取')
             signature=canonical(rows)
             if rows and signature in pages:raise BillCollectionError('邀请接口重复返回同一页，未丢弃或重复统计')
@@ -395,14 +508,24 @@ class MerchantCollector:
                     key=str(key)
                     if key in explicit:raise BillCollectionError('邀请记录跨页编号重复，未静默去重')
                     explicit.add(key)
-                tid=number(record['templateId'])
-                collected_rows.append(invitation_row(record,city,fetch_template(tid)));count+=1
-            self.log(f'[下载] 邀请记录：已读取第{n}页，共{count}/{total}条')
-        if canonical(page(1))!=canonical(first):raise BillCollectionError('采集期间邀请记录已变化，请重试全量读取')
+                raw_records.append(record);count+=1
+        self.log(f'[下载] 邀请记录：共读取 {total_pages} 页，{count}/{total} 条')
+        tids={number(rec['templateId']) for rec in raw_records}
+        fetch_templates_concurrent(self.client,tids,shared_cache=self.shared_templates,max_workers=10)
+        missing_templates={tid for tid in tids if self.shared_templates.get(tid) is None}
+        city=scope.get('city',MERCHANT)
+        all_months=scope.get('all_months',True)
+        target_months=None if all_months else set(scope.get('months') or [scope['start'][:7]])
+        collected_rows=[]
+        for record in raw_records:
+            tid=number(record['templateId'])
+            collected_rows.extend(invitation_rows_for_record(record,city,self.shared_templates.get(tid),target_months=target_months))
+        if canonical(_validate_page(self.client.request_json('GET',INVITE_QUERY,params={**params,'pageNum':1})))!=canonical(first):raise BillCollectionError('采集期间邀请记录已变化，请重试全量读取')
         self._check(scope)
         if sorted(number(v['id']) for v in self.client.request_json('GET',INVITE_TEAMS)['data'])!=sorted(visible_ids) or merchant_teams(self.client.request_json('POST',TEAMS_URL,body={}),scope['agency_id'])!=current:raise BillCollectionError('采集期间站点权限或商家归属已变化')
+        output=raw/'result.xlsx'
         write_invitation_workbook(output,collected_rows,sheet_title='邀请记录')
-        atomic_json(raw/'result.json',{'rows':count,'bytes':output.stat().st_size,'sha256':checksum(output),'scope':scope,'pages':max(1,(total+19)//20),'missing_templates':sorted(missing_templates)})
+        atomic_json(raw/'result.json',{'rows':len(collected_rows),'source_records':count,'bytes':output.stat().st_size,'sha256':checksum(output),'scope':scope,'pages':total_pages,'missing_templates':sorted(missing_templates)})
         return output
     def attendance(self,raw,scope):
         teams=merchant_teams(self.client.request_json('POST',TEAMS_URL,body={}),scope['agency_id']);ids=sorted(teams,key=int)
