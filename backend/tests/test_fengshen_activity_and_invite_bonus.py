@@ -11,6 +11,8 @@ from fengshen_activity_board import (
 )
 from fengshen_activity_trace import (
     MONTHLY_INVITATION_HEADERS,
+    _compute_remaining_deficits,
+    _read_monthly_bill_riders,
     _write_activity_sheets_into_workbook,
     append_activity_income_trace_sheet,
     build_monthly_activity_sheets,
@@ -202,7 +204,7 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
         self.assertEqual(len(inv_rows), 2)
         self.assertEqual([r[5] for r in inv_rows], ["当月新人", "月末延迟新人"])
         self.assertEqual(inv_rows[1][18:20], [0, 1])  # 老骑手999不在本月账单(0), 新人200在本月账单(1) -> sum == 账单总额!
-        self.assertEqual(inv_rows[1][20], "上月末第1期延迟入账（仅新人本期入账）｜账单一致")
+        self.assertEqual(inv_rows[1][20], "上月末第1期T+2入账（仅新人本期入账）｜账单一致")
         # Verify S1:U1 light blue header fill (#FFBDD7EE) when written to workbook
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "ub.xlsx"
@@ -302,6 +304,126 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
         unm_rows = sheets["未匹配活动收入"][1]
         self.assertEqual(len(unm_rows), 1)
         self.assertEqual(unm_rows[0][2], "999000111")
+
+    def test_universal_t2_excludes_next_month_and_handles_midnight_boundary_and_long(self):
+        from decimal import Decimal
+        # Month 2026-12:
+        # - end=2026-11-29 (+2d=12-01) -> Dec Tier-1
+        # - end=2026-12-29 (+2d=12-31) -> Midnight boundary (deficit-driven: only ee=200 has deficit 1, er=100 already 0)
+        # - end=2026-12-30 (+2d=01-01) & end=2026-12-31 (+2d=01-02) -> MUST NOT enter Dec!
+        # - Long activity ending 2026-11-29 (+2d=12-01) -> Dec!
+        target_riders = {
+            "100": {"rider_id": "100", "rider_name": "李金鹏", "station": "S1", "cycle": "2026-12", "bill_amount": Decimal("1")},
+            "200": {"rider_id": "200", "rider_name": "张壮壮", "station": "S1", "cycle": "2026-12", "bill_amount": Decimal("2")},
+            "300": {"rider_id": "300", "rider_name": "长线骑手", "station": "S1", "cycle": "2026-12", "bill_amount": Decimal("120")},
+        }
+        team_records = [
+            {
+                "templateId": 1, "invitingParticipantId": 100, "invitingParticipantName": "李金鹏",
+                "invitedParticipantId": 200, "invitedName": "张壮壮", "inviteStatus": 2, "entryStatus": 1,
+                "itemVOList": [
+                    {"startDate": "2026-10-31", "endDate": "2026-11-29", "inviteStatus": 10},
+                    {"startDate": "2026-10-31", "endDate": "2026-12-29", "inviteStatus": 10},
+                ],
+            },
+            {
+                # Ends 2026-12-31 -> settles 2027-01-02 -> MUST NOT enter Dec!
+                "templateId": 1, "invitingParticipantId": 100, "invitingParticipantName": "李金鹏",
+                "invitedParticipantId": 999, "invitedName": "跨年新人", "inviteStatus": 2, "entryStatus": 1,
+                "itemVOList": [{"startDate": "2026-12-02", "endDate": "2026-12-31", "inviteStatus": 10}],
+            },
+        ]
+        tpls = {"1": {"templateId": 1, "rules": [
+            {"grade": 1, "effectiveDays": 30, "invitingBonus": 1, "invitedBonus": 1},
+            {"grade": 2, "effectiveDays": 60, "invitingBonus": 1, "invitedBonus": 1},
+        ]}}
+        long_rows = [
+            {
+                "运力线骑手id": "300", "平台骑手id": "300", "代理商id": "31029692",
+                "活动名称": "11月末长线", "活动开始日期": "2026-11-01", "活动结束日期": "2026-11-29",
+                "是否达标": "是", "总奖励": "120",
+            },
+            {
+                # Other agency_id -> MUST be filtered out!
+                "运力线骑手id": "300", "平台骑手id": "300", "代理商id": "99999999",
+                "活动名称": "外城长线", "活动开始日期": "2026-11-01", "活动结束日期": "2026-11-29",
+                "是否达标": "是", "总奖励": "500",
+            },
+        ]
+        sheets = build_monthly_activity_sheets(
+            city="北京", month="2026-12", target_riders=target_riders, rider_names={},
+            short_board_rows=[], long_board_rows=long_rows,
+            team_invite_records=team_records, team_invite_templates=tpls, agency_id="31029692",
+        )
+        self.assertEqual(set(sheets.keys()), {"邀请记录", "长线活动明细"})
+        inv_rows = sheets["邀请记录"][1]
+        self.assertEqual(len(inv_rows), 1)
+        self.assertEqual(inv_rows[0][18:20], [1, 2])
+        self.assertIn("账单一致", inv_rows[0][20])
+        self.assertEqual(len(sheets["长线活动明细"][1]), 1)
+        self.assertEqual(_compute_remaining_deficits(target_riders, sheets), {})
+
+    def test_board_exact_effective_days_and_short_plus_invite_deficit_trigger(self):
+        from decimal import Decimal
+        # Simulates Shanghai 60-day single-stage + Shenzhen short(38) + invite(700) = 738 + multi-station bill sum
+        target_riders = {
+            "1083800407": {"rider_id": "1083800407", "rider_name": "王美丽", "station": "万镇路", "cycle": "2026-11", "bill_amount": Decimal("940")},
+            "1146110074": {"rider_id": "1146110074", "rider_name": "朱世玉", "station": "万镇路", "cycle": "2026-11", "bill_amount": Decimal("2820")},
+            "1136540181": {"rider_id": "1136540181", "rider_name": "潘烊烊", "station": "新沙站", "cycle": "2026-11", "bill_amount": Decimal("738")},
+        }
+        short_rows = [{
+            "courier_id": "1136540181", "代理商id": "31030116", "bonus": "38", "是否直连活动": "非直连",
+            "start_date": "2026-11-08", "end_date": "2026-11-08", "latest_clear_date": "2026-11-10",
+        }]
+        # Step 1 without invite_board_rows: _compute_remaining_deficits MUST detect 潘烊烊's +700 deficit even though he matched short!
+        s1 = build_monthly_activity_sheets(
+            city="上海", month="2026-11", target_riders=target_riders, rider_names={},
+            short_board_rows=short_rows, long_board_rows=[], agency_id="31030116",
+        )
+        defs = _compute_remaining_deficits(target_riders, s1)
+        self.assertEqual(defs, {"1083800407": Decimal("940"), "1146110074": Decimal("2820"), "1136540181": Decimal("700")})
+
+        # Step 2 with invite_board_rows + exact template effectiveDays=60 and 30/60/90
+        tpls = {
+            "2039372": {"templateId": 2039372, "rules": [{"grade": 1, "effectiveDays": 60, "invitingBonus": 940, "invitedBonus": 2820}]},
+            "2111932": {"templateId": 2111932, "rules": [
+                {"grade": 1, "effectiveDays": 30, "invitingBonus": 970, "invitedBonus": 523},
+                {"grade": 2, "effectiveDays": 60, "invitingBonus": 0, "invitedBonus": 523},
+                {"grade": 3, "effectiveDays": 90, "invitingBonus": 0, "invitedBonus": 700},
+            ]},
+        }
+        invite_board_rows = [
+            {"邀请活动id": "2039372", "邀请状态": "奖励已发放，待到账", "邀请时间": "20260826", "任务活动id": "115242361",
+             "邀请人骑手id": "1083800407", "被邀请人骑手id": "1146110074", "老人奖励总奖励金额": "940", "新人获得总奖励金额": "2820"},
+            {"邀请活动id": "2111932", "邀请状态": "奖励已发放，待到账", "邀请时间": "20260820", "任务活动id": "115616236",
+             "邀请人骑手id": "1134008694", "被邀请人骑手id": "1136540181", "老人奖励总奖励金额": "970", "新人获得总奖励金额": "523"},
+            {"邀请活动id": "2111932", "邀请状态": "奖励已发放，待到账", "邀请时间": "20260820", "任务活动id": "115616237",
+             "邀请人骑手id": "1134008694", "被邀请人骑手id": "1136540181", "老人奖励总奖励金额": "0", "新人获得总奖励金额": "523"},
+            {"邀请活动id": "2111932", "邀请状态": "奖励已发放，待到账", "邀请时间": "20260820", "任务活动id": "115616238",
+             "邀请人骑手id": "1134008694", "被邀请人骑手id": "1136540181", "老人奖励总奖励金额": "0", "新人获得总奖励金额": "700"},
+        ]
+        s2 = build_monthly_activity_sheets(
+            city="上海", month="2026-11", target_riders=target_riders, rider_names={},
+            short_board_rows=short_rows, long_board_rows=[],
+            team_invite_templates=tpls, invite_board_rows=invite_board_rows, agency_id="31030116",
+        )
+        self.assertEqual(_compute_remaining_deficits(target_riders, s2), {})
+        self.assertNotIn("未匹配活动收入", s2)
+        self.assertEqual(len(s2["邀请记录"][1]), 2)
+
+    def test_read_monthly_bill_riders_accumulates_cross_station_rows(self):
+        from decimal import Decimal
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "multi_station.xlsx"
+            wb = Workbook()
+            ws = wb.active
+            ws.append(["骑手ID", "骑手姓名", "骑手所属站点名称", "账单周期", "活动收入"])
+            ws.append(["1001", "跨站骑手", "A站", "2026-11", 10])
+            ws.append(["1001", "跨站骑手", "B站", "2026-11", 25])
+            wb.save(p); wb.close()
+            riders, _ = _read_monthly_bill_riders(p)
+            self.assertEqual(riders["1001"]["bill_amount"], Decimal("35"))
+            self.assertEqual(riders["1001"]["station"], "A站 / B站")
 
     def test_append_sheets_writes_standard_format_and_degrades_gracefully(self):
         with tempfile.TemporaryDirectory() as tmp:

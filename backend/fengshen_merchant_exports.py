@@ -153,8 +153,8 @@ def write_invitation_workbook(target, rows, sheet_title='邀请记录'):
     ws.auto_filter.ref=f'A1:{get_column_letter(len(HEADERS))}{max(1,len(rows)+1)}'
     for col_idx,w in enumerate(widths,start=1):
         # For wrapped header columns in S:AA, keep compact readable width while allowing wrap
-        cap=18 if col_idx>=INVITATION_NEW_HEADER_START_COL and col_idx<len(HEADERS) else 48
-        ws.column_dimensions[get_column_letter(col_idx)].width=min(cap,max(10,w+2))
+        cap=20 if col_idx>=INVITATION_NEW_HEADER_START_COL and col_idx<len(HEADERS) else 54
+        ws.column_dimensions[get_column_letter(col_idx)].width=min(cap,max(10,int(w*1.1)+3))
     wb.save(temporary);wb.close();os.replace(temporary,target)
 def invitation_row(record, city=MERCHANT, template=None):
     gifts=record.get('itemVOList') or []
