@@ -1058,8 +1058,45 @@ def _trace_sheets_for_riders(
             log(f"[活动明细] {city} 拉新实时接口读取失败：{invite_exc}")
 
         if cache is not None:
-            short_board_rows = cache.fetch_short(client, str(agency_id), short_query_start, query_end, log)
-            long_board_rows = cache.fetch_long(client, str(agency_id), long_query_start, query_end, log)
+            import requests as _requests
+            from concurrent.futures import ThreadPoolExecutor
+
+            short_key = (short_query_start, query_end)
+            long_key = (str(agency_id), long_query_start, query_end)
+            both_cold = (
+                short_key not in cache.short_cache
+                and long_key not in cache.long_cache
+                and isinstance(getattr(client, "session", None), _requests.Session)
+                and callable(getattr(client, "clone_read_only_client", None))
+            )
+            if both_cold:
+                board = cache.get_board_client(client, log)
+                ctx = board._ensure_context()
+                from fengshen_activity_board import QuarkActivityBoardClient
+
+                def _fetch_board_cloned(table_key: str, s_date: str, e_date: str):
+                    cloned = client.clone_read_only_client()
+                    try:
+                        b = QuarkActivityBoardClient(cloned, log=log)
+                        b._ctx = ctx
+                        _, rows = b.fetch_table(
+                            table_key, agency_id=str(agency_id), start_date=s_date, end_date=e_date
+                        )
+                        return rows
+                    finally:
+                        cloned.close()
+
+                with ThreadPoolExecutor(max_workers=2, thread_name_prefix="fs-act-board") as pool:
+                    f_short = pool.submit(_fetch_board_cloned, "short", short_query_start, query_end)
+                    f_long = pool.submit(_fetch_board_cloned, "long", long_query_start, query_end)
+                    short_board_rows = f_short.result()
+                    long_board_rows = f_long.result()
+                with cache._lock:
+                    cache.short_cache[short_key] = short_board_rows
+                    cache.long_cache[long_key] = long_board_rows
+            else:
+                short_board_rows = cache.fetch_short(client, str(agency_id), short_query_start, query_end, log)
+                long_board_rows = cache.fetch_long(client, str(agency_id), long_query_start, query_end, log)
         else:
             from fengshen_activity_board import QuarkActivityBoardClient
 

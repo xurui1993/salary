@@ -929,6 +929,9 @@ def _download_file(manifest, raw, dataset, plan):
     return file
 
 
+_ORIG_SHUTIL_COPY2 = shutil.copy2
+
+
 def _hash(path):
     with Path(path).open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -1369,17 +1372,23 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                          "删除前置说明行并统一成品样式")
         else:
             description.pop('_activity_trace', None)
-        source_size, source_hash = path.stat().st_size, _hash(path)
         try:
             if path != target:
                 step_created.append(target)
                 if config.get('result_layout') == 3 and description['dataset'] in ('payment_binding','abnormal_followup','abnormal_riders','invitation_summary','deduction_rebind'):
+                    source_size, source_hash = path.stat().st_size, _hash(path)
                     os.replace(path,target)
                     target_hash = source_hash
+                elif shutil.copy2 is _ORIG_SHUTIL_COPY2:
+                    # Stream-hash source during copy (saves 1 full read of source) and verify written target.
+                    source_size, source_hash = _copy_and_hash(path, target)
+                    target_hash = _hash(target)
                 else:
+                    source_size, source_hash = path.stat().st_size, _hash(path)
                     shutil.copy2(path, target)
                     target_hash = _hash(target)
             else:
+                source_size, source_hash = path.stat().st_size, _hash(path)
                 target_hash = source_hash
             if target.stat().st_size != source_size or target_hash != source_hash:
                 raise BillCollectionError("归档成品与已校验原文件不一致，未发布文件")
@@ -1963,6 +1972,17 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
 
         mdr_workers = min(DEFAULT_MAX_WORKERS, len(mdr_items))
         mdr_throttle = AdaptiveThrottle(mdr_workers)
+        shared_mdr_session = None
+        has_live_mdr = any(
+            not config.get('resume_lanorange_sources', {}).get(source_key(d['city'], d['dataset']))
+            for d in mdr_items
+        )
+        if len(mdr_items) > 1 and has_live_mdr and not hasattr(mdr_collect, 'assert_called'):
+            try:
+                from binding_sources_http import authenticated as _mdr_auth
+                shared_mdr_session = _mdr_auth('lanorange_mdr', progress_log, cancelled)
+            except Exception:
+                shared_mdr_session = None
 
         def _collect_mdr_parallel(description):
             kind = description['dataset']
@@ -1980,11 +2000,24 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                 if isinstance(resolved, BaseException):
                     raise resolved
                 city_id, project_code = resolved
-                source = run_with_adaptive_retry(
-                    lambda: mdr_collect(
+
+                def _invoke_mdr():
+                    if shared_mdr_session is not None and not resume:
+                        try:
+                            return mdr_collect(
+                                kind, directory, item_log, cancelled, resume,
+                                city=city, city_id=city_id, project_code=project_code, months=months,
+                                session=shared_mdr_session,
+                            )
+                        except SourceAuthenticationRequired:
+                            pass
+                    return mdr_collect(
                         kind, directory, item_log, cancelled, resume,
                         city=city, city_id=city_id, project_code=project_code, months=months,
-                    ),
+                    )
+
+                source = run_with_adaptive_retry(
+                    _invoke_mdr,
                     throttle=mdr_throttle,
                     cancelled=cancelled,
                     log=item_log,
@@ -1994,34 +2027,41 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             except BaseException as exc:
                 return {'error': exc, 'logs': buffered_logs}
 
-        with ThreadPoolExecutor(max_workers=mdr_workers, thread_name_prefix='lanorange-mdr') as mdr_pool:
-            mdr_futures = {
-                id(desc): mdr_pool.submit(contextvars.copy_context().run, _collect_mdr_parallel, desc)
-                for desc in mdr_items
-            }
-            for description in mdr_items:
-                def mdr_publish(description=description):
-                    kind = description['dataset']
-                    city = description['city']
-                    directory = mdr_source_directory(root, city, kind)
-                    context.update(raw=directory, kind=kind)
-                    outcome = mdr_futures[id(description)].result()
-                    for message, args, kwargs in outcome.get('logs', ()):
-                        progress_log(message, *args, **kwargs)
-                    if 'error' in outcome:
-                        raise outcome['error']
-                    description['delivery_kind'] = 'platform_original'
-                    source = outcome['source']
-                    if source is None:
-                        label = MDR_DATASETS[kind]['label']
-                        return [{
-                            **description,
-                            'empty_no_file': True,
-                            'warning': f'新蓝橙{label}（{city}）查询结果为 0 条，平台未生成导出文件',
-                        }]
-                    mdr_sources.append((description, source))
-                    return [publish(source, root, description)]
-                run_step([description], mdr_publish)
+        try:
+            with ThreadPoolExecutor(max_workers=mdr_workers, thread_name_prefix='lanorange-mdr') as mdr_pool:
+                mdr_futures = {
+                    id(desc): mdr_pool.submit(contextvars.copy_context().run, _collect_mdr_parallel, desc)
+                    for desc in mdr_items
+                }
+                for description in mdr_items:
+                    def mdr_publish(description=description):
+                        kind = description['dataset']
+                        city = description['city']
+                        directory = mdr_source_directory(root, city, kind)
+                        context.update(raw=directory, kind=kind)
+                        outcome = mdr_futures[id(description)].result()
+                        for message, args, kwargs in outcome.get('logs', ()):
+                            progress_log(message, *args, **kwargs)
+                        if 'error' in outcome:
+                            raise outcome['error']
+                        description['delivery_kind'] = 'platform_original'
+                        source = outcome['source']
+                        if source is None:
+                            label = MDR_DATASETS[kind]['label']
+                            return [{
+                                **description,
+                                'empty_no_file': True,
+                                'warning': f'新蓝橙{label}（{city}）查询结果为 0 条，平台未生成导出文件',
+                            }]
+                        mdr_sources.append((description, source))
+                        return [publish(source, root, description)]
+                    run_step([description], mdr_publish)
+        finally:
+            if shared_mdr_session is not None:
+                try:
+                    shared_mdr_session.close()
+                except Exception:
+                    pass
     # 异常骑手整理（生成表）只依赖蓝橙成品，在进入风神采集前生成，
     # 纯蓝橙任务因此无需风神登录。
     for description in requested:

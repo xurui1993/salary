@@ -137,17 +137,35 @@ def _pandas_to_polars(frame):
     import polars as pl
     if frame.empty:
         return pl.DataFrame(schema={str(column): pl.Utf8 for column in frame.columns})
-    data = {}
-    for column in frame.columns:
-        values = []
-        for value in frame[column].tolist():
-            if (value is None or value is pd.NA or value is pd.NaT
-                    or (isinstance(value, float) and value != value)):
-                values.append(None)
+    try:
+        series_list = []
+        for column in frame.columns:
+            name = str(column)
+            col = frame[column]
+            kind = col.dtype.kind
+            if kind in ("i", "u", "b"):
+                series_list.append(pl.Series(name, col.to_numpy()))
+            elif kind == "f":
+                series_list.append(pl.Series(name, col.to_numpy(), nan_to_null=True))
             else:
-                values.append(value)
-        data[str(column)] = values
-    return pl.DataFrame(data, strict=False)
+                if col.notna().all():
+                    series_list.append(pl.Series(name, col.tolist(), strict=False))
+                else:
+                    cleaned = col.astype(object).where(col.notna(), None)
+                    series_list.append(pl.Series(name, cleaned.tolist(), strict=False))
+        return pl.DataFrame(series_list)
+    except Exception:
+        data = {}
+        for column in frame.columns:
+            values = []
+            for value in frame[column].tolist():
+                if (value is None or value is pd.NA or value is pd.NaT
+                        or (isinstance(value, float) and value != value)):
+                    values.append(None)
+                else:
+                    values.append(value)
+            data[str(column)] = values
+        return pl.DataFrame(data, strict=False)
 
 
 @measured("spool_write_seconds")
@@ -749,7 +767,7 @@ class OrderPipeline:
         self.jobs[future] = (label, args)
 
     def load_prepared(self):
-        # Validate all receipts now; validate each file again at its actual use.
+        # Validate all receipts once here; skip redundant second SHA-256 on immediate load.
         for ref in self.references:
             for kind, path in ref["files"].items():
                 if file_hash(path) != ref["hashes"][kind]:
@@ -759,7 +777,7 @@ class OrderPipeline:
             if cancelled is not None and cancelled.is_set():
                 raise BillCollectionError("任务已取消")
         return PreparedSlices(self.references, self.include_violations, checkpoint,
-                              getattr(self, "metrics", None))
+                              getattr(self, "metrics", None), verify_hashes=False)
 
     def complete(self):
         self.metrics["finalize_seconds"] = time.perf_counter() - self.finalize_started

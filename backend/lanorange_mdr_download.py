@@ -6,6 +6,7 @@ import zipfile
 from pathlib import Path
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from binding_source_auth import SOURCES, SourceAuthenticationRequired
 from binding_sources_http import authenticated
@@ -16,31 +17,101 @@ from lanorange_mdr_catalog import (API_PREFIX, build_params, city_identity, data
 SOURCE = 'lanorange_mdr'
 MAX_BYTES = 512 * 1024 * 1024
 TIMEOUT = (10, 300)
+_RETRYABLE_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504})
+_RETRY_ATTEMPTS = 3
+_TRANSIENT_MSG_MARKERS = (
+    '繁忙', '超时', '限流', '频繁', '过快', '稍后再试', '稍后重试',
+    '系统异常', '服务异常', '暂不可用', 'too many requests', 'timeout',
+    'busy', 'temporarily unavailable',
+)
 
 
 def _base(path):
     return 'https://' + SOURCES[SOURCE]['host'] + API_PREFIX + path
 
 
-def _json(session, path, params, log=None):
-    response = session.get(_base(path), params=params, timeout=TIMEOUT, allow_redirects=False)
-    if response.status_code in (401, 403):
-        raise SourceAuthenticationRequired('新蓝橙登录已失效，请重新登录认证')
-    if response.status_code != 200:
-        raise BillCollectionError(f'新蓝橙查询失败（HTTP {response.status_code}）')
-    try:
-        payload = response.json()
-    except ValueError:
-        raise BillCollectionError('新蓝橙查询返回内容无法解析，请检查平台状态') from None
-    if not isinstance(payload, dict):
-        raise BillCollectionError('新蓝橙查询响应结构异常')
-    code = str(payload.get('code'))
-    if code == '401':
-        raise SourceAuthenticationRequired('新蓝橙登录已失效，请重新登录认证')
-    if code not in ('200', '0'):
-        message = str(payload.get('msg') or payload.get('message') or '查询失败')
-        raise BillCollectionError('新蓝橙查询失败：' + message[:120])
-    return payload.get('data')
+def _wait_retry(cancelled, seconds):
+    if cancelled is not None:
+        wait_fn = getattr(cancelled, 'wait', None)
+        if callable(wait_fn):
+            if wait_fn(seconds):
+                raise BillCollectionError('新蓝橙下载已取消')
+            return
+        if cancelled.is_set():
+            raise BillCollectionError('新蓝橙下载已取消')
+    time.sleep(seconds)
+    if cancelled is not None and cancelled.is_set():
+        raise BillCollectionError('新蓝橙下载已取消')
+
+
+def _is_transient_mdr_payload(code, message):
+    lower = str(message or '').lower()
+    if any(marker in lower for marker in ('暂无', '无数据', '没有数据', '无记录', '为空')):
+        return False
+    code_s = str(code or '').strip()
+    if code_s in ('408', '425', '429', '502', '503', '504'):
+        return True
+    return any(marker in lower for marker in _TRANSIENT_MSG_MARKERS)
+
+
+def clone_mdr_session(session):
+    """Create a thread-safe keep-alive Session copying headers/cookies from an authenticated MDR session."""
+    if not isinstance(session, requests.Session):
+        return session, False
+    cloned = requests.Session()
+    adapter = HTTPAdapter(pool_connections=8, pool_maxsize=8)
+    cloned.mount('https://', adapter)
+    cloned.mount('http://', adapter)
+    cloned.headers.update(session.headers)
+    for cookie in session.cookies:
+        cloned.cookies.set(cookie.name, cookie.value, domain=cookie.domain, path=cookie.path)
+    return cloned, True
+
+
+def _json(session, path, params, log=None, cancelled=None):
+    for attempt in range(_RETRY_ATTEMPTS):
+        if attempt:
+            _wait_retry(cancelled, 1.5 * attempt)
+        if cancelled is not None and cancelled.is_set():
+            raise BillCollectionError('新蓝橙下载已取消')
+        try:
+            response = session.get(_base(path), params=params, timeout=TIMEOUT, allow_redirects=False)
+        except requests.RequestException:
+            if attempt < _RETRY_ATTEMPTS - 1:
+                if log:
+                    log(f'[重试] 新蓝橙查询连接波动，正在进行第 {attempt + 2}/{_RETRY_ATTEMPTS} 次重试')
+                continue
+            raise BillCollectionError(f'新蓝橙接口连接失败或超时（已重试 {_RETRY_ATTEMPTS} 次），请检查网络后重试') from None
+        if response.status_code in (401, 403):
+            raise SourceAuthenticationRequired('新蓝橙登录已失效，请重新登录认证')
+        if response.status_code in _RETRYABLE_STATUS:
+            if attempt < _RETRY_ATTEMPTS - 1:
+                if log:
+                    log(f'[重试] 新蓝橙查询返回 HTTP {response.status_code}，正在进行第 {attempt + 2}/{_RETRY_ATTEMPTS} 次重试')
+                continue
+            raise BillCollectionError(f'新蓝橙查询失败（HTTP {response.status_code}）')
+        if response.status_code != 200:
+            raise BillCollectionError(f'新蓝橙查询失败（HTTP {response.status_code}）')
+        try:
+            payload = response.json()
+        except ValueError:
+            if attempt < _RETRY_ATTEMPTS - 1:
+                continue
+            raise BillCollectionError('新蓝橙查询返回内容无法解析，请检查平台状态') from None
+        if not isinstance(payload, dict):
+            raise BillCollectionError('新蓝橙查询响应结构异常')
+        code = str(payload.get('code'))
+        if code == '401':
+            raise SourceAuthenticationRequired('新蓝橙登录已失效，请重新登录认证')
+        if code not in ('200', '0'):
+            message = str(payload.get('msg') or payload.get('message') or '查询失败')
+            if _is_transient_mdr_payload(code, message) and attempt < _RETRY_ATTEMPTS - 1:
+                if log:
+                    log(f'[重试] 新蓝橙查询繁忙（{message[:60]}），正在进行第 {attempt + 2}/{_RETRY_ATTEMPTS} 次重试')
+                continue
+            raise BillCollectionError('新蓝橙查询失败：' + message[:120])
+        return payload.get('data')
+    raise BillCollectionError('新蓝橙查询失败，请稍后重试')
 
 
 def platform_cities(log, cancelled):
@@ -108,7 +179,7 @@ def _extract_total(page):
     return None
 
 
-def _export(session, path, params, target, cancelled):
+def _export(session, path, params, target, cancelled, log=None):
     target = Path(target)
     if target.exists():
         target.unlink()
@@ -119,14 +190,34 @@ def _export(session, path, params, target, cancelled):
                    'submission_state': 'unknown', 'transport': 'http', 'started_at': started},
                   stream, ensure_ascii=False)
     temporary = target.with_suffix(target.suffix + '.part')
+
+    class _RetryableExportError(Exception):
+        pass
+
     def _stream_download(response, method_name):
         if response.status_code in (401, 403):
             raise SourceAuthenticationRequired('新蓝橙登录已失效，请重新登录认证')
+        if response.status_code in _RETRYABLE_STATUS:
+            raise _RetryableExportError(f'HTTP {response.status_code}')
         if response.status_code != 200:
             raise BillCollectionError(f'新蓝橙导出失败（HTTP {response.status_code}）')
         content_type = str(response.headers.get('Content-Type') or '').lower()
         if 'json' in content_type or 'html' in content_type:
-            detail = response.text[:200] if 'json' in content_type else ''
+            detail = ''
+            if 'json' in content_type:
+                raw_text = response.text[:300]
+                detail = raw_text[:200]
+                try:
+                    err_json = json.loads(raw_text)
+                    if isinstance(err_json, dict):
+                        err_code = str(err_json.get('code') or '')
+                        err_msg = str(err_json.get('msg') or err_json.get('message') or '')
+                        if err_code == '401':
+                            raise SourceAuthenticationRequired('新蓝橙登录已失效，请重新登录认证')
+                        if _is_transient_mdr_payload(err_code, err_msg):
+                            raise _RetryableExportError(err_msg[:80] or f'code={err_code}')
+                except (ValueError, TypeError):
+                    pass
             raise BillCollectionError('新蓝橙导出未返回文件' + (f'：{detail}' if detail else ''))
         ext = _detect_extension(response, target.suffix or '.xlsx')
         final_target = target.with_suffix(ext)
@@ -145,26 +236,51 @@ def _export(session, path, params, target, cancelled):
                 stream.write(chunk)
         if written == 0:
             raise BillCollectionError('新蓝橙导出文件为空')
+        expected_len = str(response.headers.get('Content-Length') or '').strip()
+        if expected_len.isdigit() and written != int(expected_len):
+            raise _RetryableExportError('文件传输未完整结束')
         temporary.replace(final_target)
         atomic_json(ledger, {'source': SOURCE, 'endpoint': path, 'method': method_name, 'params': params,
                              'submission_state': 'submitted', 'bytes': written})
         return final_target
 
-    try:
-        need_post = False
-        with session.get(_base(path), params=params, stream=True, timeout=TIMEOUT,
-                         allow_redirects=False) as response:
-            if response.status_code == 405 and hasattr(session, 'post'):
-                need_post = True
-            else:
-                return _stream_download(response, 'GET')
-        if need_post:
-            with session.post(_base(path), params=params, stream=True, timeout=TIMEOUT,
-                              allow_redirects=False) as response:
-                return _stream_download(response, 'POST')
-    finally:
-        if temporary.exists():
-            temporary.unlink(missing_ok=True)
+    for attempt in range(_RETRY_ATTEMPTS):
+        if attempt:
+            _wait_retry(cancelled, 1.5 * attempt)
+        if cancelled.is_set():
+            raise BillCollectionError('新蓝橙下载已取消，提交回执已保留')
+        try:
+            need_post = False
+            with session.get(_base(path), params=params, stream=True, timeout=TIMEOUT,
+                             allow_redirects=False) as response:
+                if response.status_code == 405 and hasattr(session, 'post'):
+                    need_post = True
+                else:
+                    return _stream_download(response, 'GET')
+            if need_post:
+                with session.post(_base(path), params=params, stream=True, timeout=TIMEOUT,
+                                  allow_redirects=False) as response:
+                    return _stream_download(response, 'POST')
+        except _RetryableExportError as exc:
+            if temporary.exists():
+                temporary.unlink(missing_ok=True)
+            if attempt < _RETRY_ATTEMPTS - 1:
+                if log:
+                    log(f'[重试] 新蓝橙导出暂未完成（{exc}），正在进行第 {attempt + 2}/{_RETRY_ATTEMPTS} 次重试')
+                continue
+            raise BillCollectionError(f'新蓝橙导出失败（{exc}），请稍后重试') from None
+        except requests.RequestException:
+            if temporary.exists():
+                temporary.unlink(missing_ok=True)
+            if attempt < _RETRY_ATTEMPTS - 1:
+                if log:
+                    log(f'[重试] 新蓝橙导出连接中断，正在进行第 {attempt + 2}/{_RETRY_ATTEMPTS} 次重试')
+                continue
+            raise BillCollectionError(f'新蓝橙导出连接中断或超时（已重试 {_RETRY_ATTEMPTS} 次），请稍后重试') from None
+        finally:
+            if temporary.exists():
+                temporary.unlink(missing_ok=True)
+    raise BillCollectionError('新蓝橙导出失败，请稍后重试')
 
 
 def verify_file(path, cancelled):
@@ -196,7 +312,7 @@ def verify_file(path, cancelled):
 
 
 def collect(dataset, directory, log, cancelled, resume=None, *, city, city_id=None,
-            project_code=None, months=None):
+            project_code=None, months=None, session=None):
     meta = dataset_meta(dataset)
     label = meta['label']
     directory = Path(directory)
@@ -227,8 +343,9 @@ def collect(dataset, directory, log, cancelled, resume=None, *, city, city_id=No
     if not city_id and city not in (ALL_CITIES, '全部城市', '', None):
         city_id, project_code = resolve_city(log, cancelled, city)
     params = build_params(dataset, months=months, city_id=city_id, project_code=project_code)
-    with authenticated(SOURCE, log, cancelled) as session:
-        page = _json(session, meta['page'], params + [('pageNum', '1'), ('pageSize', '1')], log)
+
+    def _run_with_session(active_session):
+        page = _json(active_session, meta['page'], params + [('pageNum', '1'), ('pageSize', '1')], log, cancelled)
         total = _extract_total(page)
         if type(total) is not int or total < 0:
             raise BillCollectionError('新蓝橙分页总数未确认，未提交导出')
@@ -236,7 +353,7 @@ def collect(dataset, directory, log, cancelled, resume=None, *, city, city_id=No
                     {'dataset': dataset, 'endpoint': meta['page'], 'params': params, 'query_total': total})
         log(f'[下载] 新蓝橙{label}：{city}，页面总数 {total} 条')
         try:
-            target = _export(session, meta['export'], params, directory / (label + '.xlsx'), cancelled)
+            return total, _export(active_session, meta['export'], params, directory / (label + '.xlsx'), cancelled, log)
         except BillCollectionError as exc:
             if total == 0 and not cancelled.is_set() and ('未返回文件' in str(exc) or '导出文件为空' in str(exc)):
                 atomic_json(receipt_path, {
@@ -248,8 +365,21 @@ def collect(dataset, directory, log, cancelled, resume=None, *, city, city_id=No
                     'original_unchanged': True, 'payroll_executed': False,
                 })
                 log(f'[无数据] 新蓝橙{label}：{city} 页面总数 0 条，平台未生成导出文件，按无数据完成')
-                return None
+                return total, None
             raise
+
+    if session is not None:
+        cloned, owned = clone_mdr_session(session)
+        try:
+            total, target = _run_with_session(cloned)
+        finally:
+            if owned:
+                cloned.close()
+    else:
+        with authenticated(SOURCE, log, cancelled) as fresh_session:
+            total, target = _run_with_session(fresh_session)
+    if target is None:
+        return None
     verified = verify_file(target, cancelled)
     atomic_json(receipt_path, {
         'dataset': dataset, 'label': label, 'status': 'validated', 'city': city,

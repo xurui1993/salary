@@ -6,22 +6,35 @@ import xml.etree.ElementTree as ET
 from price_export_workbook import WorkbookStream,NS,text
 
 
-def letter(index):
+def _compute_letter(index):
     result='';index+=1
     while index:index,value=divmod(index-1,26);result=chr(65+value)+result
     return result
 
 
+_COL_LETTERS = tuple(_compute_letter(i) for i in range(512))
+_ROW_FLUSH_SIZE = 512
+
+
+def letter(index):
+    return _COL_LETTERS[index] if 0 <= index < len(_COL_LETTERS) else _compute_letter(index)
+
+
 def value_cell(column,row,value,style):
-    ref=f'{letter(column)}{row}';attributes=f'r="{ref}" s="{style}"'
-    if value is None:return f'<c {attributes}/>'
-    if isinstance(value,datetime):value=value.isoformat(sep=' ')
-    if isinstance(value,bool):return f'<c {attributes} t="b"><v>{int(value)}</v></c>'
-    if isinstance(value,date):value=value.isoformat()
+    col=_COL_LETTERS[column] if 0 <= column < len(_COL_LETTERS) else _compute_letter(column)
+    if value is None:return f'<c r="{col}{row}" s="{style}"/>'
+    t=type(value)
+    if t is str:return f'<c r="{col}{row}" s="{style}" t="inlineStr"><is><t xml:space="preserve">{text(value)}</t></is></c>'
+    if t is int or t is float:
+        if not math.isfinite(value):raise ValueError('来源包含非有限数字')
+        return f'<c r="{col}{row}" s="{style}"><v>{value}</v></c>'
+    if t is bool:return f'<c r="{col}{row}" s="{style}" t="b"><v>{int(value)}</v></c>'
+    if isinstance(value,datetime):return f'<c r="{col}{row}" s="{style}" t="inlineStr"><is><t xml:space="preserve">{text(value.isoformat(sep=" "))}</t></is></c>'
+    if isinstance(value,date):return f'<c r="{col}{row}" s="{style}" t="inlineStr"><is><t xml:space="preserve">{text(value.isoformat())}</t></is></c>'
     if isinstance(value,(int,float,Decimal)):
         if not math.isfinite(value):raise ValueError('来源包含非有限数字')
-        return f'<c {attributes}><v>{value}</v></c>'
-    return f'<c {attributes} t="inlineStr"><is><t xml:space="preserve">{text(value)}</t></is></c>'
+        return f'<c r="{col}{row}" s="{style}"><v>{value}</v></c>'
+    return f'<c r="{col}{row}" s="{style}" t="inlineStr"><is><t xml:space="preserve">{text(value)}</t></is></c>'
 
 
 class TabularWorkbook(WorkbookStream):
@@ -35,6 +48,7 @@ class TabularWorkbook(WorkbookStream):
         self.row_height=row_height;self.default_row_height=default_row_height
         self.show_gridlines=show_gridlines;self.auto_filter=auto_filter
         self.header_style=None;self.header_q_style=None;self.data_style=None
+        self._row_buf=[];self._col_styles=None;self._num_cols=len(self.titles)
         super().__init__(path,scope,**kwargs)
         if header_fill is not None:self.style_transform=self._build_transform()
         if not self.titles or len(self.titles)>512:raise ValueError('导出字段数量无效')
@@ -94,18 +108,30 @@ class TabularWorkbook(WorkbookStream):
         widths=(list(widths)+[20]*len(self.titles))[:len(self.titles)]
         cols='<cols>'+''.join(f'<col min="{i+1}" max="{i+1}" width="{width}" customWidth="1"/>' for i,width in enumerate(widths))+'</cols>'
         self._open(self.title if not self.names else self.title+str(len(self.names)+1),[row],cols,1)
+    def _flush_rows(self):
+        if self._row_buf and self.stream is not None:
+            self.stream.write(''.join(self._row_buf).encode('utf-8'))
+            self._row_buf.clear()
     def _close(self,columns=None,filter_start=1):
+        self._flush_rows()
         columns=columns or len(self.titles)
         filter_xml=f'<autoFilter ref="A{filter_start}:{letter(columns-1)}{self.sheet_rows}"/>' if self.auto_filter else ''
         self.stream.write(('</sheetData>'+filter_xml+'</worksheet>').encode('utf-8'));self.stream.close();self.stream=None
     def append(self,values):
-        if len(values)!=len(self.titles):raise ValueError('明细列数与表头不一致，未静默截断')
+        if len(values)!=self._num_cols:raise ValueError('明细列数与表头不一致，未静默截断')
         if self.sheet_rows>=self.row_limit:self._close();self._open_main()
         self.sheet_rows+=1;self.count+=1
         if self.row_height is None:height=''
         else:
             lines=max((str(value).count('\n')+1 for value in values if value is not None),default=1)
             height=f' ht="{min(160,max(self.row_height,18*lines))}" customHeight="1"'
-        default=self.data_style if self.data_style is not None else self.styles.get('A','0')
-        cells=''.join(value_cell(i,self.sheet_rows,value,str(self.numeric_styles.get(i,default))) for i,value in enumerate(values))
-        self.stream.write((f'<row r="{self.sheet_rows}"{height}>'+cells+'</row>').encode('utf-8'))
+        col_styles=self._col_styles
+        if col_styles is None:
+            default=self.data_style if self.data_style is not None else self.styles.get('A','0')
+            col_styles=tuple(str(self.numeric_styles.get(i,default)) for i in range(self._num_cols))
+            self._col_styles=col_styles
+        r=self.sheet_rows
+        cells=''.join(value_cell(i,r,value,col_styles[i]) for i,value in enumerate(values))
+        self._row_buf.append(f'<row r="{r}"{height}>{cells}</row>')
+        if len(self._row_buf)>=_ROW_FLUSH_SIZE:
+            self._flush_rows()

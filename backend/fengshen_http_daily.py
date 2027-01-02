@@ -4,8 +4,8 @@ import time
 from pathlib import Path
 
 from fengshen_bill import (
-    BillCollectionError, BillRequest, DAILY_CREATE_URL, DAILY_QUERY_URL,
-    DAILY_DOWNLOAD_URL, atomic_json, daily_export_scope, daily_tasks,
+    AuthenticationRequired, BillCollectionError, BillRequest, DAILY_CREATE_URL,
+    DAILY_QUERY_URL, DAILY_DOWNLOAD_URL, atomic_json, daily_export_scope, daily_tasks,
     new_daily_task, validate_bill_file,
 )
 from fengshen_http import HttpTransportError
@@ -14,6 +14,28 @@ from fengshen_http import HttpTransportError
 class DailyHttpCollector:
     def __init__(self, client, *, timeout=900, poll_interval=4, log=lambda _: None):
         self.client, self.timeout, self.poll_interval, self.log = client, timeout, poll_interval, log
+
+    def _download_and_validate_daily(self, task_id, agency_id, target):
+        """Fetch and validate a completed daily bill with retry for transient OSS lag."""
+        target = Path(target)
+        max_attempts = 3
+        for attempt in range(1, max_attempts + 1):
+            try:
+                url = self.client.daily_file_url(task_id, agency_id)
+                file = self.client.download(url, target)
+                info = validate_bill_file(file)
+                return file, info
+            except AuthenticationRequired:
+                target.unlink(missing_ok=True)
+                raise
+            except (BillCollectionError, HttpTransportError) as exc:
+                target.unlink(missing_ok=True)
+                if "已取消" in str(exc) or attempt >= max_attempts:
+                    raise
+                self.log(f"[下载] 日账单文件获取或校验未通过，正在重新获取（第 {attempt + 1}/{max_attempts} 次）")
+                if self.poll_interval >= 1.0:
+                    self.client.cancelled.wait(min(6.0, 2.0 * attempt))
+                    self.client.checkpoint()
 
     def _tasks(self, agency_id):
         return daily_tasks(self.client.request_json("GET", DAILY_QUERY_URL,
@@ -98,10 +120,9 @@ class DailyHttpCollector:
                             raise BillCollectionError("平台成功状态码与已核实协议不一致")
                         self.client.assert_city(request.agency_id)
                         phase = "downloading"
-                        url = self.client.daily_file_url(task["id"], request.agency_id)
-                        file = self.client.download(url, raw / "daily-bill.zip")
+                        file, info = self._download_and_validate_daily(
+                            task["id"], request.agency_id, raw / "daily-bill.zip")
                         phase = "validating"
-                        info = validate_bill_file(file)
                         manifest.update(status="success", files=[{"path": file.name, **info}])
                         atomic_json(path, manifest)
                         return manifest
@@ -171,10 +192,9 @@ class DailyHttpCollector:
                             raise BillCollectionError("原日账单成功状态码无效")
                         self.client.assert_city(request.agency_id)
                         phase = "downloading"
-                        url = self.client.daily_file_url(task["id"], request.agency_id)
-                        file = self.client.download(url, raw / "daily-bill.zip")
+                        file, proof = self._download_and_validate_daily(
+                            task["id"], request.agency_id, raw / "daily-bill.zip")
                         phase = "validating"
-                        proof = validate_bill_file(file)
                         manifest.update(status="success", files=[{"path": file.name, **proof}])
                         atomic_json(path, manifest)
                         return manifest

@@ -6,9 +6,46 @@ import contextvars
 import threading
 import time
 
+import requests
+
 DEFAULT_MAX_WORKERS = 3
 DEFAULT_MAX_RETRIES = 2
 BASE_BACKOFF_SECONDS = 1.5
+
+_RETRYABLE_STATUS_CODES = frozenset({408, 425, 429, 500, 502, 503, 504})
+
+_NON_RETRYABLE_ERROR_NAMES = frozenset({
+    'AuthenticationRequired',
+    'SourceAuthenticationRequired',
+    'SessionExpired',
+    'DownloadCancelled',
+    'CancelledError',
+    'CaptchaRequired',
+    'AuthChallengeRequired',
+    'KeyboardInterrupt',
+    'SystemExit',
+})
+
+_NON_RETRYABLE_MESSAGE_MARKERS = (
+    '登录',
+    '扫码',
+    '认证',
+    '未授权',
+    '账单权限',
+    '无权限',
+    '已取消',
+    '同名归档文件已存在',
+    '目标文件已存在',
+)
+
+_TRANSIENT_REQUEST_EXCEPTIONS = (
+    requests.exceptions.Timeout,
+    requests.exceptions.ConnectionError,
+    requests.exceptions.ChunkedEncodingError,
+    requests.exceptions.ContentDecodingError,
+    requests.exceptions.SSLError,
+    requests.exceptions.ProxyError,
+)
 
 _RATE_LIMIT_MARKERS = (
     '429',
@@ -18,26 +55,57 @@ _RATE_LIMIT_MARKERS = (
     '频繁',
     '过快',
     '稍后再试',
+    '稍后重试',
+    'http 408',
+    'http 425',
+    'http 500',
+    'http 502',
+    'http 503',
+    'http 504',
     '502',
     '503',
     '504',
+    'bad gateway',
+    'service unavailable',
+    'gateway timeout',
     'timed out',
     'timeout',
     '超时',
     'connection reset',
+    'connection aborted',
+    'remote end closed',
+    'remotedisconnected',
+    'broken pipe',
+    'eof occurred',
     'temporarily unavailable',
+    '连接失败',
+    '连接中断',
+    '传输中断',
+    '系统繁忙',
+    '系统异常',
+    '服务繁忙',
+    '服务异常',
+    '服务暂不可用',
+    '暂时不可用',
+    '网络异常',
 )
 
 
 def is_rate_limit_or_transient(exc: BaseException) -> bool:
     """判断异常是否属于平台限流或可重试的瞬态网络/网关错误。"""
+    if type(exc).__name__ in _NON_RETRYABLE_ERROR_NAMES:
+        return False
+    if isinstance(exc, _TRANSIENT_REQUEST_EXCEPTIONS):
+        return True
     status = getattr(exc, 'status_code', None)
-    if status in (429, 502, 503, 504):
+    if status in _RETRYABLE_STATUS_CODES:
         return True
     resp = getattr(exc, 'response', None)
-    if resp is not None and getattr(resp, 'status_code', None) in (429, 502, 503, 504):
+    if resp is not None and getattr(resp, 'status_code', None) in _RETRYABLE_STATUS_CODES:
         return True
     msg = str(exc).lower()
+    if any(marker in msg for marker in _NON_RETRYABLE_MESSAGE_MARKERS):
+        return False
     return any(marker in msg for marker in _RATE_LIMIT_MARKERS)
 
 

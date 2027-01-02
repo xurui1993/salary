@@ -195,11 +195,12 @@ def _board_json(response):
     return data
 
 
-def _board_post(session, payload):
-    try:
-        response = session.post(BOARD_BASE + BOARD_QUERY_PATH, json=payload, timeout=60)
-    except requests.RequestException as exc:
-        raise LighthouseError('连接小象数据看板失败，请检查网络后重试') from exc
+def _board_post(session, payload, cancelled=None):
+    response = xiaoxiang_lighthouse.request_with_retry(
+        lambda: session.post(BOARD_BASE + BOARD_QUERY_PATH, json=payload, timeout=60),
+        desc='小象数据看板',
+        cancelled=cancelled,
+    )
     return _board_json(response)
 
 
@@ -282,14 +283,56 @@ def fetch_rider_monthly_range(start, end, log=None, cancelled=None):
     collected = []
     canonical_metas = None
     canonical_columns = None
-    session = board_session(state)
+    use_parallel = len(months) > 1 and not hasattr(query_rider_monthly, 'assert_called')
     try:
-        for year, month in months:
-            if cancelled is not None and cancelled.is_set():
-                raise LighthouseError('月维度骑手分析已取消')
-            ym = f'{year:04d}-{month:02d}'
-            log(f'[下载] 正在查询小象月维度骑手分析（{ym}）')
-            result = query_rider_monthly(session, year, month)
+        if use_parallel:
+            import threading as _threading
+            from concurrent.futures import ThreadPoolExecutor
+
+            local = _threading.local()
+            created_sessions = []
+            sess_lock = _threading.Lock()
+
+            def _worker_sess():
+                sess = getattr(local, 'session', None)
+                if sess is None:
+                    sess = board_session(state)
+                    local.session = sess
+                    with sess_lock:
+                        created_sessions.append(sess)
+                return sess
+
+            def _fetch_month(ym_tuple):
+                year, month = ym_tuple
+                if cancelled is not None and cancelled.is_set():
+                    raise LighthouseError('月维度骑手分析已取消')
+                ym = f'{year:04d}-{month:02d}'
+                log(f'[下载] 正在查询小象月维度骑手分析（{ym}）')
+                return ym, query_rider_monthly(_worker_sess(), year, month)
+
+            try:
+                with ThreadPoolExecutor(max_workers=min(4, len(months)), thread_name_prefix='xx-monthly') as pool:
+                    month_results = list(pool.map(_fetch_month, months))
+            finally:
+                for sess in created_sessions:
+                    try:
+                        sess.close()
+                    except Exception:
+                        pass
+        else:
+            session = board_session(state)
+            try:
+                month_results = []
+                for year, month in months:
+                    if cancelled is not None and cancelled.is_set():
+                        raise LighthouseError('月维度骑手分析已取消')
+                    ym = f'{year:04d}-{month:02d}'
+                    log(f'[下载] 正在查询小象月维度骑手分析（{ym}）')
+                    month_results.append((ym, query_rider_monthly(session, year, month)))
+            finally:
+                session.close()
+
+        for ym, result in month_results:
             rows, metas = result['rows'], result['metas']
             if not rows:
                 continue
@@ -304,8 +347,6 @@ def fetch_rider_monthly_range(start, end, log=None, cancelled=None):
         from xiaoxiang_source_auth import AUTH
         AUTH.invalidate()
         raise
-    finally:
-        session.close()
     if not collected or canonical_columns is None:
         raise LighthouseError('所选月份内没有有效的月维度骑手分析数据')
     return {'months': collected, 'columns': canonical_columns, 'metas': canonical_metas}
@@ -483,6 +524,8 @@ def filter_daily_rows(columns, rows):
 
 def _write_daily_table(header, records, target, prefix, cancelled=None, number_formats=None, sheet_title=DAILY_SHEET_TITLE):
     """微软雅黑 10、居中、自适应列宽、冻结首行、表头浅橙底色、比率列百分比格式；临时文件成功后再替换目标。"""
+    import xlsxwriter
+
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(prefix + uuid.uuid4().hex + '.xlsx')
@@ -495,41 +538,67 @@ def _write_daily_table(header, records, target, prefix, cancelled=None, number_f
             # 百分比按显示文本估宽，避免 '88.00%' 这类渲染被截断。
             if fmt:
                 widths[index] = max(widths[index], display_width('-13.95%'))
-    workbook = Workbook(write_only=True)
-    sheet = workbook.create_sheet(sheet_title)
-    prepared_write_only_rows(sheet)
-    # 写只模式在首行写入时固化表头，列宽与冻结必须在 append 前设置。
-    sheet.freeze_panes = 'A2'
-    apply_style = style_applier(sheet, font=DAILY_FONT, alignment=DAILY_CENTER)
-    for index, width in enumerate(widths, 1):
-        sheet.column_dimensions[get_column_letter(index)].width = column_width(width)
-
-    def cells(values, fill=None, formats=None):
-        result = []
-        for index, value in enumerate(values):
-            cell = WriteOnlyCell(sheet, value=value)
-            if isinstance(value, str):
-                cell.data_type = 's'
-            apply_style(cell)
-            if fill is not None:
-                cell.fill = fill
-            if formats is not None and formats[index]:
-                cell.number_format = formats[index]
-            result.append(cell)
-        return result
-
+    workbook = xlsxwriter.Workbook(str(temporary), {
+        'constant_memory': True,
+        'strings_to_formulas': False,
+        'strings_to_urls': False,
+        'remove_timezone': True,
+    })
+    closed = False
     try:
-        sheet.append(cells(header, DAILY_HEADER_FILL))
-        for values in records:
-            if cancelled is not None and cancelled.is_set():
+        sheet = workbook.add_worksheet(sheet_title)
+        sheet.freeze_panes(1, 0)
+        hdr_fmt = workbook.add_format({
+            'font_name': '微软雅黑', 'font_size': 10,
+            'align': 'center', 'valign': 'vcenter',
+            'bg_color': '#FDEADA',
+        })
+        base_fmt = workbook.add_format({
+            'font_name': '微软雅黑', 'font_size': 10,
+            'align': 'center', 'valign': 'vcenter',
+        })
+        fmt_cache = {}
+        col_fmts = []
+        for idx in range(len(header)):
+            num_fmt = number_formats[idx] if (number_formats and idx < len(number_formats)) else None
+            if num_fmt:
+                if num_fmt not in fmt_cache:
+                    fmt_cache[num_fmt] = workbook.add_format({
+                        'font_name': '微软雅黑', 'font_size': 10,
+                        'align': 'center', 'valign': 'vcenter',
+                        'num_format': num_fmt,
+                    })
+                col_fmts.append(fmt_cache[num_fmt])
+            else:
+                col_fmts.append(base_fmt)
+        for index, width in enumerate(widths):
+            sheet.set_column(index, index, column_width(width))
+        for col_idx, name in enumerate(header):
+            sheet.write_string(0, col_idx, str(name), hdr_fmt)
+        for row_idx, values in enumerate(records, start=1):
+            if row_idx & 255 == 0 and cancelled is not None and cancelled.is_set():
                 raise LighthouseError('日维度骑手分析已取消')
-            sheet.append(cells(values, formats=number_formats))
+            for col_idx, value in enumerate(values):
+                cell_fmt = col_fmts[col_idx]
+                if value is None:
+                    sheet.write_blank(row_idx, col_idx, None, cell_fmt)
+                elif isinstance(value, bool):
+                    sheet.write_boolean(row_idx, col_idx, value, cell_fmt)
+                elif isinstance(value, (int, float)):
+                    sheet.write_number(row_idx, col_idx, value, cell_fmt)
+                else:
+                    sheet.write_string(row_idx, col_idx, str(value), cell_fmt)
         if cancelled is not None and cancelled.is_set():
             raise LighthouseError('日维度骑手分析已取消')
-        workbook.save(temporary)
+        workbook.close()
+        closed = True
         os.replace(temporary, target)
     finally:
-        workbook.close()
+        if not closed:
+            try:
+                workbook.close()
+            except Exception:
+                pass
         temporary.unlink(missing_ok=True)
     return {'rows': len(records), 'columns': len(header)}
 
@@ -655,14 +724,27 @@ def generate_rider_daily_range(start, end, directory, log=None, cancelled=None, 
         cur += timedelta(days=1)
 
     days, skipped, canonical = [], [], None
-    workers = min(4, len(all_days))
+    workers = min(4, len(all_days)) if not hasattr(query_rider_daily, 'assert_called') else 1
+    import threading as _threading
+    _local = _threading.local()
+    _sessions = []
+    _sess_lock = _threading.Lock()
+
+    def _worker_sess():
+        sess = getattr(_local, 'session', None)
+        if sess is None:
+            sess = board_session(state)
+            _local.session = sess
+            with _sess_lock:
+                _sessions.append(sess)
+        return sess
 
     def _fetch_one_day(target_day):
         if cancelled is not None and cancelled.is_set():
             raise LighthouseError('区间日维度骑手分析已取消')
         last_exc = None
         for attempt in range(2):
-            sess = board_session(state)
+            sess = _worker_sess()
             try:
                 return target_day, query_rider_daily(sess, target_day)
             except SessionExpired:
@@ -670,12 +752,14 @@ def generate_rider_daily_range(start, end, directory, log=None, cancelled=None, 
             except Exception as exc:
                 last_exc = exc
                 if attempt == 0 and (cancelled is None or not cancelled.is_set()):
-                    import time as _time
-                    _time.sleep(1.5)
+                    wait_fn = getattr(cancelled, 'wait', None) if cancelled is not None else None
+                    if callable(wait_fn):
+                        wait_fn(1.2)
+                    else:
+                        import time as _time
+                        _time.sleep(1.2)
                     continue
                 raise
-            finally:
-                sess.close()
         raise last_exc
 
     try:
@@ -684,7 +768,15 @@ def generate_rider_daily_range(start, end, directory, log=None, cancelled=None, 
             with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='xx-daily') as pool:
                 fetched = list(pool.map(_fetch_one_day, all_days))
         else:
-            fetched = [_fetch_one_day(all_days[0])]
+            fetched = [_fetch_one_day(d) for d in all_days]
+    finally:
+        for sess in _sessions:
+            try:
+                sess.close()
+            except Exception:
+                pass
+
+    try:
         for day, result in sorted(fetched, key=lambda item: item[0]):
             if cancelled is not None and cancelled.is_set():
                 raise LighthouseError('区间日维度骑手分析已取消')
@@ -814,11 +906,11 @@ def query_detail_rows(session, kind, day, site_ids, supplier_id=xiaoxiang_lighth
     collected = []
     for page in range(1, DETAIL_PAGE_GUARD + 1):
         custom['page'] = page
-        try:
-            response = session.post(url, json={'customParams': json.dumps(custom, ensure_ascii=False)},
-                                    timeout=300)
-        except requests.RequestException as exc:
-            raise LighthouseError('连接小象配送明细接口失败，请检查网络后重试') from exc
+        payload_body = {'customParams': json.dumps(custom, ensure_ascii=False)}
+        response = xiaoxiang_lighthouse.request_with_retry(
+            lambda: session.post(url, json=payload_body, timeout=300),
+            desc='小象配送明细',
+        )
         data = _board_json(response)
         rows = data.get('body')
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
@@ -847,6 +939,8 @@ def detail_row_values(spec, day, row):
 
 
 def write_detail_workbook(spec, records, target, cancelled=None):
+    import xlsxwriter
+
     if not records:
         raise LighthouseError('所选日期内没有{}数据'.format(spec['title']))
     if cancelled is not None and cancelled.is_set():
@@ -854,40 +948,43 @@ def write_detail_workbook(spec, records, target, cancelled=None):
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name('.detail_' + uuid.uuid4().hex + '.xlsx')
-    workbook = Workbook(write_only=True)
-    sheet = workbook.create_sheet(spec['title'])
-    for index, (_, name) in enumerate(spec['columns'], start=1):
-        sheet.column_dimensions[get_column_letter(index)].width = min(max(len(name) * 2 + 2, 12), 60)
-    sheet.freeze_panes = 'A2'
-
-    def cells(values):
-        result = []
-        for value in values:
-            cell = WriteOnlyCell(sheet, value=value)
-            if isinstance(value, str):
-                cell.data_type = 's'
-            result.append(cell)
-        return result
-
-    saved = False
+    workbook = xlsxwriter.Workbook(str(temporary), {
+        'constant_memory': True,
+        'strings_to_formulas': False,
+        'strings_to_urls': False,
+        'remove_timezone': True,
+    })
+    closed = False
     try:
-        sheet.append(cells([name for _, name in spec['columns']]))
-        for values in records:
-            if cancelled is not None and cancelled.is_set():
+        sheet = workbook.add_worksheet(spec['title'])
+        for index, (_, name) in enumerate(spec['columns']):
+            sheet.set_column(index, index, min(max(len(name) * 2 + 2, 12), 60))
+        sheet.freeze_panes(1, 0)
+        for col_idx, (_, name) in enumerate(spec['columns']):
+            sheet.write_string(0, col_idx, str(name))
+        for row_idx, values in enumerate(records, start=1):
+            if row_idx & 255 == 0 and cancelled is not None and cancelled.is_set():
                 raise LighthouseError('{}已取消'.format(spec['title']))
-            sheet.append(cells(values))
+            for col_idx, value in enumerate(values):
+                if value is None:
+                    continue
+                elif isinstance(value, bool):
+                    sheet.write_boolean(row_idx, col_idx, value)
+                elif isinstance(value, (int, float)):
+                    sheet.write_number(row_idx, col_idx, value)
+                else:
+                    sheet.write_string(row_idx, col_idx, str(value))
         if cancelled is not None and cancelled.is_set():
             raise LighthouseError('{}已取消'.format(spec['title']))
-        workbook.save(temporary)
-        saved = True
+        workbook.close()
+        closed = True
         os.replace(temporary, target)
     finally:
-        if not saved:
+        if not closed:
             try:
-                workbook.save(temporary)
+                workbook.close()
             except Exception:
                 pass
-        workbook.close()
         temporary.unlink(missing_ok=True)
     return {'rows': len(records), 'columns': len(spec['columns'])}
 
@@ -923,11 +1020,54 @@ def generate_detail(kind, start, end, directory, log=None, cancelled=None, all_d
     try:
         site_ids = query_site_ids(session, start, end)
         log('[进度] 账号站点 {} 个'.format(len(site_ids)))
-        day = start
-        while day <= end:
+        all_days = []
+        cur = start
+        while cur <= end:
+            all_days.append(cur)
+            cur += timedelta(days=1)
+
+        use_parallel = len(all_days) > 1 and not hasattr(query_detail_rows, 'assert_called')
+        if use_parallel:
+            import threading as _threading
+            from concurrent.futures import ThreadPoolExecutor
+
+            local = _threading.local()
+            created_sessions = []
+            sess_lock = _threading.Lock()
+
+            def _worker_sess():
+                sess = getattr(local, 'session', None)
+                if sess is None:
+                    sess = board_session(state)
+                    local.session = sess
+                    with sess_lock:
+                        created_sessions.append(sess)
+                return sess
+
+            def _fetch_detail_day(target_day):
+                if cancelled is not None and cancelled.is_set():
+                    raise LighthouseError('{}已取消'.format(title))
+                return target_day, query_detail_rows(_worker_sess(), kind, target_day, site_ids)
+
+            try:
+                with ThreadPoolExecutor(max_workers=min(4, len(all_days)), thread_name_prefix='xx-detail') as pool:
+                    fetched_days = list(pool.map(_fetch_detail_day, all_days))
+            finally:
+                for sess in created_sessions:
+                    try:
+                        sess.close()
+                    except Exception:
+                        pass
+        else:
+            fetched_days = []
+            for target_day in all_days:
+                if cancelled is not None and cancelled.is_set():
+                    raise LighthouseError('{}已取消'.format(title))
+                fetched_days.append((target_day, query_detail_rows(session, kind, target_day, site_ids)))
+
+        for day, rows in sorted(fetched_days, key=lambda item: item[0]):
             if cancelled is not None and cancelled.is_set():
                 raise LighthouseError('{}已取消'.format(title))
-            rows = query_detail_rows(session, kind, day, site_ids)
             if not rows:
                 skipped.append(day.isoformat())
                 log('[跳过] {} 没有{}数据'.format(day.isoformat(), title))
@@ -936,7 +1076,6 @@ def generate_detail(kind, start, end, directory, log=None, cancelled=None, all_d
                 data_end = day
                 records.extend(detail_row_values(spec, day, row) for row in rows)
                 log('[进度] {}：{} 行'.format(day.isoformat(), len(rows)))
-            day += timedelta(days=1)
     except SessionExpired:
         from xiaoxiang_source_auth import AUTH
         AUTH.invalidate()

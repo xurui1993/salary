@@ -388,16 +388,25 @@ def _fetch_single_range(session, start_date: str, end_date: str, cancelled) -> t
             'supplierId': xl.SUPPLIER_ID,
             'paging': {'needPagination': True, 'offset': offset, 'limit': PAGE_LIMIT},
         }
-        response = session.post(xl.BASE + LIST_PATH, json=payload, timeout=30)
+        response = xl.request_with_retry(
+            lambda: session.post(xl.BASE + LIST_PATH, json=payload, timeout=30),
+            desc='小象扣罚明细',
+            cancelled=cancelled,
+        )
         if response.status_code in (401, 403):
             raise xl.SessionExpired('小象灯塔登录态已失效，请重新登录')
         if response.status_code != 200:
             raise xl.LighthouseError(f'小象扣罚明细接口返回异常（HTTP {response.status_code}）')
+        if 'passport.meituan.com' in str(getattr(response, 'url', '') or '') \
+                or 'text/html' in str(response.headers.get('content-type') or ''):
+            raise xl.SessionExpired('小象灯塔会话已失效，请重新登录')
         try:
             body = response.json()
         except ValueError:
             raise xl.SessionExpired('小象灯塔会话已失效，返回非 JSON 页面') from None
         if not isinstance(body, dict) or body.get('code') != 0:
+            if isinstance(body, dict) and body.get('code') == 5:
+                raise xl.SessionExpired('小象灯塔登录态已失效，请重新登录')
             msg = body.get('msg') or body.get('message') if isinstance(body, dict) else ''
             raise xl.LighthouseError(f'小象扣罚明细查询失败：{msg or "未知错误"}')
         data = body.get('data') if isinstance(body.get('data'), dict) else {}
@@ -432,11 +441,50 @@ def _fetch_range_adaptive(session, start_date: str, end_date: str, cancelled) ->
 
 
 def _fetch_all_rows(session, start_date: str, end_date: str, log, cancelled) -> tuple[list[dict], int]:
+    import requests as _requests
+    from concurrent.futures import ThreadPoolExecutor
+
+    chunks = _iter_month_ranges(start_date, end_date)
     all_rows: list[dict] = []
     seen_ids: set[str] = set()
     total_reported = 0
-    for seg_start, seg_end in _iter_month_ranges(start_date, end_date):
-        seg_rows, seg_total = _fetch_range_adaptive(session, seg_start, seg_end, cancelled)
+
+    if len(chunks) > 1 and isinstance(session, _requests.Session):
+        local = threading.local()
+        created: list[_requests.Session] = []
+        sess_lock = threading.Lock()
+
+        def _worker_session():
+            sess = getattr(local, 'session', None)
+            if sess is None:
+                sess = _requests.Session()
+                adapter = _requests.adapters.HTTPAdapter(pool_connections=8, pool_maxsize=8)
+                sess.mount('https://', adapter)
+                sess.mount('http://', adapter)
+                sess.headers.update(session.headers)
+                for cookie in session.cookies:
+                    sess.cookies.set(cookie.name, cookie.value, domain=cookie.domain, path=cookie.path)
+                local.session = sess
+                with sess_lock:
+                    created.append(sess)
+            return sess
+
+        def _fetch_chunk(seg):
+            return _fetch_range_adaptive(_worker_session(), seg[0], seg[1], cancelled)
+
+        try:
+            with ThreadPoolExecutor(max_workers=min(4, len(chunks)), thread_name_prefix='xx-penalty') as pool:
+                chunk_results = list(pool.map(_fetch_chunk, chunks))
+        finally:
+            for sess in created:
+                try:
+                    sess.close()
+                except Exception:
+                    pass
+    else:
+        chunk_results = [_fetch_range_adaptive(session, s, e, cancelled) for s, e in chunks]
+
+    for seg_rows, seg_total in chunk_results:
         total_reported += seg_total
         for item in seg_rows:
             row_id = item.get('id')

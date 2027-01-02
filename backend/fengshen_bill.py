@@ -223,21 +223,101 @@ def validate_profile(profile, *, acceptance_only=False):
     return profile
 
 
+_AUTH_ERROR_CODES = frozenset({
+    "401", "NOT_LOGIN", "LOGIN_REQUIRED", "SESSION_EXPIRED",
+    "UNAUTHORIZED", "TOKEN_EXPIRED", "UNAUTHENTICATED", "USER_NOT_LOGIN", "LOGIN_TIMEOUT",
+})
+_AUTH_MESSAGE_RE = re.compile(
+    r"未登录|登录(?:已)?(?:失效|过期|超时)|请先登录|请重新登录|重新登录|"
+    r"会话(?:已)?(?:失效|过期)|认证失败|身份(?:已)?(?:失效|过期)|未授权|"
+    r"token\s*(?:invalid|expired)|session\s*expired|not\s*login|login\s*required|unauthorized",
+    re.IGNORECASE,
+)
+_RATE_LIMIT_ERROR_CODES = frozenset({
+    "429", "REQUEST_TOO_FREQUENT", "TOO_MANY_REQUESTS", "FLOW_LIMIT",
+    "RATE_LIMIT", "LIMIT_EXCEEDED", "FREQUENT_REQUEST",
+})
+_RATE_LIMIT_MESSAGE_RE = re.compile(
+    r"限流|请求(?:过于)?频繁|操作(?:过于)?频繁|访问(?:过于)?频繁|点击过快|频率过高|"
+    r"too\s*many\s*requests|rate\s*limit|request_too_frequent|flow\s*limit",
+    re.IGNORECASE,
+)
+_TRANSIENT_ERROR_CODES = frozenset({
+    "408", "425", "500", "502", "503", "504",
+    "SYSTEM_ERROR", "SYS_ERROR", "SERVICE_UNAVAILABLE", "RPC_TIMEOUT", "RPC_ERROR",
+    "TIMEOUT", "READ_TIMEOUT", "CONNECT_TIMEOUT", "BUSY", "SERVER_BUSY", "SYSTEM_BUSY",
+    "GATEWAY_TIMEOUT", "BAD_GATEWAY", "INTERNAL_SERVER_ERROR", "HSF_TIMEOUT", "DUBBO_TIMEOUT",
+})
+_TRANSIENT_ERROR_NAMES = frozenset({
+    "SYSTEM_ERROR", "RPC_ERROR", "TIMEOUT_ERROR", "SERVICE_UNAVAILABLE",
+})
+_TRANSIENT_MESSAGE_RE = re.compile(
+    r"系统繁忙|系统异常|系统开小差|服务繁忙|服务异常|服务暂不可用|服务不可用|"
+    r"调用超时|接口超时|请求超时|网关超时|超时请重试|请稍后(?:再试|重试)|稍后再试|"
+    r"网络异常|网络繁忙|temporarily\s*unavailable|service\s*unavailable|"
+    r"gateway\s*timeout|bad\s*gateway|rpc\s*timeout|system\s*busy|server\s*busy",
+    re.IGNORECASE,
+)
+
+
+def _envelope_messages(envelope):
+    messages = [envelope.get("message"), envelope.get("msg")]
+    error = envelope.get("error")
+    if isinstance(error, dict):
+        messages.append(error.get("message"))
+        messages.append(error.get("msg"))
+    elif isinstance(error, str):
+        messages.append(error)
+    return [text for text in messages if isinstance(text, str) and text.strip()]
+
+
+def _envelope_rejected(envelope):
+    return bool(
+        envelope.get("success") is False or envelope.get("error")
+        or envelope.get("name") == "BIZ_ERROR"
+        or (envelope.get("code") is not None and str(envelope["code"]) not in ("0", "200"))
+    )
+
+
 def login_rejection(payload):
     if not isinstance(payload, dict):
         return False
     for envelope in (payload, payload.get("result")):
         if not isinstance(envelope, dict):
             continue
-        rejected = (envelope.get("success") is False or envelope.get("error")
-                    or envelope.get("name") == "BIZ_ERROR"
-                    or (envelope.get("code") is not None and str(envelope["code"]) not in ("0", "200")))
-        messages = [envelope.get("message"), envelope.get("msg")]
-        if isinstance(envelope.get("error"), dict):
-            messages.append(envelope["error"].get("message"))
-        if rejected and any(isinstance(text, str) and re.search(r"未登录|登录(?:已)?(?:失效|过期)|请先登录", text) for text in messages):
+        if not _envelope_rejected(envelope):
+            continue
+        code = str(envelope.get("code") or "").strip().upper()
+        if code in _AUTH_ERROR_CODES:
+            return True
+        if any(_AUTH_MESSAGE_RE.search(text) for text in _envelope_messages(envelope)):
             return True
     return False
+
+
+def transient_payload_error(payload):
+    """Classify retryable platform JSON errors without leaking raw messages.
+
+    Returns ``'rate_limit'``, ``'transient'``, or ``None``.
+    Authentication rejections always return ``None``.
+    """
+    if not isinstance(payload, dict) or login_rejection(payload):
+        return None
+    transient_found = False
+    for envelope in (payload, payload.get("result")):
+        if not isinstance(envelope, dict):
+            continue
+        if not _envelope_rejected(envelope):
+            continue
+        code = str(envelope.get("code") or "").strip().upper()
+        name = str(envelope.get("name") or "").strip().upper()
+        messages = _envelope_messages(envelope)
+        if code in _RATE_LIMIT_ERROR_CODES or any(_RATE_LIMIT_MESSAGE_RE.search(text) for text in messages):
+            return "rate_limit"
+        if (code in _TRANSIENT_ERROR_CODES or name in _TRANSIENT_ERROR_NAMES
+                or any(_TRANSIENT_MESSAGE_RE.search(text) for text in messages)):
+            transient_found = True
+    return "transient" if transient_found else None
 
 
 def check_response_payload(payload):
@@ -246,11 +326,7 @@ def check_response_payload(payload):
     if login_rejection(payload):
         raise AuthenticationRequired("平台明确提示登录已失效")
     for envelope in (payload, payload.get("result")):
-        if isinstance(envelope, dict) and (
-            envelope.get("success") is False or envelope.get("error")
-            or envelope.get("name") == "BIZ_ERROR"
-            or (envelope.get("code") is not None and str(envelope["code"]) not in ("0", "200"))
-        ):
+        if isinstance(envelope, dict) and _envelope_rejected(envelope):
             raise BillCollectionError("平台拒绝导出，请检查登录状态和账单权限")
 
 

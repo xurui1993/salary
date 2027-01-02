@@ -616,13 +616,31 @@ class MerchantCollector:
                         if hours_index is None:raise BillCollectionError('出勤明细缺少有效在线时长列，未添加小时值列，原文件已保留')
                         headers=current;book=TabularWorkbook(temporary,[*current,'有效在线时长'],'出勤明细',json.dumps(scope,ensure_ascii=False),ATTENDANCE_WIDTHS,numeric_columns=(len(current),),header_fill='FCE4D3',header_q_fill='FFFF00',row_height=None,default_row_height=16.5,show_gridlines=True,auto_filter=False,source_url='https://r.ele.me/pikipek/schedule.html?platform=fs&subtype=ub#/group/schedule/attendance-statistic');book.__enter__()
                     if current!=headers:raise BillCollectionError('分段表头不一致，未丢弃字段或强行合并')
+                    _date_iso_cache={};_hours_cache={};expected_cols=len(headers)
                     for row in rows:
-                        self.client.checkpoint();row=list(row)
+                        if total&255==0:self.client.checkpoint()
+                        row=list(row)
                         if not any(v not in (None,'') for v in row):continue
-                        if len(row)!=len(headers):raise BillCollectionError('出勤明细列数变化')
-                        day=date_value(row[date_index]).isoformat()
+                        if len(row)!=expected_cols:raise BillCollectionError('出勤明细列数变化')
+                        raw_day=row[date_index]
+                        if type(raw_day) is str:
+                            day=_date_iso_cache.get(raw_day)
+                            if day is None:
+                                day=date_value(raw_day).isoformat()
+                                _date_iso_cache[raw_day]=day
+                        else:
+                            day=date_value(raw_day).isoformat()
                         if not first<=day<=last:raise BillCollectionError(f'{first}至{last}分段返回范围外日期，未合并')
-                        book.append([*row,hours_value(row[hours_index])]);part_count+=1;total+=1
+                        raw_h=row[hours_index]
+                        if type(raw_h) is str:
+                            h_val=_hours_cache.get(raw_h)
+                            if h_val is None:
+                                h_val=hours_value(raw_h)
+                                _hours_cache[raw_h]=h_val
+                        else:
+                            h_val=hours_value(raw_h)
+                        book.append([*row,h_val]);part_count+=1;total+=1
+                    self.client.checkpoint()
                 receipts.append({**receipt_line({**scope,'start':first,'end':last},part_count),'version':f'{len(receipts)+1}/{len(sources)}','status':'骑手出勤明细'});self.log(f'[完成] 已合并{first}至{last}，{part_count}行')
             if book is None:raise BillCollectionError('出勤导出没有可读取的明细表头')
             self._check(scope);book.finish(receipts)

@@ -84,6 +84,16 @@ def _is_oss_not_ready_404(exc):
     return isinstance(exc, HttpTransportError) and "HTTP 404" in str(exc)
 
 
+def _is_retryable_waybill_error(exc):
+    from fengshen_bill import AuthenticationRequired
+    if isinstance(exc, AuthenticationRequired):
+        return False
+    msg = str(exc)
+    if any(token in msg for token in ("已取消", "目标文件已存在", "超过大小限制")):
+        return False
+    return isinstance(exc, (BillCollectionError, HttpTransportError))
+
+
 class MonthlyScopeMismatch(BillCollectionError):
     """First query page held records outside the target city, month or type."""
 
@@ -327,7 +337,12 @@ class ReportHttpCollector:
     def _wait(self, deadline, started=None):
         self.client.checkpoint()
         since = time.monotonic() - (started if started is not None else time.monotonic())
-        interval = min(self.poll_interval, 2.0) if since < 60 else self.poll_interval
+        if since < 60:
+            interval = min(self.poll_interval, 2.0)
+        elif since < 180:
+            interval = min(self.poll_interval, 3.0)
+        else:
+            interval = self.poll_interval
         self.client.cancelled.wait(min(interval, max(0, deadline - time.monotonic())))
         self.client.checkpoint()
 
@@ -446,14 +461,14 @@ class ReportHttpCollector:
 
     def _tasks(self):
         return task_rows(self.client.request_json("POST", TASKS_URL,
-                         body={"params": {"request": {"current": 1, "pageSize": 20}}}))
+                         body={"params": {"request": {"current": 1, "pageSize": 50}}}))
 
     def _count(self, request, created=False, product_id=None):
         if getattr(self.client, "current_agency", None) != request.agency_id:
             self.client.assert_city(request.agency_id)
         body = order_body(request, created=created, product_id=product_id)
-        # 风神切城后，运单查询微服务会话偶尔滞后于 INIT_URL 1~2 秒；QUERY_URL 为纯只读接口，
-        # 首次命中非目标城市时等待并重新确认城市后再试，持续不符仍严格报错。
+        # 风神切城后，运单查询微服务会话偶尔滞后于 INIT_URL 1~2 秒，偶发返回非目标城市或空总数；
+        # QUERY_URL 为纯只读接口，命中后等待并重新确认城市后再试，持续不符仍严格报错。
         max_attempts = 4
         for attempt in range(max_attempts):
             try:
@@ -462,10 +477,13 @@ class ReportHttpCollector:
                     request.agency_id,
                 )
             except BillCollectionError as exc:
-                if "非目标城市" not in str(exc) or attempt >= max_attempts - 1:
+                msg = str(exc)
+                retryable = ("非目标城市" in msg) or ("运单查询缺少有效数据总数" in msg)
+                if not retryable or attempt >= max_attempts - 1:
                     raise
-                self.client.cancelled.wait(1.0 + attempt * 0.5)
-                self.client.checkpoint()
+                if self.poll_interval >= 1.0:
+                    self.client.cancelled.wait(0.8 + attempt * 0.5)
+                    self.client.checkpoint()
                 self.client.select_city(request.agency_id)
 
     def _daily_counts(self, request, created=False, product_id=None):
@@ -536,7 +554,7 @@ class ReportHttpCollector:
                 raise
             except (BillCollectionError, HttpTransportError) as exc:
                 target.unlink(missing_ok=True)
-                if isinstance(exc, HttpTransportError) and not _is_oss_not_ready_404(exc):
+                if not _is_retryable_waybill_error(exc):
                     raise
                 files_session = getattr(self.client, "files_session", None)
                 if files_session is not None:
@@ -566,8 +584,12 @@ class ReportHttpCollector:
             if not isinstance(file_url, str) or not file_url.strip():
                 raise BillCollectionError("运单导出文件地址尚未就绪")
             return file_url
-        except (AuthenticationRequired, HttpTransportError) as exc:
+        except AuthenticationRequired as exc:
             self._fail_item(item, exc)
+        except HttpTransportError as exc:
+            if not _is_retryable_waybill_error(exc):
+                self._fail_item(item, exc)
+            raise
 
     @measured("order_counts_seconds")
     def _prepare_counts(self, request, created=False, product_id=None):
@@ -634,8 +656,9 @@ class ReportHttpCollector:
         state.update(failure_phase="waiting_export", submission_state="submitted")
         deadline, matched = time.monotonic() + self.timeout, None
         started = time.monotonic()
-        association_deadline = started + min(30, self.timeout)
+        association_deadline = started + min(60, self.timeout)
         baseline_ids = {str(row["id"]) for row in baseline}
+        missing_polls = 0
         while time.monotonic() < deadline:
             self.client.assert_city(request.agency_id)
             current = self._tasks()
@@ -653,8 +676,13 @@ class ReportHttpCollector:
                                              "waiting_export", "unknown")
             else:
                 rows = [row for row in current if str(row["id"]) == state["task_id"]]
+                if not rows and missing_polls < 2:
+                    missing_polls += 1
+                    self._wait(deadline, started)
+                    continue
                 if len(rows) != 1 or any(rows[0].get(k) != matched.get(k) for k in ("exportTime", "fileName")):
                     raise BillCollectionError("本批运单任务身份发生变化，未下载其他记录")
+                missing_polls = 0
                 matched = rows[0]
             if matched is not None:
                 if matched.get("statusDesc") in ("导出失败", "失败"):
@@ -866,7 +894,7 @@ class ReportHttpCollector:
     @measured("order_association_seconds")
     def _associate(self, item):
         request, state = item["request"], item["state"]
-        limit = time.monotonic() + min(30, self.timeout)
+        limit = time.monotonic() + min(60, self.timeout)
         try:
             while time.monotonic() < limit:
                 self.client.assert_city(request.agency_id)
@@ -939,9 +967,13 @@ class ReportHttpCollector:
             self._mark(item, "poll", elapsed)
             try:
                 rows = [row for row in current if str(row["id"]) == item["state"].get("task_id")]
+                if not rows and item.get("missing_poll_count", 0) < 2:
+                    item["missing_poll_count"] = item.get("missing_poll_count", 0) + 1
+                    continue
                 if len(rows) != 1 or any(rows[0].get(key) != item["matched"].get(key)
                                          for key in ("exportTime", "fileName")):
                     raise BillCollectionError("本批运单任务身份发生变化，未下载其他记录")
+                item["missing_poll_count"] = 0
                 matched = item["matched"] = rows[0]
                 # 若旧任务在重提后率先导出成功，直接采纳旧任务结果，避免重复等待
                 adopted_fallback = None
@@ -1028,7 +1060,7 @@ class ReportHttpCollector:
                 return info
             except (BillCollectionError, HttpTransportError) as exc:
                 target.unlink(missing_ok=True)
-                if isinstance(exc, HttpTransportError) and not _is_oss_not_ready_404(exc):
+                if not _is_retryable_waybill_error(exc):
                     raise
                 if attempt == max_attempts:
                     raise
@@ -1041,8 +1073,8 @@ class ReportHttpCollector:
         attempt = item.get("download_attempt", 1)
         try:
             file_url = self._try_waybill_url(item, reselect=reselect)
-        except BillCollectionError as exc:
-            if attempt >= max_attempts:
+        except (BillCollectionError, HttpTransportError) as exc:
+            if not _is_retryable_waybill_error(exc) or attempt >= max_attempts:
                 self._fail_item(item, exc)
             item["download_attempt"] = attempt + 1
             item["download_future"] = None
@@ -1181,7 +1213,7 @@ class ReportHttpCollector:
                         self._fail_item(item, exc)
                     except (BillCollectionError, HttpTransportError) as exc:
                         target.unlink(missing_ok=True)
-                        if isinstance(exc, HttpTransportError) and not _is_oss_not_ready_404(exc):
+                        if not _is_retryable_waybill_error(exc):
                             downloading.pop(index, None)
                             self._fail_item(item, exc)
                         attempt = item["download_attempt"]
@@ -1499,12 +1531,17 @@ class ReportHttpCollector:
                                     "task_id": state["task_id"], "agency_id": req.agency_id,
                                     "start": req.start, "end": req.end, "time_basis": time_basis,
                                 })
-                            elif time.monotonic() >= item["started"] + min(30, self.timeout):
+                            elif time.monotonic() >= item["started"] + min(60, self.timeout):
                                 raise HttpTransportError("无法唯一关联本批新运单导出任务，已保留提交记录", "waiting_export", "unknown")
                         else:
                             rows = [row for row in current if str(row["id"]) == state["task_id"]]
+                            if not rows and item.get("missing_poll_count", 0) < 2:
+                                item["missing_poll_count"] = item.get("missing_poll_count", 0) + 1
+                                still_active.append(item)
+                                continue
                             if len(rows) != 1 or any(rows[0].get(k) != matched.get(k) for k in ("exportTime", "fileName")):
                                 raise BillCollectionError("本批运单任务身份发生变化，未下载其他记录")
+                            item["missing_poll_count"] = 0
                             matched = rows[0]
                             item["matched"] = matched
 

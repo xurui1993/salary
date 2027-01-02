@@ -95,11 +95,14 @@ def operator_mis(state):
     raise LighthouseError('无法识别小象灯塔当前登录账号，请重新认证')
 
 
-def _api_post(session, path, payload, title):
-    try:
-        response = session.post(xiaoxiang_lighthouse.BASE + path, json=payload, timeout=120)
-    except requests.RequestException as exc:
-        raise LighthouseError('连接小象灯塔骑手接口失败，请检查网络后重试') from exc
+def _api_post(session, path, payload, title, cancelled=None):
+    response = xiaoxiang_lighthouse.request_with_retry(
+        lambda: session.post(xiaoxiang_lighthouse.BASE + path, json=payload, timeout=120),
+        desc='小象灯塔骑手',
+        cancelled=cancelled,
+    )
+    if response.status_code in (401, 403):
+        raise SessionExpired('小象灯塔登录已失效，请重新登录')
     if response.status_code != 200:
         raise LighthouseError('小象灯塔骑手接口返回 HTTP {}'.format(response.status_code))
     if 'passport.meituan.com' in str(getattr(response, 'url', '') or '') \
@@ -779,6 +782,8 @@ def _numeric_code(value):
 
 def write_archive_workbook(records, target, cancelled=None):
     """微软雅黑 10、居中、自适应列宽、冻结首行、表头浅橙底色；口径与参考样表一致。"""
+    import xlsxwriter
+
     if not records:
         raise LighthouseError('账号内没有可导出的骑手档案')
     if cancelled is not None and cancelled.is_set():
@@ -788,49 +793,62 @@ def write_archive_workbook(records, target, cancelled=None):
     temporary = target.with_name('.rider_archive_' + uuid.uuid4().hex + '.xlsx')
     header = [name for _, name in COLUMNS]
     widths = [display_width(name) for name in header]
-    for values in records:
+    for values in records[:2000]:
         for index, value in enumerate(values):
             widths[index] = max(widths[index], display_width(value))
-    workbook = Workbook(write_only=True)
-    sheet = workbook.create_sheet('骑手档案')
-    prepared_write_only_rows(sheet)
-    sheet.freeze_panes = 'A2'
-    apply_style = style_applier(sheet, font=DAILY_FONT, alignment=DAILY_CENTER)
-    for index, width in enumerate(widths, 1):
-        sheet.column_dimensions[get_column_letter(index)].width = column_width(width)
-    formats = ['0' if code == 'wallet_id' else None for code, _ in COLUMNS]
-
-    def cells(values, fill=None):
-        result = []
-        for index, value in enumerate(values):
-            cell = WriteOnlyCell(sheet, value=value)
-            if isinstance(value, str):
-                cell.data_type = 's'
-            apply_style(cell)
-            if fill is not None:
-                cell.fill = fill
-            if formats[index]:
-                cell.number_format = formats[index]
-            result.append(cell)
-        return result
-
-    saved = False
+    workbook = xlsxwriter.Workbook(str(temporary), {
+        'constant_memory': True,
+        'strings_to_formulas': False,
+        'strings_to_urls': False,
+        'remove_timezone': True,
+    })
+    closed = False
     try:
-        sheet.append(cells(header, DAILY_HEADER_FILL))
-        for values in records:
-            if cancelled is not None and cancelled.is_set():
+        sheet = workbook.add_worksheet('骑手档案')
+        sheet.freeze_panes(1, 0)
+        hdr_fmt = workbook.add_format({
+            'font_name': '微软雅黑', 'font_size': 10,
+            'align': 'center', 'valign': 'vcenter',
+            'bg_color': '#FDEADA',
+        })
+        base_fmt = workbook.add_format({
+            'font_name': '微软雅黑', 'font_size': 10,
+            'align': 'center', 'valign': 'vcenter',
+        })
+        zero_fmt = workbook.add_format({
+            'font_name': '微软雅黑', 'font_size': 10,
+            'align': 'center', 'valign': 'vcenter',
+            'num_format': '0',
+        })
+        col_fmts = [zero_fmt if code == 'wallet_id' else base_fmt for code, _ in COLUMNS]
+        for index, width in enumerate(widths):
+            sheet.set_column(index, index, column_width(width))
+        for col_idx, name in enumerate(header):
+            sheet.write_string(0, col_idx, str(name), hdr_fmt)
+        for row_idx, values in enumerate(records, start=1):
+            if row_idx & 255 == 0 and cancelled is not None and cancelled.is_set():
                 raise LighthouseError('骑手档案已取消')
-            sheet.append(cells(values))
-        workbook.save(temporary)
-        saved = True
+            for col_idx, value in enumerate(values):
+                cell_fmt = col_fmts[col_idx]
+                if value is None:
+                    sheet.write_blank(row_idx, col_idx, None, cell_fmt)
+                elif isinstance(value, bool):
+                    sheet.write_boolean(row_idx, col_idx, value, cell_fmt)
+                elif isinstance(value, (int, float)):
+                    sheet.write_number(row_idx, col_idx, value, cell_fmt)
+                else:
+                    sheet.write_string(row_idx, col_idx, str(value), cell_fmt)
+        if cancelled is not None and cancelled.is_set():
+            raise LighthouseError('骑手档案已取消')
+        workbook.close()
+        closed = True
         os.replace(temporary, target)
     finally:
-        if not saved:
+        if not closed:
             try:
-                workbook.save(temporary)
+                workbook.close()
             except Exception:
                 pass
-        workbook.close()
         temporary.unlink(missing_ok=True)
     return {'rows': len(records), 'columns': len(COLUMNS)}
 

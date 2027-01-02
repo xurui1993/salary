@@ -54,7 +54,7 @@ _NO_PERIOD_WORKBOOKS = frozenset({"rider_info", "goods_rent", "salary_plan_bindi
                                    "abnormal_riders", "baize_employees",
                                    "rider_archive", "xiaoxiang_activity_site", "xiaoxiang_activity_person"}) | frozenset(MDR_DATASETS)
 _DETAIL_WORKBOOKS = frozenset({"detail_orders", "detail_kesu", "detail_reviews"})
-_RANGE_WORKBOOKS = frozenset({"rider_order_detail", "xiaoxiang_attendance_detail", "xiaoxiang_penalty_detail", "xiaoxiang_penalty_raw", "xiaoxiang_rider_monthly", "rider_activity_detail"})
+_RANGE_WORKBOOKS = frozenset({"rider_order_detail", "xiaoxiang_attendance_detail", "xiaoxiang_penalty_detail", "xiaoxiang_penalty_raw", "xiaoxiang_rider_monthly"})
 _EXCEL_SUFFIXES = frozenset({".xlsx", ".xls"})
 STATUSES = {"queued": "排队中", "running": "执行中", "waiting_login": "等待登录",
             "cancelling": "取消中", "cancelled": "已取消", "success": "已完成",
@@ -237,6 +237,11 @@ def archive_filename(city, dataset, start, end, suffix=".csv", stamp=None, varia
             if first != last:
                 return f"{prefix}_{city}_{first.isoformat()}至{last.isoformat()}{extra_marker}{suffix}"
             return f"{prefix}_{city}_{first.isoformat()}{extra_marker}{suffix}"
+        if dataset == 'rider_activity_detail':
+            # 按城市区分骑士活动明细，避免多城市同任务归档文件名冲突。
+            if first != last:
+                return f"{city}{title}_{first.isoformat()}_{last.isoformat()}{marker}{suffix}"
+            return f"{city}{title}_{first.isoformat()}{marker}{suffix}"
         if dataset in _RANGE_WORKBOOKS:
             # 通知附件合并成品按「名称_起_止」命名，日期为附件数据日期口径。
             if first != last:

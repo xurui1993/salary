@@ -115,63 +115,108 @@ def _xlsx_has_formula_or_merge(path: Path) -> bool:
 
 
 def _format_calamine_streaming_xlsx(path: Path, cancelled=None) -> bool:
-    """使用 python-calamine 读取 + write_only & style_applier 极速流式排版；不适用时返回 False 回退。"""
+    """使用 python-calamine 读取 + xlsxwriter constant_memory 极速流式排版；不适用时返回 False 回退。"""
+    import datetime as _dt
+    import math as _math
     try:
         from python_calamine import CalamineWorkbook
+        import xlsxwriter
     except Exception:
         return False
     if _xlsx_has_formula_or_merge(path):
         return False
 
     cwb = CalamineWorkbook.from_path(str(path))
-    sheet_names = list(cwb.sheet_names or [])
-    if not sheet_names:
-        return False
-
-    dst = Workbook(write_only=True)
-    tmp_path = None
     try:
-        for s_idx, s_name in enumerate(sheet_names):
-            if cancelled is not None:
-                cancelled()
-            raw_rows = cwb.get_sheet_by_index(s_idx).to_python()
-            ws = dst.create_sheet(title=s_name)
-            prepared_write_only_rows(ws)
-            ws.freeze_panes = 'A2'
-            widths: dict[int, float] = {}
-            for row in raw_rows[:WIDTH_SAMPLE_ROWS]:
-                for col_idx, val in enumerate(row, start=1):
-                    if val is not None and val != '':
-                        w = display_width(val)
-                        if w > widths.get(col_idx, 0.0):
-                            widths[col_idx] = w
-            _apply_column_widths(ws, widths)
-            apply_data_style = style_applier(ws, font=DEFAULT_FONT, alignment=CENTER_ALIGNMENT)
-            apply_header_style = style_applier(ws, font=HEADER_FONT, alignment=CENTER_ALIGNMENT, fill=HEADER_FILL)
-            for r_idx, row in enumerate(raw_rows):
-                if cancelled is not None and r_idx % 512 == 0:
-                    cancelled()
-                apply_fn = apply_header_style if r_idx == 0 else apply_data_style
-                out = []
-                for val in row:
-                    cell = WriteOnlyCell(ws, value=val)
-                    if isinstance(val, str):
-                        cell.data_type = 's'
-                    apply_fn(cell)
-                    out.append(cell)
-                ws.append(out)
-        if cancelled is not None:
-            cancelled()
+        sheet_names = list(cwb.sheet_names or [])
+        if not sheet_names:
+            return False
+
         handle, tmp_name = tempfile.mkstemp(prefix='.fmt_', suffix='.xlsx', dir=path.parent)
         os.close(handle)
         tmp_path = Path(tmp_name)
-        dst.save(tmp_path)
-    except BaseException:
-        if tmp_path is not None:
+        dst = xlsxwriter.Workbook(str(tmp_path), {
+            'constant_memory': True,
+            'strings_to_formulas': False,
+            'strings_to_urls': False,
+            'remove_timezone': True,
+        })
+        closed = False
+        try:
+            hdr_fmt = dst.add_format({
+                'font_name': FONT_NAME, 'font_size': FONT_SIZE, 'bold': False,
+                'font_color': '#000000', 'align': 'center', 'valign': 'vcenter',
+                'bg_color': '#' + HEADER_FILL_HEX,
+            })
+            data_fmt = dst.add_format({
+                'font_name': FONT_NAME, 'font_size': FONT_SIZE, 'bold': False,
+                'font_color': '#000000', 'align': 'center', 'valign': 'vcenter',
+            })
+            dt_fmt = dst.add_format({
+                'font_name': FONT_NAME, 'font_size': FONT_SIZE, 'bold': False,
+                'font_color': '#000000', 'align': 'center', 'valign': 'vcenter',
+                'num_format': 'yyyy-mm-dd hh:mm:ss',
+            })
+            date_fmt = dst.add_format({
+                'font_name': FONT_NAME, 'font_size': FONT_SIZE, 'bold': False,
+                'font_color': '#000000', 'align': 'center', 'valign': 'vcenter',
+                'num_format': 'yyyy-mm-dd',
+            })
+            for s_idx, s_name in enumerate(sheet_names):
+                if cancelled is not None:
+                    cancelled()
+                raw_rows = cwb.get_sheet_by_index(s_idx).to_python()
+                ws = dst.add_worksheet(s_name)
+                ws.freeze_panes(1, 0)
+                widths: dict[int, float] = {}
+                for row in raw_rows[:WIDTH_SAMPLE_ROWS]:
+                    for col_idx, val in enumerate(row):
+                        if val is not None and val != '':
+                            w = display_width(val)
+                            if w > widths.get(col_idx, 0.0):
+                                widths[col_idx] = w
+                for col_idx, raw in widths.items():
+                    ws.set_column(col_idx, col_idx, clamp_width(raw))
+                for r_idx, row in enumerate(raw_rows):
+                    if cancelled is not None and r_idx % 512 == 0:
+                        cancelled()
+                    is_hdr = r_idx == 0
+                    fmt = hdr_fmt if is_hdr else data_fmt
+                    for c_idx, val in enumerate(row):
+                        if val is None:
+                            ws.write_blank(r_idx, c_idx, None, fmt)
+                        elif isinstance(val, bool):
+                            ws.write_boolean(r_idx, c_idx, val, fmt)
+                        elif isinstance(val, (int, float)):
+                            if isinstance(val, float) and not _math.isfinite(val):
+                                ws.write_string(r_idx, c_idx, str(val), fmt)
+                            else:
+                                ws.write_number(r_idx, c_idx, val, fmt)
+                        elif isinstance(val, _dt.datetime):
+                            ws.write_datetime(r_idx, c_idx, val, hdr_fmt if is_hdr else dt_fmt)
+                        elif isinstance(val, _dt.date):
+                            ws.write_datetime(r_idx, c_idx, _dt.datetime(val.year, val.month, val.day),
+                                              hdr_fmt if is_hdr else date_fmt)
+                        else:
+                            ws.write_string(r_idx, c_idx, str(val), fmt)
+            if cancelled is not None:
+                cancelled()
+            dst.close()
+            closed = True
+        except BaseException:
+            if not closed:
+                try:
+                    dst.close()
+                except Exception:
+                    pass
             tmp_path.unlink(missing_ok=True)
-        raise
+            raise
     finally:
-        dst.close()
+        # Windows requires closing Calamine's file handle BEFORE os.replace(tmp_path, path).
+        close_fn = getattr(cwb, 'close', None)
+        if callable(close_fn):
+            close_fn()
+        del cwb
     try:
         os.replace(tmp_path, path)
     except BaseException:

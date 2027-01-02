@@ -15,12 +15,13 @@ from urllib.parse import urljoin, urlsplit
 from urllib.parse import urlencode
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from fengshen_auth import safe_state
 from fengshen_bill import (
     AuthenticationRequired, BillCollectionError, DAILY_CREATE_URL,
     DAILY_QUERY_URL, DAILY_DOWNLOAD_URL, MONTHLY_QUERY_URL, MONTHLY_EXPORT_URL,
-    atomic_json, check_response_payload,
+    atomic_json, check_response_payload, login_rejection, transient_payload_error,
 )
 from fengshen_orders import secure_file_url, QUERY_URL, TASKS_URL, TASK_URL, EXPORT_URL, VIOLATIONS_URL, ENUMERATE_URL
 from fengshen_merchant_protocol import INVITE_AUTH,INVITE_ROOT,INVITE_TEAMS,INVITE_QUERY,INVITE_TEMPLATES,GRAY_URL,ATTENDANCE_EXPORT
@@ -85,17 +86,32 @@ class PlatformRateLimited(HttpTransportError):
         super().__init__("平台请求频率受限，请稍后恢复原任务；无需因此重新登录")
 
 
+class PlatformTransientError(HttpTransportError):
+    """Transient network/gateway/server error on an idempotent read-only request."""
+
+
 class HttpTransportRetryable(HttpTransportError):
     """A transient file response that may be requested again without resubmitting a task."""
+
+
+_TRANSIENT_HTTP_STATUSES = frozenset({408, 425, 500, 502, 503, 504})
+
+
+def _new_pooled_session(pool_size=16):
+    session = requests.Session()
+    adapter = HTTPAdapter(pool_connections=pool_size, pool_maxsize=pool_size)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    return session
 
 
 class FengshenHttpClient:
     """One worker owns one client; use the application collection lock outside it."""
 
     def __init__(self, state=None, *, session=None, files_session=None, cancelled=None):
-        self.session = session if session is not None else requests.Session()
+        self.session = session if session is not None else _new_pooled_session(16)
         # Signed file URLs use a different session: no platform cookies or shard.
-        self.files_session = files_session if files_session is not None else requests.Session()
+        self.files_session = files_session if files_session is not None else _new_pooled_session(16)
         self.cancelled = cancelled if cancelled is not None else threading.Event()
         self.auth_handler = None
         self.current_agency = None
@@ -107,6 +123,9 @@ class FengshenHttpClient:
         self._refreshing_auth = False
         self._last_order_query = None
         self.origins = []
+        self._isolated_local = threading.local()
+        self._isolated_sessions = []
+        self._isolated_lock = threading.Lock()
         if state is not None:
             self.reload_state(state)
 
@@ -136,6 +155,28 @@ class FengshenHttpClient:
     def close(self):
         self.session.close()
         self.files_session.close()
+        with self._isolated_lock:
+            sessions = list(self._isolated_sessions)
+            self._isolated_sessions.clear()
+        self._isolated_local = threading.local()
+        for sess in sessions:
+            try:
+                sess.close()
+            except Exception:
+                pass
+
+    def clone_read_only_client(self):
+        """Create a lightweight thread-safe client sharing current cookies for concurrent reads."""
+        cloned = FengshenHttpClient(
+            session=_new_pooled_session(8),
+            files_session=_new_pooled_session(4),
+            cancelled=self.cancelled,
+        )
+        cloned.session.cookies.update(self.session.cookies)
+        cloned.current_agency = self.current_agency
+        cloned.timeout = self.timeout
+        cloned.attempts = self.attempts
+        return cloned
 
     def checkpoint(self):
         if self.cancelled.is_set():
@@ -198,6 +239,12 @@ class FengshenHttpClient:
                     raise
                 self.cancelled.wait(2 ** (attempt + 1))
                 self.checkpoint()
+            except PlatformTransientError:
+                # Idempotent read-only queries may safely retry transient network/5xx/busy errors.
+                if url not in READ_ONLY_URLS or attempt == self.attempts - 1:
+                    raise
+                self.cancelled.wait(min(8.0, 1.5 * (2 ** attempt)))
+                self.checkpoint()
 
     def _request_json_once(self, method, url, *, params=None, body=None, shard_id=None):
         self.checkpoint()
@@ -226,20 +273,27 @@ class FengshenHttpClient:
                     raise HttpTransportError("当前账号无接口权限或平台要求额外验证")
                 if 300 <= response.status_code < 400:
                     raise AuthenticationRequired("风神要求重新认证，已停止接口请求")
+                if response.status_code in _TRANSIENT_HTTP_STATUSES:
+                    if url in READ_ONLY_URLS:
+                        raise PlatformTransientError(f"风神接口暂不可用（HTTP {response.status_code}）")
+                    raise HttpTransportError(f"风神接口请求未成功（HTTP {response.status_code}），请检查网络或平台状态")
                 if response.status_code != 200:
                     raise HttpTransportError("风神接口请求未成功，请检查网络或平台状态")
                 try:
                     value = json.loads(self._bounded_body(response, MAX_JSON))
                 except (ValueError, UnicodeError):
                     raise HttpTransportError("风神接口响应格式变化，已停止处理") from None
-                envelopes = (value, value.get("result")) if isinstance(value, dict) else ()
-                if any(isinstance(envelope, dict) and str(envelope.get("code")) in
-                       ("REQUEST_TOO_FREQUENT", "429") for envelope in envelopes):
+                transient_kind = transient_payload_error(value)
+                if transient_kind == "rate_limit":
                     raise PlatformRateLimited()
+                if transient_kind == "transient" and url in READ_ONLY_URLS:
+                    raise PlatformTransientError("风神接口服务繁忙或超时")
                 check_response_payload(value)
                 return value
         except requests.RequestException:
             # Never echo request exceptions: URLs and bodies can contain tokens.
+            if url in READ_ONLY_URLS:
+                raise PlatformTransientError("风神接口连接失败或超时") from None
             raise HttpTransportError("风神接口连接失败或超时，不会自动重复提交") from None
 
     def identity(self):
@@ -355,15 +409,21 @@ class FengshenHttpClient:
         """Stream to a temporary file; no redirects can disclose auth headers."""
         return self._download("GET", url, target, authenticated=authenticated)
 
+    def _thread_isolated_session(self):
+        isolated = getattr(self._isolated_local, "session", None)
+        if isolated is None:
+            isolated = _new_pooled_session(8)
+            self._isolated_local.session = isolated
+            with self._isolated_lock:
+                self._isolated_sessions.append(isolated)
+        return isolated
+
     def download_isolated(self, url, target, *, cancelled=None):
-        """Thread-safe unauthenticated signed-URL download using a dedicated Session."""
-        with requests.Session() as isolated:
-            helper = FengshenHttpClient(session=requests.Session(), files_session=isolated,
-                                        cancelled=self.cancelled if cancelled is None else cancelled)
-            try:
-                return helper._download("GET", url, target, authenticated=False)
-            finally:
-                helper.session.close()
+        """Thread-safe unauthenticated signed-URL download reusing a thread-local keep-alive Session."""
+        isolated = self._thread_isolated_session()
+        helper = FengshenHttpClient(session=isolated, files_session=isolated,
+                                    cancelled=self.cancelled if cancelled is None else cancelled)
+        return helper._download("GET", url, target, authenticated=False)
 
     def daily_file_url(self, task_id, agency_id):
         """Resolve an existing daily task's signed file URL; no export POST."""
@@ -371,24 +431,40 @@ class FengshenHttpClient:
                 or not re.fullmatch(r"\d{1,20}", agency_id)):
             raise HttpTransportError("日账单原任务编号或城市无效", "downloading", "submitted")
         url = DAILY_DOWNLOAD_URL + "?" + urlencode({"id": task_id, "agentId": agency_id})
-        self.checkpoint()
-        try:
-            response = self.session.get(url, headers=self._headers(url), timeout=(10, 45),
-                                        allow_redirects=False, stream=True)
-            with response:
-                if response.status_code in (401, 302, 303, 307, 308):
-                    raise AuthenticationRequired("日账单原文件读取需要重新登录")
-                if response.status_code != 200:
-                    raise HttpTransportError("平台未返回原日账单文件地址", "downloading", "submitted")
-                try:
-                    value = json.loads(self._bounded_body(response, MAX_JSON))
-                except (ValueError, UnicodeError):
-                    raise HttpTransportError("原日账单文件地址格式变化", "downloading", "submitted") from None
-                if not isinstance(value, str):
-                    raise HttpTransportError("原日账单文件地址不是字符串", "downloading", "submitted")
-                return secure_file_url(value)
-        except requests.RequestException:
-            raise HttpTransportError("原日账单文件地址连接失败", "downloading", "submitted") from None
+        max_attempts = 3
+        for attempt in range(max_attempts):
+            if attempt:
+                self.cancelled.wait(1.5 * attempt)
+            self.checkpoint()
+            try:
+                response = self.session.get(url, headers=self._headers(url), timeout=(10, 45),
+                                            allow_redirects=False, stream=True)
+                with response:
+                    if response.status_code in (401, 302, 303, 307, 308):
+                        raise AuthenticationRequired("日账单原文件读取需要重新登录")
+                    if response.status_code in (408, 425, 429, 500, 502, 503, 504):
+                        if attempt < max_attempts - 1:
+                            continue
+                        raise HttpTransportError(f"平台未返回原日账单文件地址（HTTP {response.status_code}）",
+                                                 "downloading", "submitted")
+                    if response.status_code != 200:
+                        raise HttpTransportError("平台未返回原日账单文件地址", "downloading", "submitted")
+                    try:
+                        value = json.loads(self._bounded_body(response, MAX_JSON))
+                    except (ValueError, UnicodeError):
+                        raise HttpTransportError("原日账单文件地址格式变化", "downloading", "submitted") from None
+                    if isinstance(value, dict):
+                        if login_rejection(value):
+                            raise AuthenticationRequired("日账单原文件读取需要重新登录")
+                        if transient_payload_error(value) and attempt < max_attempts - 1:
+                            continue
+                    if not isinstance(value, str):
+                        raise HttpTransportError("原日账单文件地址不是字符串", "downloading", "submitted")
+                    return secure_file_url(value)
+            except requests.RequestException:
+                if attempt < max_attempts - 1:
+                    continue
+                raise HttpTransportError("原日账单文件地址连接失败", "downloading", "submitted") from None
 
     def _download(self, method, url, target, *, authenticated=False, params=None, body=None):
         target = Path(target)
@@ -449,6 +525,8 @@ class FengshenHttpClient:
                                 payload = json.loads(self._bounded_body(response, MAX_FILE))
                             except (ValueError, UnicodeError):
                                 raise HttpTransportError("平台同步导出返回格式异常", "downloading", "submitted") from None
+                            if transient_payload_error(payload):
+                                raise HttpTransportRetryable("平台同步导出服务繁忙或限流", "downloading", "unknown")
                             check_response_payload(payload)
                             result_obj = payload.get("result") if isinstance(payload, dict) else None
                             data_obj = result_obj.get("data") if isinstance(result_obj, dict) and "data" in result_obj else (
@@ -477,6 +555,12 @@ class FengshenHttpClient:
                                 output.write(decoded)
                             temporary.rename(target)
                             return target
+                        try:
+                            err_payload = json.loads(self._bounded_body(response, MAX_JSON))
+                        except (ValueError, UnicodeError, HttpTransportError):
+                            err_payload = None
+                        if isinstance(err_payload, dict) and login_rejection(err_payload):
+                            raise AuthenticationRequired("文件下载登录已失效，请重新登录")
                         raise HttpTransportRetryable("平台未返回文件，请检查导出权限或验证码",
                                                      "downloading", "unknown")
                     size = 0

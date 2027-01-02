@@ -453,15 +453,38 @@ class RiderHttpCollector:
 
         from concurrent.futures import ThreadPoolExecutor
         import math
+        import threading
+        import requests as _requests
 
-        def _fetch_page(q_status, p_num, p_size):
+        _worker_local = threading.local()
+        _cloned_clients = []
+        _cloned_lock = threading.Lock()
+        _can_clone = (
+            callable(getattr(self.client, "clone_read_only_client", None))
+            and isinstance(getattr(self.client, "session", None), _requests.Session)
+            and getattr(self.client.request_json, "__self__", None) is self.client
+        )
+
+        def _worker_client():
+            if not _can_clone:
+                return self.client
+            cli = getattr(_worker_local, "client", None)
+            if cli is None:
+                cli = self.client.clone_read_only_client()
+                _worker_local.client = cli
+                with _cloned_lock:
+                    _cloned_clients.append(cli)
+            return cli
+
+        def _fetch_page(q_status, p_num, p_size, *, use_worker_client=False):
             self._checkpoint()
             body = {"params": {"request": {
                 "pageNum": p_num,
                 "pageSize": p_size,
                 "status": [q_status],
             }}}
-            payload = self.client.request_json("POST", SALARY_PLAN_BINDING_URL, body=body)
+            cli = _worker_client() if use_worker_client else self.client
+            payload = cli.request_json("POST", SALARY_PLAN_BINDING_URL, body=body)
             result_box = payload.get("result") if isinstance(payload, dict) else None
             if not isinstance(result_box, dict) or result_box.get("success") is False:
                 raise _fail("薪资方案绑定接口返回异常，未发布文件")
@@ -509,37 +532,47 @@ class RiderHttpCollector:
 
         # 风神 salary.bind.queryList 的 status 数组仅支持单值查询；优先 pageSize=200 + 3 并发翻页提速，
         # 若单页响应触发平台大小限制自动降级回 pageSize=100 保稳。
-        for query_status in ("EFFECTIVE", "WAIT_EFFECTIVE", "WAIT_CONFIRM"):
-            page_size = 200
-            try:
-                total, first_batch = _fetch_page(query_status, 1, page_size)
-            except HttpTransportError as exc:
-                if "超过大小限制" in str(exc):
-                    page_size = 100
+        try:
+            for query_status in ("EFFECTIVE", "WAIT_EFFECTIVE", "WAIT_CONFIRM"):
+                page_size = 200
+                try:
                     total, first_batch = _fetch_page(query_status, 1, page_size)
-                else:
-                    raise
-            _append_batch(first_batch)
-            if not first_batch or len(first_batch) < page_size or total <= page_size:
-                continue
-            total_pages = min(500, math.ceil(total / page_size))
-            if total_pages > 500:
-                raise _fail("薪资方案绑定分页超过安全上限，已停止拉取")
-            remaining_pages = list(range(2, total_pages + 1))
-            with ThreadPoolExecutor(max_workers=3) as pool:
-                futures = {p: pool.submit(_fetch_page, query_status, p, page_size) for p in remaining_pages}
-                for p in remaining_pages:
-                    try:
-                        _, batch = futures[p].result()
-                    except HttpTransportError as exc:
-                        if page_size == 200 and "超过大小限制" in str(exc):
-                            # 拆分该 200 条页为两页 100 条补拉
-                            _, b1 = _fetch_page(query_status, p * 2 - 1, 100)
-                            _, b2 = _fetch_page(query_status, p * 2, 100)
-                            batch = list(b1) + list(b2)
-                        else:
-                            raise
-                    _append_batch(batch)
+                except HttpTransportError as exc:
+                    if "超过大小限制" in str(exc):
+                        page_size = 100
+                        total, first_batch = _fetch_page(query_status, 1, page_size)
+                    else:
+                        raise
+                _append_batch(first_batch)
+                if not first_batch or len(first_batch) < page_size or total <= page_size:
+                    continue
+                total_pages = min(500, math.ceil(total / page_size))
+                if total_pages > 500:
+                    raise _fail("薪资方案绑定分页超过安全上限，已停止拉取")
+                remaining_pages = list(range(2, total_pages + 1))
+                with ThreadPoolExecutor(max_workers=3) as pool:
+                    futures = {
+                        p: pool.submit(_fetch_page, query_status, p, page_size, use_worker_client=True)
+                        for p in remaining_pages
+                    }
+                    for p in remaining_pages:
+                        try:
+                            _, batch = futures[p].result()
+                        except HttpTransportError as exc:
+                            if page_size == 200 and "超过大小限制" in str(exc):
+                                # 拆分该 200 条页为两页 100 条补拉
+                                _, b1 = _fetch_page(query_status, p * 2 - 1, 100)
+                                _, b2 = _fetch_page(query_status, p * 2, 100)
+                                batch = list(b1) + list(b2)
+                            else:
+                                raise
+                        _append_batch(batch)
+        finally:
+            for cli in _cloned_clients:
+                try:
+                    cli.close()
+                except Exception:
+                    pass
 
         output = Path(raw).resolve()
         output.mkdir(parents=True, exist_ok=True)

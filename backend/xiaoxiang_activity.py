@@ -194,36 +194,58 @@ def _wait_notice(session, title, since_ms, log, cancelled):
         data = xiaoxiang_lighthouse._post(
             session, xiaoxiang_lighthouse.LIST_PATH,
             {'supplierId': xiaoxiang_lighthouse.SUPPLIER_ID,
-             'paging': {'offset': 0, 'limit': 20}})
+             'paging': {'offset': 0, 'limit': 20}},
+            cancelled=cancelled)
         record = _pick_notice(data.get('noticeRecordList') or [], title, since_ms)
         if record is not None:
             log('[进度] 已生成导出通知：{}（{}）'.format(title, record.get('id')))
             return record
-        time.sleep(NOTICE_POLL_INTERVAL)
+        if cancelled is not None:
+            cancelled.wait(NOTICE_POLL_INTERVAL)
+        else:
+            time.sleep(NOTICE_POLL_INTERVAL)
     raise LighthouseError('平台活动导出通知生成超时（{}），请稍后重试'.format(title))
 
 
-def _download_source(url, target):
+def _download_source(url, target, cancelled=None):
     target = Path(target)
-    part = target.with_suffix(target.suffix + '.part')
-    try:
-        with requests.get(url, stream=True, timeout=(10, 180),
-                          headers={'User-Agent': xiaoxiang_lighthouse.HEADERS['User-Agent']}) as response:
-            if response.status_code != 200:
-                raise LighthouseError('平台活动导出文件下载返回 HTTP {}'.format(response.status_code))
-            with part.open('wb') as stream:
-                for chunk in response.iter_content(1024 * 1024):
-                    if chunk:
-                        stream.write(chunk)
-        os.replace(part, target)
-    except requests.RequestException as exc:
-        raise LighthouseError('平台活动导出文件下载中断，请重试') from exc
-    finally:
-        part.unlink(missing_ok=True)
+    xiaoxiang_lighthouse.download_with_retry(
+        url, target, desc='平台活动导出文件下载', cancelled=cancelled,
+    )
     return target
 
 
 def _read_source(path, spec):
+    raw_rows = None
+    try:
+        from python_calamine import CalamineWorkbook
+        wb = CalamineWorkbook.from_path(str(path))
+        if wb.sheet_names:
+            raw_rows = wb.get_sheet_by_index(0).to_python()
+    except Exception:
+        raw_rows = None
+
+    if raw_rows is not None:
+        header, header_index = None, -1
+        for index in range(min(HEADER_SCAN_GUARD, len(raw_rows))):
+            values = [str(value).strip() if value is not None else '' for value in raw_rows[index]]
+            if '活动ID' in values and all(name in values for name in spec['required']):
+                header, header_index = values, index
+                break
+        if header is None:
+            raise LighthouseError('平台活动导出文件缺少关键列（{}）'.format('、'.join(spec['required'])))
+        while header and not header[-1]:
+            header.pop()
+        n_cols = len(header)
+        rows = []
+        for row in raw_rows[header_index + 1:]:
+            if len(rows) >= ROW_GUARD:
+                raise LighthouseError('平台活动导出文件行数超出保护上限，未发布文件')
+            if not any(value not in (None, '') for value in row):
+                continue
+            rows.append(list(row[:n_cols]))
+        return header, rows
+
     book = load_workbook(path, read_only=True, data_only=True)
     try:
         sheet = book[book.sheetnames[0]]
@@ -282,43 +304,60 @@ def _value(header, spec, value):
 
 
 def _write_workbook(header, records, target, sheet_title, cancelled):
+    import xlsxwriter
+
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name('.activity_' + uuid.uuid4().hex + '.xlsx')
     widths = [display_width(name) for name in header]
-    for values in records:
+    for values in records[:2000]:
         for index, value in enumerate(values):
             widths[index] = max(widths[index], display_width(value))
-    workbook = Workbook(write_only=True)
-    sheet = workbook.create_sheet(sheet_title)
-    prepared_write_only_rows(sheet)
-    sheet.freeze_panes = 'A2'
-    apply_style = style_applier(sheet, font=DAILY_FONT, alignment=DAILY_CENTER)
-    for index, width in enumerate(widths, 1):
-        sheet.column_dimensions[get_column_letter(index)].width = column_width(width)
-
-    def cells(values, fill=None):
-        result = []
-        for value in values:
-            cell = WriteOnlyCell(sheet, value=value)
-            if isinstance(value, str):
-                cell.data_type = 's'
-            apply_style(cell)
-            if fill is not None:
-                cell.fill = fill
-            result.append(cell)
-        return result
-
+    workbook = xlsxwriter.Workbook(str(temporary), {
+        'constant_memory': True,
+        'strings_to_formulas': False,
+        'strings_to_urls': False,
+        'remove_timezone': True,
+    })
+    closed = False
     try:
-        sheet.append(cells(header, DAILY_HEADER_FILL))
-        for values in records:
-            _check(cancelled)
-            sheet.append(cells(values))
+        sheet = workbook.add_worksheet(sheet_title)
+        sheet.freeze_panes(1, 0)
+        hdr_fmt = workbook.add_format({
+            'font_name': '微软雅黑', 'font_size': 10,
+            'align': 'center', 'valign': 'vcenter',
+            'bg_color': '#FDEADA',
+        })
+        cell_fmt = workbook.add_format({
+            'font_name': '微软雅黑', 'font_size': 10,
+            'align': 'center', 'valign': 'vcenter',
+        })
+        for index, width in enumerate(widths):
+            sheet.set_column(index, index, column_width(width))
+        for col_idx, name in enumerate(header):
+            sheet.write_string(0, col_idx, str(name), hdr_fmt)
+        for row_idx, values in enumerate(records, start=1):
+            if row_idx & 255 == 0:
+                _check(cancelled)
+            for col_idx, value in enumerate(values):
+                if value is None:
+                    sheet.write_blank(row_idx, col_idx, None, cell_fmt)
+                elif isinstance(value, bool):
+                    sheet.write_boolean(row_idx, col_idx, value, cell_fmt)
+                elif isinstance(value, (int, float)):
+                    sheet.write_number(row_idx, col_idx, value, cell_fmt)
+                else:
+                    sheet.write_string(row_idx, col_idx, str(value), cell_fmt)
         _check(cancelled)
-        workbook.save(temporary)
+        workbook.close()
+        closed = True
         os.replace(temporary, target)
     finally:
-        workbook.close()
+        if not closed:
+            try:
+                workbook.close()
+            except Exception:
+                pass
         temporary.unlink(missing_ok=True)
     return {'rows': len(records), 'columns': len(header)}
 
@@ -352,7 +391,7 @@ def generate_activity_export(kind, directory, log=None, cancelled=None):
     directory.mkdir(parents=True, exist_ok=True)
     source = directory / ('.activity_source_' + uuid.uuid4().hex + '.xlsx')
     try:
-        _download_source(record['fileUrl'], source)
+        _download_source(record['fileUrl'], source, cancelled=cancelled)
         _check(cancelled)
         header, rows = _read_source(source, spec)
         if not rows:

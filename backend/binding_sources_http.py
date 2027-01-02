@@ -93,16 +93,43 @@ def authenticated(source, log, cancelled):
     raise BillCollectionError(SOURCES[source]['label'] + '登录等待超时，未提交导出')
 
 
-def query(session, source, path, params=None):
+def query(session, source, path, params=None, cancelled=None):
     url = 'https://' + SOURCES[source]['host'] + '/prod-api/' + path
-    try:
-        response = session.get(url, params=params, timeout=40, allow_redirects=False)
-        payload = _response_json(response)
-        if response.status_code != 200 or payload.get('code') != 200:
-            raise ValueError()
-        return payload
-    except Exception:
-        raise BillCollectionError(SOURCES[source]['label'] + '只读查询未成功，请检查登录及资料权限') from None
+    retryable = (408, 425, 429, 500, 502, 503, 504)
+    max_attempts = 3
+    for attempt in range(max_attempts):
+        if attempt:
+            delay = 1.0 * attempt
+            wait_fn = getattr(cancelled, 'wait', None) if cancelled is not None else None
+            if callable(wait_fn):
+                if wait_fn(delay):
+                    raise BillCollectionError(SOURCES[source]['label'] + '查询已取消')
+            else:
+                time.sleep(delay)
+        try:
+            response = session.get(url, params=params, timeout=40, allow_redirects=False)
+        except requests.RequestException:
+            if attempt < max_attempts - 1:
+                continue
+            raise BillCollectionError(SOURCES[source]['label'] + '只读查询连接失败或超时，请稍后重试') from None
+        if response.status_code in (401, 403):
+            raise SourceAuthenticationRequired(SOURCES[source]['label'] + '登录已失效，请重新登录认证')
+        if response.status_code in retryable:
+            if attempt < max_attempts - 1:
+                continue
+            raise BillCollectionError(f"{SOURCES[source]['label']}只读查询失败（HTTP {response.status_code}）")
+        try:
+            payload = _response_json(response)
+        except Exception:
+            if attempt < max_attempts - 1:
+                continue
+            raise BillCollectionError(SOURCES[source]['label'] + '只读查询未成功，请检查登录及资料权限') from None
+        if response.status_code == 200 and payload.get('code') == 200:
+            return payload
+        if str(payload.get('code')) == '401':
+            raise SourceAuthenticationRequired(SOURCES[source]['label'] + '登录已失效，请重新登录认证')
+        raise BillCollectionError(SOURCES[source]['label'] + '只读查询未成功，请检查登录及资料权限')
+    raise BillCollectionError(SOURCES[source]['label'] + '只读查询未成功，请检查登录及资料权限')
 
 
 def export_once(session, source, path, params, output, cancelled):
@@ -383,7 +410,7 @@ class BindingSources:
         with authenticated('lanorange_mdr', self.log, self.cancelled) as session:
             params = [('proxyMonth', month)]
             page = mdr_json(session, '/admin/rider/commission-proxy/page',
-                            params + [('pageNum', '1'), ('pageSize', '10')], self.log)
+                            params + [('pageNum', '1'), ('pageSize', '10')], self.log, self.cancelled)
             total = mdr_total(page)
             if type(total) is not int or total < 0: raise BillCollectionError('新蓝橙佣金代领查询总数无效')
             self.log('[下载] 正在通过新蓝橙 HTTP 接口导出对应月份佣金代领原始资料')

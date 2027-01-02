@@ -225,10 +225,43 @@ def _months_in_range(start: str, end: str) -> set[str]:
 class QuarkActivityBoardClient:
     """Read-only client for Fengshen's Quark BI 商对骑活动看板 (reportId=1834532)."""
 
+    _RETRYABLE_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
+
     def __init__(self, fengshen_client, log=lambda msg: None):
         self.client = fengshen_client
         self.log = log
         self._ctx: dict | None = None
+
+    def _http_request(self, method: str, url: str, *, desc: str, attempts: int = 3, **kwargs):
+        import requests
+        from fengshen_bill import AuthenticationRequired
+
+        last_status = None
+        for attempt in range(attempts):
+            if attempt:
+                wait_s = min(6.0, 1.5 * (2 ** (attempt - 1)))
+                cancelled = getattr(self.client, "cancelled", None)
+                if cancelled is not None:
+                    cancelled.wait(wait_s)
+            self.client.checkpoint()
+            try:
+                fn = self.client.session.get if method == "GET" else self.client.session.post
+                resp = fn(url, **kwargs)
+            except requests.RequestException:
+                if attempt < attempts - 1:
+                    continue
+                raise BillCollectionError(f"{desc}连接失败或超时，请稍后重试") from None
+            if resp.status_code == 401:
+                raise AuthenticationRequired("风神骑士活动看板登录已失效，请重新登录")
+            if resp.status_code in self._RETRYABLE_STATUSES:
+                last_status = resp.status_code
+                if attempt < attempts - 1:
+                    continue
+                raise BillCollectionError(f"{desc}失败（HTTP {last_status}）")
+            if resp.status_code != 200:
+                raise BillCollectionError(f"{desc}失败（HTTP {resp.status_code}）")
+            return resp
+        raise BillCollectionError(f"{desc}失败")
 
     def _ensure_context(self) -> dict:
         if self._ctx is not None:
@@ -239,21 +272,22 @@ class QuarkActivityBoardClient:
             "Origin": "https://a.ele.me",
             "Referer": "https://a.ele.me/",
         }
-        resp = self.client.session.get(
+        resp = self._http_request(
+            "GET",
             FBI_GET_REPORT_URL,
+            desc="风神骑士活动看板入口获取",
             headers=hdrs,
             params={"reportId": ACTIVITY_BOARD_REPORT_ID},
             timeout=(10, 25),
         )
-        if resp.status_code != 200:
-            raise BillCollectionError(f"风神骑士活动看板入口获取失败（HTTP {resp.status_code}）")
-        payload = resp.json()
+        try:
+            payload = resp.json()
+        except ValueError:
+            raise BillCollectionError("风神骑士活动看板入口响应格式异常") from None
         qurl = ((payload.get("data") or {}) if isinstance(payload, dict) else {}).get("url")
         if not qurl:
             raise BillCollectionError("风神骑士活动看板未返回访问地址，请检查登录状态和看板权限")
-        page_resp = self.client.session.get(qurl, timeout=(10, 30))
-        if page_resp.status_code != 200:
-            raise BillCollectionError(f"风神骑士活动看板页面加载失败（HTTP {page_resp.status_code}）")
+        self._http_request("GET", qurl, desc="风神骑士活动看板页面加载", timeout=(10, 30))
         qs = parse_qs(urlparse(qurl).query)
         qparams = (qs.get("QUARK_PARAMS") or [""])[0]
         da_app = (qs.get("DA_APP_NAME") or [""])[0]
@@ -262,15 +296,18 @@ class QuarkActivityBoardClient:
             "Origin": "https://quark.alibaba.com",
             "Referer": qurl,
         }
-        detail_resp = self.client.session.get(
+        detail_resp = self._http_request(
+            "GET",
             QUARK_PAGE_DETAIL_URL,
+            desc="风神骑士活动看板配置读取",
             headers=qhdrs,
             params={"id": ACTIVITY_BOARD_REPORT_ID, "QUARK_PARAMS": qparams, "DA_APP_NAME": da_app},
             timeout=(10, 30),
         )
-        if detail_resp.status_code != 200:
-            raise BillCollectionError(f"风神骑士活动看板配置读取失败（HTTP {detail_resp.status_code}）")
-        detail_json = detail_resp.json()
+        try:
+            detail_json = detail_resp.json()
+        except ValueError:
+            raise BillCollectionError("风神骑士活动看板配置响应格式异常") from None
         if not detail_json.get("success"):
             raise BillCollectionError(f"风神骑士活动看板配置异常：{detail_json.get('message') or '未知错误'}")
         vm = (detail_json.get("data") or {}).get("viewModule") or {}
@@ -304,6 +341,8 @@ class QuarkActivityBoardClient:
         extra_filters: bool = True,
     ) -> tuple[list[str], list[dict[str, str]]]:
         """Fetch all rows of one table in 商对骑活动看板 for the given agency and optional date range."""
+        from fengshen_bill import AuthenticationRequired, login_rejection, transient_payload_error
+
         spec = TABLE_SPECS[table_key]
         ctx = self._ensure_context()
         widget = ctx["by_wid"].get(spec["widget_id"]) or ctx["by_name"].get(spec["widget_name"])
@@ -351,18 +390,37 @@ class QuarkActivityBoardClient:
                 "metaTime": ctx["meta_time"],
                 "configs": cfgs,
             }
-            resp = self.client.session.post(
-                QUARK_WIDGET_DATA_URL,
-                headers={**ctx["qhdrs"], "Content-Type": "application/json"},
-                params={"QUARK_PARAMS": ctx["qparams"], "DA_APP_NAME": ctx["da_app"], "_": "fbi-common-table"},
-                json={"params": body},
-                timeout=(10, 45),
-            )
-            if resp.status_code != 200:
-                raise BillCollectionError(f"骑士活动看板数据读取失败（{spec['sheet']}，HTTP {resp.status_code}）")
-            rj = resp.json()
-            if not rj.get("success"):
-                raise BillCollectionError(f"骑士活动看板查询失败（{spec['sheet']}）：{rj.get('message') or '未知错误'}")
+            rj = None
+            for attempt in range(3):
+                if attempt:
+                    cancelled = getattr(self.client, "cancelled", None)
+                    if cancelled is not None:
+                        cancelled.wait(min(6.0, 1.5 * attempt))
+                    self.client.checkpoint()
+                resp = self._http_request(
+                    "POST",
+                    QUARK_WIDGET_DATA_URL,
+                    desc=f"骑士活动看板数据读取（{spec['sheet']}）",
+                    headers={**ctx["qhdrs"], "Content-Type": "application/json"},
+                    params={"QUARK_PARAMS": ctx["qparams"], "DA_APP_NAME": ctx["da_app"], "_": "fbi-common-table"},
+                    json={"params": body},
+                    timeout=(10, 45),
+                )
+                try:
+                    rj = resp.json()
+                except ValueError:
+                    if attempt < 2:
+                        continue
+                    raise BillCollectionError(f"骑士活动看板返回格式异常（{spec['sheet']}）") from None
+                if isinstance(rj, dict) and login_rejection(rj):
+                    raise AuthenticationRequired("风神骑士活动看板登录已失效，请重新登录")
+                if isinstance(rj, dict) and rj.get("success"):
+                    break
+                if isinstance(rj, dict) and transient_payload_error(rj) and attempt < 2:
+                    continue
+                raise BillCollectionError(
+                    f"骑士活动看板查询失败（{spec['sheet']}）：{(rj or {}).get('message') or '未知错误'}"
+                )
             val_list = (rj.get("data") or {}).get("value") or []
             if not val_list:
                 break

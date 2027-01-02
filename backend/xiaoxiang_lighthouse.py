@@ -20,6 +20,7 @@ import warnings
 import zipfile
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from fengshen_auth import dpapi
 from fengshen_bill import atomic_json, BillCollectionError
@@ -164,8 +165,14 @@ def save_state(state, path=None):
             temporary.unlink(missing_ok=True)
 
 
+TRANSIENT_HTTP_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
+
+
 def session_from_state(state):
     session = requests.Session()
+    adapter = HTTPAdapter(pool_connections=12, pool_maxsize=12)
+    session.mount('https://', adapter)
+    session.mount('http://', adapter)
     session.headers.update(HEADERS)
     for cookie in scoped_state(state)['cookies']:
         session.cookies.set(cookie['name'], cookie['value'],
@@ -173,11 +180,96 @@ def session_from_state(state):
     return session
 
 
-def _post(session, path, payload):
-    try:
-        response = session.post(BASE + path, json=payload, timeout=30)
-    except requests.RequestException as exc:
-        raise LighthouseError('连接小象灯塔失败，请检查网络后重试') from exc
+def request_with_retry(fn, *, desc, cancelled=None, attempts=3, base_delay=0.6):
+    """Execute an idempotent HTTP request with bounded retry on network blips / 429 / 5xx."""
+    last_status = None
+    for attempt in range(attempts):
+        if attempt:
+            delay = base_delay * (2 ** (attempt - 1))
+            wait_fn = getattr(cancelled, 'wait', None) if cancelled is not None else None
+            if callable(wait_fn):
+                if wait_fn(delay):
+                    raise LighthouseError(f'{desc}已取消')
+            else:
+                time.sleep(delay)
+        if cancelled is not None and cancelled.is_set():
+            raise LighthouseError(f'{desc}已取消')
+        try:
+            response = fn()
+        except requests.RequestException as exc:
+            if attempt < attempts - 1:
+                continue
+            raise LighthouseError(f'连接{desc}失败，请检查网络后重试') from exc
+        status = getattr(response, 'status_code', None)
+        if status in TRANSIENT_HTTP_STATUSES:
+            last_status = status
+            if attempt < attempts - 1:
+                continue
+            raise LighthouseError(f'{desc}接口返回 HTTP {last_status}')
+        return response
+    raise LighthouseError(f'{desc}接口请求失败')
+
+
+def download_with_retry(url, target, *, desc='附件下载', cancelled=None, attempts=3, headers=None,
+                        validate=None):
+    """Stream-download a file with bounded retry on transient network/5xx/truncation errors."""
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.with_suffix(target.suffix + '.part')
+    req_headers = headers if headers is not None else {'User-Agent': HEADERS['User-Agent']}
+    for attempt in range(attempts):
+        if attempt:
+            delay = 0.8 * (2 ** (attempt - 1))
+            wait_fn = getattr(cancelled, 'wait', None) if cancelled is not None else None
+            if callable(wait_fn):
+                if wait_fn(delay):
+                    raise LighthouseError(f'{desc}已取消')
+            else:
+                time.sleep(delay)
+        if cancelled is not None and cancelled.is_set():
+            raise LighthouseError(f'{desc}已取消')
+        try:
+            with requests.get(url, stream=True, timeout=(10, 180), headers=req_headers) as response:
+                status = response.status_code
+                if status in TRANSIENT_HTTP_STATUSES:
+                    if attempt < attempts - 1:
+                        continue
+                    raise LighthouseError(f'{desc}返回 HTTP {status}')
+                if status != 200:
+                    raise LighthouseError(f'{desc}返回 HTTP {status}')
+                written = 0
+                with part.open('wb') as stream:
+                    for chunk in response.iter_content(1024 * 1024):
+                        if cancelled is not None and cancelled.is_set():
+                            raise LighthouseError(f'{desc}已取消')
+                        if chunk:
+                            written += len(chunk)
+                            stream.write(chunk)
+                expected_len = str(response.headers.get('Content-Length') or '').strip()
+                if expected_len.isdigit() and written != int(expected_len):
+                    if attempt < attempts - 1:
+                        continue
+                    raise LighthouseError(f'{desc}传输未完整结束，请重试')
+            extra = validate(part) if validate is not None else None
+            os.replace(part, target)
+            return extra
+        except requests.RequestException as exc:
+            if attempt < attempts - 1:
+                continue
+            raise LighthouseError(f'{desc}中断，请重试') from exc
+        finally:
+            part.unlink(missing_ok=True)
+    raise LighthouseError(f'{desc}中断，请重试')
+
+
+def _post(session, path, payload, cancelled=None):
+    response = request_with_retry(
+        lambda: session.post(BASE + path, json=payload, timeout=30),
+        desc='小象灯塔',
+        cancelled=cancelled,
+    )
+    if response.status_code in (401, 403):
+        raise SessionExpired('小象灯塔登录已失效，请重新登录')
     if response.status_code != 200:
         raise LighthouseError('小象灯塔接口返回 HTTP {}'.format(response.status_code))
     if 'passport.meituan.com' in str(getattr(response, 'url', '') or '') \
@@ -259,22 +351,7 @@ def validate_workbook(path):
 
 def _download(url, target):
     target = Path(target)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    part = target.with_suffix(target.suffix + '.part')
-    try:
-        with requests.get(url, stream=True, timeout=(10, 180), headers={'User-Agent': HEADERS['User-Agent']}) as response:
-            if response.status_code != 200:
-                raise LighthouseError('附件下载返回 HTTP {}'.format(response.status_code))
-            with part.open('wb') as stream:
-                for chunk in response.iter_content(1024 * 1024):
-                    if chunk:
-                        stream.write(chunk)
-        info = validate_workbook(part)
-        os.replace(part, target)
-    except requests.RequestException as exc:
-        raise LighthouseError('附件下载中断，请重试') from exc
-    finally:
-        part.unlink(missing_ok=True)
+    info = download_with_retry(url, target, desc='附件下载', validate=validate_workbook)
     with target.open('rb') as stream:
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     info.update({'bytes': target.stat().st_size, 'sha256': digest})

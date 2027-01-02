@@ -131,11 +131,20 @@ def build_rider_monthly_summaries(root, config, files, items, cancelled, report=
         merged_bill_rows: list[list] = []
         merged_acts: dict[str, tuple[list[str], list[list]]] = {}
 
-        for position, (city, path) in enumerate(source_paths, 1):
+        if cancelled.is_set():
+            raise BillCollectionError('下载任务已取消，未生成汇总')
+        from concurrent.futures import ThreadPoolExecutor
+        workers = min(4, len(source_paths))
+        if workers > 1:
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='ub-sum-read') as pool:
+                extracted = list(pool.map(lambda item: _extract_city_bill_and_activities(item[1]), source_paths))
+        else:
+            extracted = [_extract_city_bill_and_activities(p) for _, p in source_paths]
+
+        for position, ((city, _path), (headers, header_labels, data_rows, act_map)) in enumerate(zip(source_paths, extracted), 1):
             if cancelled.is_set():
                 raise BillCollectionError('下载任务已取消，未生成汇总')
             report(f'[汇总] 正在合并 {city}（{position}/{len(source_paths)}）')
-            headers, header_labels, data_rows, act_map = _extract_city_bill_and_activities(path)
             if merged_headers is None:
                 merged_headers = headers
                 expected_labels = header_labels

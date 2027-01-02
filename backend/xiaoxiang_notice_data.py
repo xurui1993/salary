@@ -243,25 +243,12 @@ def select_notice_attachments(detail, spec):
     return picked
 
 
-def _download_attachment(url, target):
-    """通知附件直链下载（S3 公网地址，仅校验 HTTP 状态；结构由 _load_table 校验）。"""
+def _download_attachment(url, target, cancelled=None):
+    """通知附件直链下载（S3 公网地址，带重试与完整性校验；结构由 _load_table 校验）。"""
     target = Path(target)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    part = target.with_suffix(target.suffix + '.part')
-    try:
-        with requests.get(url, stream=True, timeout=(10, 180),
-                          headers={'User-Agent': xiaoxiang_lighthouse.HEADERS['User-Agent']}) as response:
-            if response.status_code != 200:
-                raise LighthouseError('附件下载返回 HTTP {}'.format(response.status_code))
-            with part.open('wb') as stream:
-                for chunk in response.iter_content(1024 * 1024):
-                    if chunk:
-                        stream.write(chunk)
-        os.replace(part, target)
-    except requests.RequestException as exc:
-        raise LighthouseError('附件下载中断，请重试') from exc
-    finally:
-        part.unlink(missing_ok=True)
+    xiaoxiang_lighthouse.download_with_retry(
+        url, target, desc='附件下载', cancelled=cancelled,
+    )
     return target
 
 
@@ -910,6 +897,8 @@ def _convert_row(row, header, spec, date_index):
 
 def write_notice_workbook(header, records, spec, target, cancelled=None):
     """系统标准样式：微软雅黑 10、居中、自适应列宽、冻结首行、表头浅橙底色。"""
+    import xlsxwriter
+
     if not records:
         raise LighthouseError('没有可写入的{}数据'.format(spec['label']))
     if cancelled is not None and cancelled.is_set():
@@ -924,43 +913,52 @@ def write_notice_workbook(header, records, spec, target, cancelled=None):
     for values in converted[:2000]:
         for index, value in enumerate(values):
             widths[index] = max(widths[index], display_width(value))
-    workbook = Workbook(write_only=True)
-    sheet = workbook.create_sheet(label)
-    prepared_write_only_rows(sheet)
-    sheet.freeze_panes = 'A2'
-    apply_style = style_applier(sheet, font=DAILY_FONT, alignment=DAILY_CENTER)
-    for index, width in enumerate(widths, 1):
-        sheet.column_dimensions[get_column_letter(index)].width = column_width(width)
-
-    def cells(values, fill=None):
-        result = []
-        for value in values:
-            cell = WriteOnlyCell(sheet, value=value)
-            if isinstance(value, str):
-                cell.data_type = 's'
-            apply_style(cell)
-            if fill is not None:
-                cell.fill = fill
-            result.append(cell)
-        return result
-
-    saved = False
+    workbook = xlsxwriter.Workbook(str(temporary), {
+        'constant_memory': True,
+        'strings_to_formulas': False,
+        'strings_to_urls': False,
+        'remove_timezone': True,
+    })
+    closed = False
     try:
-        sheet.append(cells(header, DAILY_HEADER_FILL))
-        for values in converted:
-            if cancelled is not None and cancelled.is_set():
+        sheet = workbook.add_worksheet(label)
+        sheet.freeze_panes(1, 0)
+        hdr_fmt = workbook.add_format({
+            'font_name': '微软雅黑', 'font_size': 10,
+            'align': 'center', 'valign': 'vcenter',
+            'bg_color': '#FDEADA',
+        })
+        cell_fmt = workbook.add_format({
+            'font_name': '微软雅黑', 'font_size': 10,
+            'align': 'center', 'valign': 'vcenter',
+        })
+        for index, width in enumerate(widths):
+            sheet.set_column(index, index, column_width(width))
+        for col_idx, name in enumerate(header):
+            sheet.write_string(0, col_idx, str(name), hdr_fmt)
+        for row_idx, values in enumerate(converted, start=1):
+            if row_idx & 255 == 0 and cancelled is not None and cancelled.is_set():
                 raise LighthouseError('{}已取消'.format(label))
-            sheet.append(cells(values))
-        workbook.save(temporary)
-        saved = True
+            for col_idx, value in enumerate(values):
+                if value is None:
+                    sheet.write_blank(row_idx, col_idx, None, cell_fmt)
+                elif isinstance(value, bool):
+                    sheet.write_boolean(row_idx, col_idx, value, cell_fmt)
+                elif isinstance(value, (int, float)):
+                    sheet.write_number(row_idx, col_idx, value, cell_fmt)
+                else:
+                    sheet.write_string(row_idx, col_idx, str(value), cell_fmt)
+        if cancelled is not None and cancelled.is_set():
+            raise LighthouseError('{}已取消'.format(label))
+        workbook.close()
+        closed = True
         os.replace(temporary, target)
     finally:
-        if not saved:
+        if not closed:
             try:
-                workbook.save(temporary)
+                workbook.close()
             except Exception:
                 pass
-        workbook.close()
         temporary.unlink(missing_ok=True)
     return {'rows': len(converted), 'columns': len(header)}
 

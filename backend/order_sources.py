@@ -216,10 +216,30 @@ def validate_slice(frame, request, time_column, id_columns, *, with_dates=False)
     from order_dates import natural_dates
     frame = frame.copy()
     for column in id_columns:
-        for value in frame[column]:
-            if isinstance(value, (int, float)) and abs(value) >= 10 ** 15:
-                raise BillCollectionError("导出长编号必须为文本，存在精度风险")
-        frame[column] = frame[column].map(identifier)
+        col = frame[column]
+        is_str_dtype = isinstance(col.dtype, pd.StringDtype) or str(col.dtype) in ("str", "string")
+        vals = None if is_str_dtype else col.tolist()
+        if is_str_dtype or all(type(v) is str or v is None for v in vals):
+            if len(col) >= 2000:
+                import polars as pl
+                raw_vals = col.fillna("").tolist() if is_str_dtype else ["" if v is None else v for v in vals]
+                ps = pl.Series(column, raw_vals, dtype=pl.Utf8).str.strip_chars()
+                if ps.str.ends_with(".0").any():
+                    ps = ps.str.replace(r"^(\d+)\.0$", "$1")
+                frame[column] = pd.Series(ps.to_list(), index=frame.index, dtype=object)
+            else:
+                s = col.fillna("").astype(object)
+                if len(col):
+                    if s.str.contains(r"^\s|\s$", regex=True).any():
+                        s = s.str.strip()
+                    if s.str.endswith(".0").any():
+                        s = s.str.replace(r"^(\d+)\.0$", r"\1", regex=True)
+                frame[column] = s
+        else:
+            for value in vals:
+                if isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) >= 10 ** 15:
+                    raise BillCollectionError("导出长编号必须为文本，存在精度风险")
+            frame[column] = col.map(identifier)
         missing = frame[column] == ""
         if column == "骑手id" and {"运单状态", "欺诈是否成立"}.issubset(frame.columns):
             unassigned_failure = frame["运单状态"].eq("配送失败") & frame["欺诈是否成立"].eq("否")

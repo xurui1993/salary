@@ -736,7 +736,7 @@ def _resolve_cities_for_group(group: str, job: dict) -> list[str]:
         return sorted(SELECTABLE_CITIES)
     if group in ('payout', 'xiaoxiang', 'mdr_global'):
         return ['全部城市']
-    import city_catalog
+    import fengshen_city_catalog as city_catalog
     return list(city_catalog.selectable_cities())
 
 

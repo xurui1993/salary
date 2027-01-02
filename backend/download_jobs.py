@@ -240,6 +240,7 @@ def _initial_items(config):
                 items.append({"city": city, "dataset": dataset, "start": start, "end": end,
                               "status": "queued", "phase": "queued", "error": "", "submission_state": "not_submitted"})
     if config.get("retry_items"):
+        from download_service import GENERATOR_DEPENDENCIES, followup_dependencies
         allowed = {_key(item) for item in config["retry_items"]}
         keep = [item for item in items if _key(item) in allowed]
         # 生成表重试时自动补回来源资料，与执行清单保持一致。
@@ -1389,8 +1390,13 @@ class DownloadManager:
                 path,name=self.get_file(file_owner,file['run_id'],file['id'])
                 entries.append({**file,'path':str(path),'name':name})
             label=delivery_folder_label(record['datasets'],record['start'],record['created_at'])
-            return self.deliveries.publish(record['id'],record['created_at'],label,entries,
-                                           record.get('incomplete_items',[]),sequence_collision=True)
+            record_id = record['id']
+            created_at = record['created_at']
+            incomplete_items = list(record.get('incomplete_items', []))
+        # DeliveryStore has its own lock; perform heavy disk copy/SHA-256 outside self._lock
+        # so concurrent jobs and status polls never stall behind delivery publication.
+        return self.deliveries.publish(record_id, created_at, label, entries,
+                                       incomplete_items, sequence_collision=True)
 
     def purge_runs(self, owner, run_ids, delete_files=True):
         """Permanently delete finished download runs from SQLite and optionally remove confined run folders."""

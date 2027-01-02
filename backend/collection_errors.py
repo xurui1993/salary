@@ -5,6 +5,9 @@ Only finite diagnostic categories and curated business errors cross this boundar
 """
 
 import re
+import zipfile
+
+import requests
 
 from fengshen_bill import BillCollectionError, safe_operation_failure
 
@@ -56,6 +59,7 @@ REASON_HINTS = {
     "timeout_locator": "等待页面控件超时，请检查登录状态和页面配置",
     "timeout_other": "浏览器操作超时，请检查网络和页面状态",
     "permission_denied": "读取或保存资料被拒绝，请检查运行账户的目录权限",
+    "corrupt_archive": "下载的文件不完整或已损坏，请重试",
 }
 
 # Business errors are normally fixed messages defined by the application. Refuse
@@ -109,6 +113,22 @@ def failure_reason(exc, diagnostics=None):
         "Executable doesn't exist", "Chromium distribution 'msedge' is not found",
     )):
         return "browser_unavailable"
+    if isinstance(exc, requests.exceptions.SSLError):
+        return "certificate_error"
+    if isinstance(exc, requests.exceptions.Timeout):
+        return "timeout_response"
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        lower = text.lower()
+        if any(marker in lower for marker in (
+            "name or service not known", "getaddrinfo failed",
+            "nodename nor servname", "temporary failure in name resolution",
+        )):
+            return "name_resolution_failed"
+        return "connection_error"
+    if isinstance(exc, requests.exceptions.RequestException):
+        return "connection_error"
+    if isinstance(exc, zipfile.BadZipFile):
+        return "corrupt_archive"
     if isinstance(exc, PermissionError):
         return "permission_denied"
     if isinstance(exc, BillCollectionError):
