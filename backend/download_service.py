@@ -795,6 +795,7 @@ def _open_runner(config, log, cancelled, notify):
                             log=lane_log,
                             shared_templates=self.activity_cache.templates,
                             enrichment_ctx=self.activity_cache.enrichment_ctx,
+                            activity_cache=self.activity_cache,
                         )
 
                     def lanes(self, count):
@@ -878,6 +879,7 @@ def _open_runner(config, log, cancelled, notify):
                             start=plan.start,
                             end=plan.end,
                             all_months=(config.get("invitation_all_months") is True),
+                            include_separation=separation_filter.filter_direction(config),
                             cache=self.activity_cache,
                         )
 
@@ -1574,7 +1576,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                     runner.activity_cache.enrichment_ctx = enrichment_ctx
                     if getattr(runner, "_merchant", None) is not None:
                         runner._merchant.enrichment_ctx = enrichment_ctx
-                    if len(city_pairs) >= 2 or "rider_monthly" in selected or INVITATIONS in selected:
+                    if len(city_pairs) >= 2 or "rider_monthly" in selected or INVITATIONS in selected or "rider_activity_detail" in selected:
                         enrichment_ctx.start_lanorange_prefetch()
                 yield runner
         except Exception as exc:

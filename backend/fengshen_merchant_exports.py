@@ -131,8 +131,8 @@ def _safe_excel_cell(value, col_index):
         try:float(text)
         except ValueError:return "'"+text
     return text
-def write_invitation_workbook(target, rows, sheet_title='邀请记录', *, offline_rows=None):
-    """Write 30-col invitation workbook via fast streaming OOXML, plus optional 12-col 线下内推 sheet."""
+def write_invitation_workbook(target, rows, sheet_title='邀请记录', *, offline_rows=None, online_push_rows=None):
+    """Write 30-col invitation workbook via fast streaming OOXML, plus optional 风神线上拉线 & 线下内推 sheets."""
     from fengshen_excel_fast import StyledWorkbookWriter
 
     with StyledWorkbookWriter(Path(target)) as writer:
@@ -145,6 +145,21 @@ def write_invitation_workbook(target, rows, sheet_title='邀请记录', *, offli
             parse_dates=True,
             autofilter=True,
         )
+        if online_push_rows:
+            from fengshen_activity_trace import (
+                ONLINE_PUSH_HEADERS,
+                ONLINE_PUSH_HIGHLIGHT_COLS,
+                ONLINE_PUSH_SHEET_TITLE,
+            )
+
+            writer.write_sheet(
+                ONLINE_PUSH_SHEET_TITLE,
+                ONLINE_PUSH_HEADERS,
+                online_push_rows,
+                highlight_cols=set(ONLINE_PUSH_HIGHLIGHT_COLS),
+                parse_dates=True,
+                autofilter=True,
+            )
         if offline_rows is not None:
             writer.write_sheet(
                 OFFLINE_REFERRAL_SHEET_TITLE,
@@ -157,6 +172,19 @@ def write_invitation_workbook(target, rows, sheet_title='邀请记录', *, offli
 
 def _format_yymm(date_obj):
     return int(date_obj.strftime('%y%m'))
+
+
+def _yymm_from_ym(ym: str) -> int:
+    return int(ym[2:4] + ym[5:7])
+
+
+def _safe_date_or_none(value):
+    if value in (None, '', 0):
+        return None
+    try:
+        return date_value(value)
+    except Exception:
+        return None
 
 
 def _base_invitation_18(record, city=MERCHANT):
@@ -180,28 +208,75 @@ def _base_invitation_18(record, city=MERCHANT):
             *times,*statuses]
 
 
+def unqualified_invitation_row_for_month(record, city=MERCHANT, *, month_ym: str):
+    """Return 1 unqualified 30-col row (`[YYMM, '未达标', 0, 0]`) if `record` has an unpaid stage
+    whose T+2 expected settlement month equals `month_ym` (and no platform-paid stage in `month_ym`),
+    or has no stage with a valid endDate and its inviteDate falls in `month_ym`. Otherwise None.
+    """
+    gifts = record.get('itemVOList') or []
+    if not isinstance(gifts, list) or any(not isinstance(g, dict) for g in gifts):
+        raise BillCollectionError('新人礼列表结构变化')
+    any_stage_end = False
+    unpaid_match = False
+    for idx in range(MAX_INVITE_STAGES):
+        gift = gifts[idx] if idx < len(gifts) else None
+        if gift is None:
+            continue
+        end_d = _safe_date_or_none(gift.get('endDate'))
+        if end_d is None:
+            continue
+        any_stage_end = True
+        settle_ym = (end_d + dt.timedelta(days=INVITE_SETTLEMENT_LAG_DAYS)).strftime('%Y-%m')
+        try:
+            is_paid = int(gift.get('inviteStatus')) in PAID_GIFT_STATUSES
+        except (TypeError, ValueError):
+            is_paid = False
+        if settle_ym == month_ym:
+            if is_paid:
+                return None
+            unpaid_match = True
+    if not unpaid_match and not any_stage_end:
+        inv_d = _safe_date_or_none(record.get('inviteDate'))
+        if inv_d is not None and inv_d.strftime('%Y-%m') == month_ym:
+            unpaid_match = True
+    if not unpaid_match:
+        return None
+    base = _base_invitation_18(record, city=city)
+    return [*base, _yymm_from_ym(month_ym), '未达标', 0, 0, '', '', '', '', '', '', '', '']
+
+
 def invitation_rows_for_record(record, city=MERCHANT, template=None, *, target_months=None):
-    """Build 22-col invitation row(s) split by T+2 settlement month (`YYMM`).
+    """Build 30-col invitation row(s) split by T+2 settlement month (`YYMM`).
 
     - `target_months=None` (全部月份): splits paid stages by settlement month (`endDate+2d -> YYMM`), 1 row per month;
-      unqualified records emit 1 row with S-V blank (`''`).
-    - `target_months={'2026-12'}` (按月筛选): emits matching month row(s); records without a stage in `target_months`
-      emit 1 row with S-V blank (`''`).
+      completely unqualified records emit 1 row with `YYMM` (stage 1 `endDate+2d`, fallback `inviteDate`),
+      `达标期数='未达标'`, `老/新奖励金额=0`.
+    - `target_months={'2026-12'}` (按月筛选): strictly keeps ONLY records belonging to `target_months`
+      (paid stages in `target_months` OR unqualified stages whose T+2 falls in `target_months`, or no stage endDate
+      with `inviteDate` in `target_months` -> `[YYMM, '未达标', 0, 0]`); drops all other-month records (`[]`).
     """
     base=_base_invitation_18(record,city=city)
     gifts=record.get('itemVOList') or []
     rules=_ordered_rules(template)
     by_month={}  # 'YYYY-MM' -> {'yymm': int, 'stages': list[int], 'inv': Decimal, 'ee': Decimal, 'missing': list[int]}
+    first_stage_settle_d=None
+    unpaid_yms=set()
+    any_stage_end=False
     for idx in range(MAX_INVITE_STAGES):
         gift=gifts[idx] if idx<len(gifts) else None
         if gift is None:continue
+        end_d=_safe_date_or_none(gift.get('endDate'))
+        if end_d is None:continue
+        any_stage_end=True
+        settle_d=end_d+dt.timedelta(days=INVITE_SETTLEMENT_LAG_DAYS)
+        if first_stage_settle_d is None:
+            first_stage_settle_d=settle_d
+        ym=settle_d.strftime('%Y-%m')
         try:is_paid=int(gift.get('inviteStatus')) in PAID_GIFT_STATUSES
         except (TypeError,ValueError):is_paid=False
-        if not is_paid:continue
-        end_raw=gift.get('endDate')
-        if not end_raw:continue
-        settle_d=date_value(end_raw)+dt.timedelta(days=INVITE_SETTLEMENT_LAG_DAYS)
-        ym=settle_d.strftime('%Y-%m')
+        if not is_paid:
+            unpaid_yms.add(ym)
+            continue
         if target_months is not None and ym not in target_months:
             continue
         bucket=by_month.setdefault(ym,{'yymm':_format_yymm(settle_d),'stages':[],'inv':Decimal('0'),'ee':Decimal('0'),'missing':[]})
@@ -213,15 +288,40 @@ def invitation_rows_for_record(record, city=MERCHANT, template=None, *, target_m
             bucket['missing'].append(idx+1)
         else:
             bucket['inv']+=inv_b;bucket['ee']+=ee_b
-    if not by_month:
-        return [[*base,'','','','','','','','','','','','']]
+
+    inv_d=_safe_date_or_none(record.get('inviteDate'))
+    inv_ym=inv_d.strftime('%Y-%m') if inv_d is not None else None
+
+    if target_months is None:
+        if not by_month:
+            unq_yymm=_format_yymm(first_stage_settle_d) if first_stage_settle_d is not None else (_format_yymm(inv_d) if inv_d is not None else '')
+            return [[*base,unq_yymm,'未达标',0,0,'','','','','','','','']]
+        out=[]
+        for ym in sorted(by_month.keys()):
+            b=by_month[ym]
+            stage_text=f"第{'、'.join(str(s) for s in b['stages'])}期"
+            if b['missing']:
+                stage_text+=f"（第{'、'.join(str(s) for s in b['missing'])}期配置缺失）"
+            out.append([*base,b['yymm'],stage_text,_numeric_cell_value(b['inv']),_numeric_cell_value(b['ee']),'','','','','','','',''])
+        return out
+
+    # Strict month-filtered mode (`target_months is not None`):
+    matched_unq_yms={ym for ym in unpaid_yms if ym in target_months and ym not in by_month}
+    if not any_stage_end and inv_ym is not None and inv_ym in target_months and inv_ym not in by_month:
+        matched_unq_yms.add(inv_ym)
+    all_matched_yms=sorted(set(by_month.keys()) | matched_unq_yms)
+    if not all_matched_yms:
+        return []
     out=[]
-    for ym in sorted(by_month.keys()):
-        b=by_month[ym]
-        stage_text=f"第{'、'.join(str(s) for s in b['stages'])}期"
-        if b['missing']:
-            stage_text+=f"（第{'、'.join(str(s) for s in b['missing'])}期配置缺失）"
-        out.append([*base,b['yymm'],stage_text,_numeric_cell_value(b['inv']),_numeric_cell_value(b['ee']),'','','','','','','',''])
+    for ym in all_matched_yms:
+        if ym in by_month:
+            b=by_month[ym]
+            stage_text=f"第{'、'.join(str(s) for s in b['stages'])}期"
+            if b['missing']:
+                stage_text+=f"（第{'、'.join(str(s) for s in b['missing'])}期配置缺失）"
+            out.append([*base,b['yymm'],stage_text,_numeric_cell_value(b['inv']),_numeric_cell_value(b['ee']),'','','','','','','',''])
+        else:
+            out.append([*base,_yymm_from_ym(ym),'未达标',0,0,'','','','','','','',''])
     return out
 
 
@@ -452,10 +552,11 @@ def fetch_templates_concurrent(client, template_ids, *, shared_cache=None, max_w
 
 
 class MerchantCollector:
-    def __init__(self,client,log=lambda value:None,crypt=dpapi,shared_templates=None,enrichment_ctx=None):
+    def __init__(self,client,log=lambda value:None,crypt=dpapi,shared_templates=None,enrichment_ctx=None,activity_cache=None):
         self.client=client;self.log=log;self.crypt=crypt
         self.shared_templates=shared_templates if shared_templates is not None else {}
         self.enrichment_ctx=enrichment_ctx
+        self.activity_cache=activity_cache
     def _check(self,scope):self.client.checkpoint();self.client.assert_city(scope['agency_id'])
     def collect(self,kind,raw,start,end,resume=None,*,city=MERCHANT,agency_id=None,all_months=True,months=None):
         if kind not in KINDS:raise BillCollectionError('商家资料类型无效')
@@ -533,21 +634,46 @@ class MerchantCollector:
         city=scope.get('city',MERCHANT)
         all_months=scope.get('all_months',True)
         target_months=None if all_months else set(scope.get('months') or [scope['start'][:7]])
-        collected_rows=[]
-        for record in raw_records:
-            tid=number(record['templateId'])
-            collected_rows.extend(invitation_rows_for_record(record,city,self.shared_templates.get(tid),target_months=target_months))
         if canonical(_validate_page(self.client.request_json('GET',INVITE_QUERY,params={**params,'pageNum':1})))!=canonical(first):raise BillCollectionError('采集期间邀请记录已变化，请重试全量读取')
         self._check(scope)
         if sorted(number(v['id']) for v in self.client.request_json('GET',INVITE_TEAMS)['data'])!=sorted(visible_ids) or merchant_teams(self.client.request_json('POST',TEAMS_URL,body={}),scope['agency_id'])!=current:raise BillCollectionError('采集期间站点权限或商家归属已变化')
+        collected_rows=[]
+        online_push_rows=[]
+        if target_months is not None:
+            from fengshen_activity_trace import reconcile_month_invites_with_ub
+
+            for ym in sorted(target_months):
+                m_inv, m_push, _ = reconcile_month_invites_with_ub(
+                    city=city,
+                    agency_id=scope['agency_id'],
+                    month=ym,
+                    client=self.client,
+                    live_recs=raw_records,
+                    tpl_map=self.shared_templates,
+                    include_separation=False,
+                    cache=self.activity_cache,
+                    log=self.log,
+                )
+                collected_rows.extend(m_inv)
+                online_push_rows.extend(m_push)
+        else:
+            for record in raw_records:
+                tid=number(record['templateId'])
+                collected_rows.extend(invitation_rows_for_record(record,city,self.shared_templates.get(tid),target_months=None))
         offline_rows=None
         if self.enrichment_ctx is not None:
             if collected_rows:
                 collected_rows=self.enrichment_ctx.enrich_rows(collected_rows,city=city,agency_id=scope['agency_id'])
             offline_rows=self.enrichment_ctx.get_offline_referrals(city=city,target_months=target_months)
         output=raw/'result.xlsx'
-        write_invitation_workbook(output,collected_rows,sheet_title='邀请记录',offline_rows=offline_rows)
-        atomic_json(raw/'result.json',{'rows':len(collected_rows),'offline_rows':len(offline_rows) if offline_rows is not None else 0,'source_records':count,'bytes':output.stat().st_size,'sha256':checksum(output),'scope':scope,'pages':total_pages,'missing_templates':sorted(missing_templates)})
+        write_invitation_workbook(
+            output,
+            collected_rows,
+            sheet_title='邀请记录',
+            offline_rows=offline_rows,
+            online_push_rows=(online_push_rows or None),
+        )
+        atomic_json(raw/'result.json',{'rows':len(collected_rows),'online_push_rows':len(online_push_rows),'offline_rows':len(offline_rows) if offline_rows is not None else 0,'source_records':count,'bytes':output.stat().st_size,'sha256':checksum(output),'scope':scope,'pages':total_pages,'missing_templates':sorted(missing_templates)})
         return output
     def attendance(self,raw,scope):
         teams=merchant_teams(self.client.request_json('POST',TEAMS_URL,body={}),scope['agency_id']);ids=sorted(teams,key=int)

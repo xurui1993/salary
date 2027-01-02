@@ -62,14 +62,17 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
         self.assertEqual(rows[0][15:18], ["任务已打款", "任务已打款", "无效邀请"])
         self.assertEqual(rows[0][18:22], [2610, "第1期", 970, 523])
         self.assertEqual(rows[1][18:22], [2611, "第2期", 0, 523])
-        # Single-month filter
+        # Single-month filter: Nov 2026 paid stage 2
         filtered = invitation_rows_for_record(record, city="深圳", template=template, target_months={"2026-11"})
         self.assertEqual(len(filtered), 1)
         self.assertEqual(filtered[0][18:22], [2611, "第2期", 0, 523])
-        # Unmatched month leaves S-V blank
-        unmatched = invitation_rows_for_record(record, city="深圳", template=template, target_months={"2026-12"})
-        self.assertEqual(len(unmatched), 1)
-        self.assertEqual(unmatched[0][18:22], ["", "", "", ""])
+        # Dec 2026 has unpaid stage 3 (endDate=2026-12-22 -> T+2=2026-12-24 -> 2612) -> 未达标 row
+        unq_dec = invitation_rows_for_record(record, city="深圳", template=template, target_months={"2026-12"})
+        self.assertEqual(len(unq_dec), 1)
+        self.assertEqual(unq_dec[0][18:22], [2612, "未达标", 0, 0])
+        # Other month (Jan 2027) has neither paid nor unpaid stage -> strictly dropped!
+        dropped = invitation_rows_for_record(record, city="深圳", template=template, target_months={"2027-01"})
+        self.assertEqual(dropped, [])
 
     def test_invitation_row_missing_template_marks_paid_total_unknown(self):
         record = {
@@ -723,6 +726,227 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
                 self.assertGreaterEqual(ws.column_dimensions["H"].width, 22)
             finally:
                 wb.close()
+
+    def test_unqualified_rows_fill_yymm_and_strict_month_filter_drops_other_months(self):
+        # 1. Completely unqualified record with 2 stages (stage1 T+2 = 2026-12, stage2 T+2 = 2027-01)
+        rec_with_stages = {
+            "templateId": 2751612,
+            "invitingParticipantId": 1001, "invitingParticipantName": "老A",
+            "invitedParticipantId": 2001, "invitedName": "新A",
+            "inviteStatus": 1, "entryStatus": 1,
+            "inviteDate": "2026-11-28 10:00:00", "entryDate": "2026-11-29 10:00:00",
+            "itemVOList": [
+                {"startDate": "2026-11-29", "endDate": "2026-12-28", "inviteStatus": 0},
+                {"startDate": "2026-11-29", "endDate": "2027-01-27", "inviteStatus": 0},
+            ],
+        }
+        # 2. Invalid invite with NO stages (items=[]) invited on 2026-12-14 -> fallback inviteDate month 2612
+        rec_no_stages = {
+            "templateId": 2751612,
+            "invitingParticipantId": 1001, "invitingParticipantName": "老A",
+            "invitedParticipantId": 2002, "invitedName": "新B",
+            "inviteStatus": 3, "entryStatus": 0,
+            "inviteDate": "2026-12-14 09:00:00", "entryDate": "",
+            "itemVOList": [],
+        }
+        # All months mode: 1 row each, S-V filled (NOT blank)
+        all_1 = invitation_rows_for_record(rec_with_stages, city="三亚", template=None, target_months=None)
+        self.assertEqual(len(all_1), 1)
+        self.assertEqual(all_1[0][18:22], [2612, "未达标", 0, 0])
+        all_2 = invitation_rows_for_record(rec_no_stages, city="三亚", template=None, target_months=None)
+        self.assertEqual(len(all_2), 1)
+        self.assertEqual(all_2[0][18:22], [2612, "未达标", 0, 0])
+
+        # Month filter 2026-12: both kept with 2612 / 未达标 / 0 / 0
+        dec_1 = invitation_rows_for_record(rec_with_stages, city="三亚", template=None, target_months={"2026-12"})
+        dec_2 = invitation_rows_for_record(rec_no_stages, city="三亚", template=None, target_months={"2026-12"})
+        self.assertEqual(dec_1[0][18:22], [2612, "未达标", 0, 0])
+        self.assertEqual(dec_2[0][18:22], [2612, "未达标", 0, 0])
+
+        # Month filter 2026-11: strictly dropped!
+        self.assertEqual(invitation_rows_for_record(rec_with_stages, city="三亚", template=None, target_months={"2026-11"}), [])
+        self.assertEqual(invitation_rows_for_record(rec_no_stages, city="三亚", template=None, target_months={"2026-11"}), [])
+
+        # Month filter 2027-01: stage 2 falls in 2027-01 -> kept; no-stage Dec invite -> dropped
+        jan_1 = invitation_rows_for_record(rec_with_stages, city="三亚", template=None, target_months={"2027-01"})
+        self.assertEqual(jan_1[0][18:22], [2701, "未达标", 0, 0])
+        self.assertEqual(invitation_rows_for_record(rec_no_stages, city="三亚", template=None, target_months={"2027-01"}), [])
+
+    def test_online_push_13col_multi_station_and_ub_1to1_reconciliation(self):
+        from fengshen_activity_trace import (
+            ONLINE_PUSH_HEADERS,
+            ONLINE_PUSH_SHEET_TITLE,
+            UB_CANONICAL_HEADERS,
+            ActivityTraceCache,
+            build_online_push_rows,
+            reconcile_month_invites_with_ub,
+        )
+        from fengshen_bill import MONTHLY_QUERY_URL
+        from fengshen_merchant_exports import write_invitation_workbook
+
+        # 1. Verify build_online_push_rows preserves multi-station rows without double-counting 线上拉新金额
+        ub_rows = [
+            ["B1", "1001", "老王", "310", "901", "A站", "2026-12", "2026-12-25", "2026-12-01 00:00:00 至 2026-12-31 23:59:59", 500, 5, "已出账"],
+            ["B2", "1001", "老王", "310", "902", "B站", "2026-12", "2026-12-25", "2026-12-01 00:00:00 至 2026-12-31 23:59:59", 100, 0, "已出账"],
+            ["B3", "2001", "新李", "310", "901", "A站", "2026-12", "", "2026-12-01 00:00:00 至 2026-12-31 23:59:59", 300, 2, "进行中"],
+            ["B4", "9999", "无关人", "310", "901", "A站", "2026-12", "", "2026-12-01 00:00:00 至 2026-12-31 23:59:59", 200, 0, "无需推送"],
+        ]
+        inv_rows = [
+            ["三亚", 1, "1001", "老王", "2001", "新李"] + [""] * 12 + [2612, "第1期", 5, 2] + [""] * 8,
+            ["三亚", 1, "1001", "老王", "2002", "未达标人"] + [""] * 12 + [2612, "未达标", 0, 0] + [""] * 8,
+        ]
+        push = build_online_push_rows("三亚", UB_CANONICAL_HEADERS, ub_rows, inv_rows, month="2026-12")
+        self.assertEqual(len(ONLINE_PUSH_HEADERS), 13)
+        self.assertNotIn("骑手有效出勤天", ONLINE_PUSH_HEADERS)
+        self.assertEqual(len(push), 3)  # B1, B2 (both stations of 1001) + B3 (2001); excludes 9999
+        self.assertEqual([r[1] for r in push], ["B1", "B2", "B3"])
+        self.assertEqual([r[11] for r in push], [5, 0, 2])  # sum == 7 == 5 + 2, zero double-count!
+        self.assertEqual([r[12] for r in push], ["已出账", "已出账", "进行中"])
+
+        # 2. Verify reconcile_month_invites_with_ub reproduces Sanya 1:1 (60==60) & caches UB JSON for 15 min
+        class FakeUBClient:
+            def __init__(self, items):
+                self.items = items
+                self.ub_calls = 0
+                self.current_agency = None
+
+            def select_city(self, ag):
+                self.current_agency = str(ag)
+
+            def request_json(self, method, url, params=None, body=None, **kwargs):
+                if url == MONTHLY_QUERY_URL:
+                    self.ub_calls += 1
+                    return {"result": {"total": len(self.items), "data": list(self.items)}}
+                raise AssertionError(url)
+
+        # Simulate Sanya Dec 2026:
+        # - Rec A: inviter 100 (missing from UB!) -> invitee 200 (UB 活动收入=1) => reconciled 0+1=1 (not 1+1=2!)
+        # - Rec B: inviter 300 (UB 活动收入=1) -> invitee 400 (UB 活动收入=0!) => reconciled 1+0=1 (not 1+1=2!)
+        # - Rec C: Dec unqualified stage -> 2612 / 未达标 / 0 / 0
+        # - Rec D: Jan 2027 unqualified stage -> strictly dropped!
+        ub_items = [
+            {"settleNum": "S1", "knightId": 200, "knightName": "王兴浩", "agencyId": 31030156, "teamId": 1, "teamName": "普通站", "billCycle": "2026-12-01至2026-12-31", "pushAt": "2026-12-25T00:03:26", "billPeriodList": [{"periodStart": "2026-12-01 00:00:00", "periodEnd": "2026-12-31 23:59:59"}], "totalOrderCount": 800, "activityBonus": 1, "billStatus": 2},
+            {"settleNum": "S2", "knightId": 300, "knightName": "蒙亚滨", "agencyId": 31030156, "teamId": 1, "teamName": "普通站", "billCycle": "2026-12-01至2026-12-31", "pushAt": None, "billPeriodList": [{"periodStart": "2026-12-01 00:00:00", "periodEnd": "2026-12-31 23:59:59"}], "totalOrderCount": 900, "activityBonus": 1, "billStatus": 3},
+            {"settleNum": "S3", "knightId": 400, "knightName": "曾维宣", "agencyId": 31030156, "teamId": 2, "teamName": "大润发站", "billCycle": "2026-12-01至2026-12-31", "pushAt": None, "billPeriodList": [{"periodStart": "2026-12-21 00:00:00", "periodEnd": "2026-12-31 23:59:59"}], "totalOrderCount": 120, "activityBonus": None, "billStatus": 4},
+        ]
+        live_recs = [
+            {"templateId": 2751612, "invitingParticipantId": 100, "invitingParticipantName": "罗元达", "invitedParticipantId": 200, "invitedName": "王兴浩", "inviteStatus": 2, "entryStatus": 1, "itemVOList": [{"startDate": "2026-11-10", "endDate": "2026-12-09", "inviteStatus": 10}]},
+            {"templateId": 3133452, "invitingParticipantId": 300, "invitingParticipantName": "蒙亚滨", "invitedParticipantId": 400, "invitedName": "曾维宣", "inviteStatus": 2, "entryStatus": 1, "itemVOList": [{"startDate": "2026-11-25", "endDate": "2026-12-24", "inviteStatus": 10}]},
+            {"templateId": 3133452, "invitingParticipantId": 500, "invitingParticipantName": "老C", "invitedParticipantId": 600, "invitedName": "未达标Dec", "inviteStatus": 1, "entryStatus": 1, "itemVOList": [{"startDate": "2026-11-26", "endDate": "2026-12-25", "inviteStatus": 0}]},
+            {"templateId": 3133452, "invitingParticipantId": 500, "invitingParticipantName": "老C", "invitedParticipantId": 700, "invitedName": "他月Jan", "inviteStatus": 1, "entryStatus": 1, "itemVOList": [{"startDate": "2026-12-26", "endDate": "2027-01-24", "inviteStatus": 0}]},
+        ]
+        tpls = {
+            "2751612": {"templateId": 2751612, "rules": [{"grade": 1, "effectiveDays": 30, "invitingBonus": 1, "invitedBonus": 1}]},
+            "3133452": {"templateId": 3133452, "rules": [{"grade": 1, "effectiveDays": 30, "invitingBonus": 1, "invitedBonus": 1}]},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            cdir = Path(tmp) / "ub_cache"
+            fake_client = FakeUBClient(ub_items)
+            with patch("fengshen_activity_board.QuarkActivityBoardClient.fetch_table", return_value=([], [])):
+                inv_out, push_out, reconciled = reconcile_month_invites_with_ub(
+                    city="三亚", agency_id="31030156", month="2026-12",
+                    client=fake_client, live_recs=live_recs, tpl_map=tpls,
+                    include_separation=False, cache=ActivityTraceCache(), cache_dir=cdir,
+                )
+            self.assertTrue(reconciled)
+            self.assertEqual(fake_client.ub_calls, 1)
+            self.assertEqual(len(inv_out), 3)  # Rec A, Rec B, Rec C (Rec D dropped!)
+            self.assertEqual(sum(r[20] + r[21] for r in inv_out), 2)  # 1:1 with UB bill (2 == 2, not 4!)
+            self.assertEqual(inv_out[2][18:22], [2612, "未达标", 0, 0])
+            self.assertEqual(len(push_out), 2)  # Riders 200 & 300 (400 had 0 award)
+            self.assertEqual(sum(r[11] for r in push_out), 2)
+            self.assertEqual(push_out[0][6], "2026-12")
+            self.assertEqual(push_out[0][7], "2026-12-25")
+            self.assertEqual(push_out[0][12], "已出账")
+
+            # Second call hits 15-min disk cache (0 additional UB API calls!)
+            with patch("fengshen_activity_board.QuarkActivityBoardClient.fetch_table", return_value=([], [])):
+                inv_out2, push_out2, reconciled2 = reconcile_month_invites_with_ub(
+                    city="三亚", agency_id="31030156", month="2026-12",
+                    client=fake_client, live_recs=live_recs, tpl_map=tpls,
+                    include_separation=False, cache=ActivityTraceCache(), cache_dir=cdir,
+                )
+            self.assertTrue(reconciled2)
+            self.assertEqual(fake_client.ub_calls, 1)  # disk cache hit!
+            self.assertEqual(len(push_out2), 2)
+
+            # Write workbook with 风神线上拉线 & verify styles/dates/widths
+            out_xlsx = Path(tmp) / "with_push.xlsx"
+            write_invitation_workbook(out_xlsx, inv_out, online_push_rows=push_out)
+            wb = load_workbook(out_xlsx)
+            try:
+                self.assertEqual(wb.sheetnames, ["邀请记录", ONLINE_PUSH_SHEET_TITLE])
+                ws_p = wb[ONLINE_PUSH_SHEET_TITLE]
+                self.assertEqual([ws_p.cell(1, c).value for c in range(1, 14)], ONLINE_PUSH_HEADERS)
+                self.assertEqual(ws_p["A1"].fill.fgColor.rgb, "FFFCE6D5")
+                self.assertEqual(ws_p["K1"].fill.fgColor.rgb, "FFFFFF00")
+                self.assertEqual(ws_p["L1"].fill.fgColor.rgb, "FFFFFF00")
+                self.assertEqual(ws_p["M1"].fill.fgColor.rgb, "FFFCE6D5")
+                self.assertIsInstance(ws_p["H2"].value, (dt.date, dt.datetime))
+                self.assertEqual(ws_p["J2"].value, 800)
+                self.assertIsInstance(ws_p["J2"].value, int)
+            finally:
+                wb.close()
+
+            # Unbilled current month (total=0) degrades safely to platform-paid + 未达标 without 风神线上拉线
+            empty_client = FakeUBClient([])
+            inv_fb, push_fb, rec_fb = reconcile_month_invites_with_ub(
+                city="三亚", agency_id="31030156", month="2026-12",
+                client=empty_client, live_recs=live_recs, tpl_map=tpls,
+                include_separation=False, cache=ActivityTraceCache(), cache_dir=Path(tmp) / "empty_cache",
+            )
+            self.assertFalse(rec_fb)
+            self.assertEqual(push_fb, [])
+            self.assertEqual(len(inv_fb), 3)
+            self.assertEqual(sum(r[20] + r[21] for r in inv_fb), 4)
+
+    def test_activity_board_top_level_imports_and_merge_with_online_push_and_offline(self):
+        import fengshen_activity_board as board_mod
+        from fengshen_activity_trace import ONLINE_PUSH_HEADERS, ONLINE_PUSH_SHEET_TITLE
+        from fengshen_invite_enrichment import OFFLINE_REFERRAL_HEADERS, OFFLINE_REFERRAL_SHEET_TITLE
+
+        # Verify Issue #2 hardening: fengshen_bill symbols are imported at module top level
+        self.assertTrue(hasattr(board_mod, "AuthenticationRequired"))
+        self.assertTrue(hasattr(board_mod, "login_rejection"))
+        self.assertTrue(hasattr(board_mod, "transient_payload_error"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = []
+            for city, dt_s in (("深圳", "2026-12-15"), ("三亚", "2026-12-20")):
+                p = root / f"{city}.xlsx"
+                wb = Workbook()
+                wb.remove(wb.active)
+                for key in ("invite", "short", "long"):
+                    ws = wb.create_sheet(TABLE_SPECS[key]["sheet"])
+                    ws.append(board_mod.DEFAULT_HEADERS[key])
+                    ws.append([city] + [""] * (len(board_mod.DEFAULT_HEADERS[key]) - 1))
+                ws_p = wb.create_sheet(ONLINE_PUSH_SHEET_TITLE)
+                ws_p.append(ONLINE_PUSH_HEADERS)
+                ws_p.append([city, "B1", 1001, "张三", 901, "站A", "2026-12", "2026-12-25", "2026-12-01 至 2026-12-31", 500, 1, 1, "已出账"])
+                ws_o = wb.create_sheet(OFFLINE_REFERRAL_SHEET_TITLE)
+                ws_o.append(OFFLINE_REFERRAL_HEADERS)
+                ws_o.append([city, "站A", dt_s, 2001, "新人", "老推", "440301198801011234", "440301199901015678", "在职", "全职", "否", "骑手内推"])
+                wb.save(p); wb.close()
+                paths.append(p)
+            target = root / "merged_act.xlsx"
+            proof = merge_rider_activity_workbooks(paths, target, {"商家编号": "多个城市", "日期范围": "2026-12-01 至 2026-12-31"})
+            self.assertEqual(proof["online_push_rows"], 2)
+            self.assertEqual(proof["offline_rows"], 2)
+            wb_m = load_workbook(target)
+            try:
+                self.assertEqual(
+                    wb_m.sheetnames,
+                    ["邀请活动明细", "短线活动明细", "长线活动明细", ONLINE_PUSH_SHEET_TITLE, OFFLINE_REFERRAL_SHEET_TITLE],
+                )
+                self.assertNotIn("采集记录", wb_m.sheetnames)
+                self.assertEqual(wb_m[ONLINE_PUSH_SHEET_TITLE]["K1"].fill.fgColor.rgb, "FFFFFF00")
+                self.assertEqual(wb_m[ONLINE_PUSH_SHEET_TITLE]["L1"].fill.fgColor.rgb, "FFFFFF00")
+                # 线下内推 sorted descending by 入职日期: 三亚 (12-20) first, 深圳 (12-15) second
+                self.assertEqual(wb_m[OFFLINE_REFERRAL_SHEET_TITLE]["A2"].value, "三亚")
+                self.assertEqual(wb_m[OFFLINE_REFERRAL_SHEET_TITLE]["A3"].value, "深圳")
+            finally:
+                wb_m.close()
 
 
 if __name__ == "__main__":

@@ -1040,7 +1040,7 @@ const DATASET_CARD_META_MAP: Record<string, Omit<DatasetCardMeta, 'id'>> = {
     title: '骑士活动明细',
     scopeTag: '城市·按月/全量',
     tone: 'city',
-    desc: '邀请活动与线上拉新30列一致（含老新身份证与蓝橙档案），短/长线同步发放月份（无采集记录表）',
+    desc: '含邀请活动明细（30列含老新身份证与蓝橙档案，按月与UB账单1:1核销）、短/长线活动、风神线上拉线及线下内推',
   },
   attendance_detail: {
     title: '骑手出勤',

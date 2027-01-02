@@ -1,11 +1,12 @@
 """Monthly UB bill activity detail sheets builder (Universal T+2 1:1 Reconciliation + Fast Single-Pass Engine).
 
-Appends up to 4 native sheets to a Fengshen monthly UB bill workbook,
+Appends up to 5 native sheets to a Fengshen monthly UB bill workbook,
 reconciling `活动收入` 1:1 with online activity details across all months & cities:
-  1. `邀请记录`         (22-col unified schema: A-R light orange + S-V yellow: 发放月份/达标期数/老骑手奖励金额/新骑手奖励金额)
-  2. `短线活动明细`     (18-col streamlined schema with 发放月份 YYMM & 直连/计入月度账单 remark)
-  3. `长线活动明细`     (20-col streamlined schema with 发放月份 YYMM & T+2 settlement)
-  4. `未匹配活动收入`   (only created when non-zero 活动收入 riders remain unmatched by the 3 tables above)
+  1. `邀请记录`         (30-col unified schema: A-R light orange + S-V yellow + W-AD light blue ID/Lanorange)
+  2. `风神线上拉线`     (13-col streamlined UB bill rows for riders matched in 邀请记录)
+  3. `短线活动明细`     (18-col streamlined schema with 发放月份 YYMM & 直连/计入月度账单 remark)
+  4. `长线活动明细`     (20-col streamlined schema with 发放月份 YYMM & T+2 settlement)
+  5. `未匹配活动收入`   (only created when non-zero 活动收入 riders remain unmatched by the 3 tables above)
 """
 from __future__ import annotations
 
@@ -13,7 +14,9 @@ import calendar
 import datetime as dt
 import json
 import os
+import sys
 import threading
+import time
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -44,9 +47,39 @@ from fengshen_merchant_exports import (
     merchant_teams,
     number,
 )
+from fengshen_bill import MONTHLY_QUERY_URL, atomic_json
 from fengshen_merchant_protocol import INVITE_AUTH, INVITE_QUERY, INVITE_TEAMS
 
-MONTHLY_ACTIVITY_SHEETS = ("邀请记录", "短线活动明细", "长线活动明细", "未匹配活动收入")
+ONLINE_PUSH_SHEET_TITLE = "风神线上拉线"
+ONLINE_PUSH_HEADERS = [
+    "城市", "账单ID", "骑手ID", "骑手姓名", "骑手所属站点ID", "骑手所属站点名称",
+    "账单周期", "推送出账时间", "在职时间", "总单量", "活动收入", "线上拉新金额", "账单状态",
+]
+ONLINE_PUSH_HIGHLIGHT_COLS = frozenset({11, 12})  # K: 活动收入, L: 线上拉新金额 (#FFFF00)
+
+UB_CANONICAL_HEADERS = [
+    "账单ID", "骑手ID", "骑手姓名", "代理商ID", "骑手所属站点ID", "骑手所属站点名称",
+    "账单周期", "推送出账时间", "在职时间", "总单量", "活动收入", "账单状态",
+]
+UB_JSON_CACHE_TTL_SECONDS = 15 * 60
+UB_JSON_CACHE_VERSION = 1
+UB_JSON_PAGE_SIZE = 200
+UB_BILL_STATUS_LABELS = {
+    0: "待出账",
+    1: "出账中",
+    2: "已出账",
+    3: "进行中",
+    4: "无需推送",
+    5: "已关账",
+}
+
+MONTHLY_ACTIVITY_SHEETS = (
+    "邀请记录",
+    ONLINE_PUSH_SHEET_TITLE,
+    "短线活动明细",
+    "长线活动明细",
+    "未匹配活动收入",
+)
 REVIEW_GIFT_STATUSES = frozenset({1, 8})  # 「任务审核中」：仅在账单存在正差额时兜底核销
 BOARD_PAID_INVITE_STATUS_KEYWORDS = ("奖励已发放", "已打款", "已完成")
 SETTLEMENT_LAG_DAYS = 2  # 风神拉新/长线标准 T+2 结算周期（endDate + 2d = 结算入账日）
@@ -89,6 +122,7 @@ class ActivityTraceCache:
         self.invite_board_cache: dict[str, list[dict[str, str]]] = {}
         self.visible_invite_teams: dict[str, list[str]] = {}
         self.invite_authed: bool = False
+        self.ub_raw_cache: dict[tuple[str, str], tuple[list[str], list[list]]] = {}
         self.enrichment_ctx = None
 
     def get_board_client(self, client, log):
@@ -978,6 +1012,8 @@ def build_monthly_activity_sheets(
 def _activity_sheet_highlight_cols(sheet_name: str, headers: list[str]) -> set[int]:
     if sheet_name == "邀请记录":
         return set(INVITATION_HIGHLIGHT_COLS)
+    if sheet_name == ONLINE_PUSH_SHEET_TITLE:
+        return set(ONLINE_PUSH_HIGHLIGHT_COLS)
     if sheet_name == "短线活动明细":
         return set(SHORT_HIGHLIGHT_COLS)
     if sheet_name == "长线活动明细":
@@ -1026,6 +1062,440 @@ def _write_activity_sheets_into_workbook(
             )
 
 
+def _norm_rid_str(value) -> str:
+    if value is None or value == "" or isinstance(value, bool):
+        return ""
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return str(int(value)) if value.is_integer() else str(value).strip()
+    text = str(value).strip()
+    if text.endswith(".0") and text[:-2].isdigit():
+        return text[:-2]
+    return text
+
+
+def _normalize_bill_cycle(value, fallback_month: str = "") -> str:
+    text = str(value or "").strip()
+    if len(text) >= 7 and text[4:5] == "-" and text[:4].isdigit() and text[5:7].isdigit():
+        return text[:7]
+    return text or fallback_month
+
+
+def _normalize_push_date(value) -> str:
+    if value in (None, ""):
+        return ""
+    if isinstance(value, dt.datetime):
+        return value.date().isoformat()
+    if isinstance(value, dt.date):
+        return value.isoformat()
+    text = str(value).strip()
+    if not text:
+        return ""
+    if len(text) >= 10 and text[4:5] in ("-", "/") and text[7:8] in ("-", "/"):
+        return text[:10].replace("/", "-")
+    return text
+
+
+def _format_bill_periods(value) -> str:
+    if value in (None, ""):
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, list):
+        parts: list[str] = []
+        for item in value:
+            if isinstance(item, dict):
+                ps = str(item.get("periodStart") or "").strip()
+                pe = str(item.get("periodEnd") or "").strip()
+                if ps and pe:
+                    parts.append(f"{ps} 至 {pe}")
+                elif ps or pe:
+                    parts.append(ps or pe)
+            elif item not in (None, ""):
+                parts.append(str(item).strip())
+        return "；".join(parts)
+    return str(value).strip()
+
+
+def _format_bill_status(status, desc=None) -> str:
+    if desc not in (None, ""):
+        text = str(desc).strip()
+        if text:
+            return text
+    if status in (None, ""):
+        return ""
+    if isinstance(status, (int, float)) and not isinstance(status, bool):
+        return UB_BILL_STATUS_LABELS.get(int(status), str(int(status)))
+    text = str(status).strip()
+    if text.isdigit():
+        return UB_BILL_STATUS_LABELS.get(int(text), text)
+    return text
+
+
+def _json_safe_cell(val):
+    if val is None or isinstance(val, (str, int, float, bool)):
+        return val
+    if isinstance(val, dt.datetime):
+        return val.date().isoformat()
+    if isinstance(val, dt.date):
+        return val.isoformat()
+    if isinstance(val, Decimal):
+        return int(val) if val == val.to_integral_value() else float(val)
+    return str(val)
+
+
+def _ub_cache_dir(cache_dir: Path | None = None) -> Path | None:
+    if cache_dir is not None:
+        return Path(cache_dir)
+    if "unittest" in sys.modules:
+        return None
+    from binding_sources_http import SHARED_CACHE_ROOT
+
+    return SHARED_CACHE_ROOT / "fengshen_monthly_ub_json"
+
+
+def load_monthly_ub_cache(
+    agency_id: str,
+    month: str,
+    *,
+    cache_dir: Path | None = None,
+    ttl_seconds: float = UB_JSON_CACHE_TTL_SECONDS,
+) -> tuple[list[str], list[list]] | None:
+    root = _ub_cache_dir(cache_dir)
+    if root is None:
+        return None
+    path = root / f"{agency_id}_{month}.json"
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if payload.get("version") != UB_JSON_CACHE_VERSION:
+            return None
+        if str(payload.get("agency_id")) != str(agency_id) or payload.get("month") != month:
+            return None
+        cached_at = float(payload.get("cached_at") or 0)
+        if ttl_seconds >= 0 and (time.time() - cached_at) > ttl_seconds:
+            return None
+        headers = payload.get("headers")
+        rows = payload.get("rows")
+        if isinstance(headers, list) and isinstance(rows, list):
+            return [str(h) for h in headers], rows
+    except (OSError, ValueError, TypeError):
+        return None
+    return None
+
+
+def save_monthly_ub_cache(
+    agency_id: str,
+    month: str,
+    headers: list[str],
+    rows: list[list],
+    *,
+    cache_dir: Path | None = None,
+) -> None:
+    root = _ub_cache_dir(cache_dir)
+    if root is None or not agency_id or not month:
+        return
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        path = root / f"{agency_id}_{month}.json"
+        safe_rows = [[_json_safe_cell(v) for v in r] for r in rows]
+        atomic_json(
+            path,
+            {
+                "version": UB_JSON_CACHE_VERSION,
+                "agency_id": str(agency_id),
+                "month": month,
+                "cached_at": time.time(),
+                "count": len(safe_rows),
+                "headers": list(headers),
+                "rows": safe_rows,
+            },
+        )
+    except OSError:
+        pass
+
+
+def _extract_canonical_ub_rows(
+    headers: list[str],
+    raw_rows: list[list],
+    *,
+    agency_id: str = "",
+    month: str = "",
+) -> list[list]:
+    """Project full UB bill rows down to the 12 canonical columns used for 15-min shared cache."""
+    cols = {str(h or "").strip(): idx for idx, h in enumerate(headers)}
+    indices = [cols.get(h) for h in UB_CANONICAL_HEADERS]
+    if indices[1] is None or indices[10] is None:
+        return []
+    out: list[list] = []
+    for r in raw_rows:
+        if not any(v not in (None, "") for v in r):
+            continue
+        vals = [r[i] if (i is not None and i < len(r)) else "" for i in indices]
+        vals[0] = str(vals[0] or "").strip()
+        vals[1] = _norm_rid_str(vals[1])
+        vals[2] = clean_invited_name(vals[2])
+        vals[3] = str(vals[3] or agency_id).strip()
+        vals[4] = _norm_rid_str(vals[4])
+        vals[5] = str(vals[5] or "").strip()
+        vals[6] = _normalize_bill_cycle(vals[6], month)
+        vals[7] = _normalize_push_date(vals[7])
+        vals[8] = _format_bill_periods(vals[8])
+        vals[9] = _numeric_cell_value(vals[9]) if vals[9] not in (None, "") else 0
+        vals[10] = _numeric_cell_value(vals[10]) if vals[10] not in (None, "") else 0
+        vals[11] = _format_bill_status(vals[11])
+        out.append(vals)
+    return out
+
+
+def _ub_json_item_to_row(item: dict, *, agency_id: str, month: str) -> list:
+    return [
+        str(item.get("settleNum") or "").strip(),
+        _norm_rid_str(item.get("knightId")),
+        clean_invited_name(item.get("knightName")),
+        str(item.get("agencyId") or agency_id).strip(),
+        _norm_rid_str(item.get("teamId")),
+        str(item.get("teamName") or "").strip(),
+        _normalize_bill_cycle(item.get("billCycle"), month),
+        _normalize_push_date(item.get("pushAt")),
+        _format_bill_periods(item.get("billPeriodList")),
+        _numeric_cell_value(item.get("totalOrderCount")) if item.get("totalOrderCount") is not None else 0,
+        _numeric_cell_value(item.get("activityBonus")) if item.get("activityBonus") is not None else 0,
+        _format_bill_status(item.get("billStatus"), item.get("billStatusDesc")),
+    ]
+
+
+def fetch_monthly_ub_json_fast(
+    client,
+    city: str,
+    agency_id: str,
+    month: str,
+    *,
+    include_separation: bool | None = False,
+    cache: ActivityTraceCache | None = None,
+    cache_dir: Path | None = None,
+    log=lambda msg: None,
+) -> tuple[list[str], list[list]]:
+    """Fetch a city-month's UB bill via concurrent MONTHLY_QUERY_URL JSON + 15-min shared cache."""
+    from separation_filter import kept as separation_kept
+
+    ag = str(agency_id)
+    key = (ag, month)
+    raw_headers: list[str] | None = None
+    raw_rows: list[list] | None = None
+
+    if cache is not None:
+        with cache._lock:
+            hit = cache.ub_raw_cache.get(key)
+        if hit is not None:
+            raw_headers, raw_rows = hit
+
+    if raw_rows is None:
+        disk_hit = load_monthly_ub_cache(ag, month, cache_dir=cache_dir)
+        if disk_hit is not None:
+            raw_headers, raw_rows = disk_hit
+            if cache is not None:
+                with cache._lock:
+                    cache.ub_raw_cache[key] = (raw_headers, raw_rows)
+            log(f"[按月核销] {city} {month} 命中月度 UB 账单 15 分钟共享缓存（{len(raw_rows)} 行）")
+
+    if raw_rows is None:
+        t0 = time.perf_counter()
+        client.select_city(ag)
+
+        def _req_body(page_num: int) -> dict:
+            return {
+                "params": {
+                    "request": {
+                        "bizType": 3,
+                        "billCycle": month,
+                        "teamIds": None,
+                        "settleStatusList": [],
+                        "pageNum": page_num,
+                        "pageSize": UB_JSON_PAGE_SIZE,
+                    }
+                }
+            }
+
+        first_resp = client.request_json("POST", MONTHLY_QUERY_URL, body=_req_body(1))
+        res = first_resp.get("result") if isinstance(first_resp, dict) else {}
+        if not isinstance(res, dict):
+            res = {}
+        total = int(res.get("total") or 0)
+        page1_items = res.get("data") or []
+        if not isinstance(page1_items, list) or total <= 0 or not page1_items:
+            raw_headers = list(UB_CANONICAL_HEADERS)
+            raw_rows = []
+        else:
+            all_items = list(page1_items)
+            total_pages = min(max(1, (total + UB_JSON_PAGE_SIZE - 1) // UB_JSON_PAGE_SIZE), 150)
+            if total_pages > 1:
+                page_nums = list(range(2, total_pages + 1))
+                try:
+                    import requests as _requests
+                    can_par = (
+                        isinstance(getattr(client, "session", None), _requests.Session)
+                        and callable(getattr(client, "clone_read_only_client", None))
+                    )
+                except Exception:
+                    can_par = False
+                if can_par:
+                    from concurrent.futures import ThreadPoolExecutor
+
+                    tls = threading.local()
+                    clones: list = []
+                    cl_lock = threading.Lock()
+
+                    def _fetch_page(pnum: int) -> list:
+                        cl = getattr(tls, "client", None)
+                        if cl is None:
+                            cl = client.clone_read_only_client()
+                            tls.client = cl
+                            with cl_lock:
+                                clones.append(cl)
+                        resp = cl.request_json("POST", MONTHLY_QUERY_URL, body=_req_body(pnum))
+                        r_obj = resp.get("result") if isinstance(resp, dict) else {}
+                        return list((r_obj or {}).get("data") or [])
+
+                    try:
+                        workers = min(6, len(page_nums))
+                        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="fs-ub-json") as pool:
+                            for batch in pool.map(_fetch_page, page_nums):
+                                all_items.extend(batch)
+                    finally:
+                        for cl in clones:
+                            try:
+                                cl.close()
+                            except Exception:
+                                pass
+                else:
+                    for pnum in page_nums:
+                        resp = client.request_json("POST", MONTHLY_QUERY_URL, body=_req_body(pnum))
+                        r_obj = resp.get("result") if isinstance(resp, dict) else {}
+                        all_items.extend((r_obj or {}).get("data") or [])
+            raw_headers = list(UB_CANONICAL_HEADERS)
+            raw_rows = [
+                _ub_json_item_to_row(it, agency_id=ag, month=month)
+                for it in all_items
+                if isinstance(it, dict)
+            ]
+            if cache is not None:
+                with cache._lock:
+                    cache.ub_raw_cache[key] = (raw_headers, raw_rows)
+            if raw_rows:
+                save_monthly_ub_cache(ag, month, raw_headers, raw_rows, cache_dir=cache_dir)
+            log(f"[按月核销] {city} {month} 并发读取月度 UB 账单 {len(raw_rows)} 行（{time.perf_counter() - t0:.2f}s）")
+
+    assert raw_headers is not None and raw_rows is not None
+    if include_separation is None:
+        return list(raw_headers), list(raw_rows)
+    st_idx = next((i for i, h in enumerate(raw_headers) if str(h).strip() == "骑手所属站点名称"), None)
+    if st_idx is None:
+        return list(raw_headers), list(raw_rows)
+    filtered = [
+        r for r in raw_rows
+        if separation_kept(r[st_idx] if st_idx < len(r) else "", include_separation)
+    ]
+    return list(raw_headers), filtered
+
+
+def build_online_push_rows(
+    city: str,
+    ub_headers: list[str],
+    ub_data_rows: list[list],
+    invite_rows: list[list],
+    *,
+    month: str = "",
+) -> list[list]:
+    """Build 13-col `风神线上拉线` rows: UB bill rows of matched online-invite riders (preserving all stations)."""
+    if not ub_data_rows or not invite_rows:
+        return []
+    rider_invite_total: dict[str, Decimal] = {}
+    for row in invite_rows:
+        if len(row) < 22:
+            continue
+        er_id = _norm_rid_str(row[2])
+        ee_id = _norm_rid_str(row[4])
+        oa = _dec(row[20])
+        na = _dec(row[21])
+        if er_id and oa > 0:
+            rider_invite_total[er_id] = rider_invite_total.get(er_id, Decimal("0")) + oa
+        if ee_id and na > 0:
+            rider_invite_total[ee_id] = rider_invite_total.get(ee_id, Decimal("0")) + na
+    if not rider_invite_total:
+        return []
+
+    cols = {str(h or "").strip(): idx for idx, h in enumerate(ub_headers)}
+    kid_idx = cols.get("骑手ID")
+    if kid_idx is None:
+        return []
+
+    def _cell(row: list, col_name: str):
+        idx = cols.get(col_name)
+        if idx is None or idx >= len(row):
+            return ""
+        return row[idx]
+
+    matched_entries: list[tuple[str, list, Decimal]] = []
+    by_rider_indices: dict[str, list[int]] = {}
+    for row in ub_data_rows:
+        if len(row) <= kid_idx:
+            continue
+        rid = _norm_rid_str(row[kid_idx])
+        if not rid or rid not in rider_invite_total:
+            continue
+        act_amt = _dec(_cell(row, "活动收入"))
+        pos = len(matched_entries)
+        matched_entries.append((rid, row, act_amt))
+        by_rider_indices.setdefault(rid, []).append(pos)
+
+    if not matched_entries:
+        return []
+
+    # Allocate each rider's online-invite total across their station rows without double-counting:
+    # cap each row by its positive 活动收入 (largest first), putting any remainder on the primary row.
+    allocated: list[Decimal] = [Decimal("0")] * len(matched_entries)
+    for rid, positions in by_rider_indices.items():
+        target_amt = rider_invite_total[rid]
+        if len(positions) == 1:
+            allocated[positions[0]] = target_amt
+            continue
+        ordered = sorted(positions, key=lambda p: (-matched_entries[p][2], p))
+        rem = target_amt
+        for p in ordered:
+            if rem <= 0:
+                break
+            cap = matched_entries[p][2]
+            if cap > 0:
+                take = min(rem, cap)
+                allocated[p] = take
+                rem -= take
+        if rem > 0:
+            allocated[ordered[0]] += rem
+
+    out_rows: list[list] = []
+    for pos, (rid, row, act_amt) in enumerate(matched_entries):
+        tot_orders = _cell(row, "总单量")
+        out_rows.append([
+            city,
+            str(_cell(row, "账单ID") or "").strip(),
+            rid,
+            clean_invited_name(_cell(row, "骑手姓名")),
+            _norm_rid_str(_cell(row, "骑手所属站点ID")),
+            str(_cell(row, "骑手所属站点名称") or "").strip(),
+            _normalize_bill_cycle(_cell(row, "账单周期"), month),
+            _normalize_push_date(_cell(row, "推送出账时间")),
+            _format_bill_periods(_cell(row, "在职时间")),
+            _numeric_cell_value(tot_orders) if tot_orders not in (None, "") else 0,
+            _numeric_cell_value(act_amt),
+            _numeric_cell_value(allocated[pos]),
+            _format_bill_status(_cell(row, "账单状态")),
+        ])
+    return out_rows
+
+
 def _trace_sheets_for_riders(
     *,
     city: str,
@@ -1036,6 +1506,8 @@ def _trace_sheets_for_riders(
     client,
     cache: ActivityTraceCache | None = None,
     log=lambda msg: None,
+    prefetched_invites: tuple[list[dict], dict[str, dict | None]] | None = None,
+    enrich: bool = True,
 ) -> tuple[dict[str, tuple[list[str], list[list]]], dict]:
     """Fetch online activity details (with shared cache & concurrency) and build 1:1 activity sheets."""
     if not target_riders:
@@ -1048,14 +1520,17 @@ def _trace_sheets_for_riders(
     query_end = month_end.isoformat()
     try:
         # Fetch live team-invite records FIRST (before Quark BI cookies/redirects touch session)
-        team_records, team_templates = [], (cache.templates if cache is not None else {})
-        try:
-            client.select_city(str(agency_id))
-            team_records, team_templates = _fetch_team_invite_records(
-                client, str(agency_id), log, cache=cache, filter_rider_ids=set(target_riders.keys())
-            )
-        except Exception as invite_exc:
-            log(f"[活动明细] {city} 拉新实时接口读取失败：{invite_exc}")
+        if prefetched_invites is not None:
+            team_records, team_templates = prefetched_invites
+        else:
+            team_records, team_templates = [], (cache.templates if cache is not None else {})
+            try:
+                client.select_city(str(agency_id))
+                team_records, team_templates = _fetch_team_invite_records(
+                    client, str(agency_id), log, cache=cache, filter_rider_ids=set(target_riders.keys())
+                )
+            except Exception as invite_exc:
+                log(f"[活动明细] {city} 拉新实时接口读取失败：{invite_exc}")
 
         if cache is not None:
             import requests as _requests
@@ -1159,7 +1634,7 @@ def _trace_sheets_for_riders(
                     )
             except Exception as board_inv_exc:
                 log(f"[活动明细] {city} 看板邀请明细补查失败（已保留实时匹配结果）：{board_inv_exc}")
-        if "邀请记录" in sheets and cache is not None and cache.enrichment_ctx is not None:
+        if enrich and "邀请记录" in sheets and cache is not None and cache.enrichment_ctx is not None:
             inv_hdrs, inv_rows = sheets["邀请记录"]
             if inv_rows:
                 sheets["邀请记录"] = (
@@ -1173,6 +1648,103 @@ def _trace_sheets_for_riders(
         reason = str(exc) or type(exc).__name__
         log(f"[活动明细] {city} {month} 活动明细拉取失败（已保留原月度账单）：{reason}")
         return {}, {"riders": len(target_riders), "sheets": {}, "status": "degraded", "error": reason}
+
+
+def reconcile_month_invites_with_ub(
+    *,
+    city: str,
+    agency_id: str,
+    month: str,
+    client,
+    live_recs: list[dict],
+    tpl_map: dict[str, dict | None],
+    include_separation: bool | None = False,
+    cache: ActivityTraceCache | None = None,
+    cache_dir: Path | None = None,
+    log=lambda msg: None,
+) -> tuple[list[list], list[list], bool]:
+    """Reconcile a single month's online invites 1:1 against the Fengshen UB bill + emit month's 未达标 rows.
+
+    Returns `(invite_rows_30, online_push_rows_13, ub_reconciled)`.
+    Gracefully degrades to strict month-filtered platform-paid + 未达标 rows if the target month has no UB bill yet.
+    """
+    from fengshen_merchant_exports import invitation_rows_for_record, unqualified_invitation_row_for_month
+
+    def _fallback_platform_rows() -> list[list]:
+        out: list[list] = []
+        for rec in live_recs:
+            if not isinstance(rec, dict) or rec.get("templateId") is None:
+                continue
+            tid = str(rec["templateId"])
+            out.extend(
+                invitation_rows_for_record(rec, city=city, template=tpl_map.get(tid), target_months={month})
+            )
+        return out
+
+    ub_headers: list[str] = []
+    ub_rows: list[list] = []
+    try:
+        ub_headers, ub_rows = fetch_monthly_ub_json_fast(
+            client,
+            city,
+            str(agency_id),
+            month,
+            include_separation=include_separation,
+            cache=cache,
+            cache_dir=cache_dir,
+            log=log,
+        )
+    except Exception as exc:
+        log(f"[按月核销] {city} {month} 月度 UB 账单读取失败，已降级按平台打款口径严格筛月：{exc}")
+        return _fallback_platform_rows(), [], False
+
+    if not ub_rows:
+        log(f"[按月核销] {city} {month} 平台尚未生成月度 UB 账单，已按平台打款口径严格筛月")
+        return _fallback_platform_rows(), [], False
+
+    target_riders, rider_names = _extract_monthly_bill_riders_from_rows(ub_headers, ub_rows)
+    paid_rows: list[list] = []
+    if target_riders:
+        sheets, trace_info = _trace_sheets_for_riders(
+            city=city,
+            agency_id=str(agency_id),
+            month=month,
+            target_riders=target_riders,
+            rider_names=rider_names,
+            client=client,
+            cache=cache,
+            log=log,
+            prefetched_invites=(live_recs, tpl_map),
+            enrich=False,
+        )
+        if trace_info.get("status") == "degraded":
+            log(f"[按月核销] {city} {month} UB 活动核销异常，已降级按平台打款口径严格筛月")
+            return _fallback_platform_rows(), [], False
+        paid_rows = list(sheets.get("邀请记录", ([], []))[1])
+
+    online_push_rows = build_online_push_rows(city, ub_headers, ub_rows, paid_rows, month=month)
+
+    paid_keys = {
+        (_norm_rid_str(r[1]), _norm_rid_str(r[2]), _norm_rid_str(r[4]))
+        for r in paid_rows
+        if len(r) >= 22
+    }
+    unq_rows: list[list] = []
+    for rec in live_recs:
+        if not isinstance(rec, dict) or rec.get("templateId") is None:
+            continue
+        key = (
+            _norm_rid_str(rec.get("templateId")),
+            _norm_rid_str(rec.get("invitingParticipantId")),
+            _norm_rid_str(rec.get("invitedParticipantId")),
+        )
+        if key in paid_keys:
+            continue
+        unq = unqualified_invitation_row_for_month(rec, city=city, month_ym=month)
+        if unq is not None:
+            unq_rows.append(unq)
+
+    return paid_rows + unq_rows, online_push_rows, True
 
 
 def format_and_enrich_rider_monthly_fast(
@@ -1215,6 +1787,7 @@ def format_and_enrich_rider_monthly_fast(
 
     # Filter blank rows & optional separation stations in memory
     station_idx = next((i for i, h in enumerate(headers) if h == "骑手所属站点名称"), None)
+    unfiltered_rows: list[list] = []
     data_rows: list[list] = []
     rows_before = 0
     for r in all_rows[header_idx + 1:]:
@@ -1222,11 +1795,21 @@ def format_and_enrich_rider_monthly_fast(
         if not any(v not in (None, "") for v in row_slice):
             continue
         rows_before += 1
+        unfiltered_rows.append(row_slice)
         if include_separation is not None and station_idx is not None:
             st_val = row_slice[station_idx] if station_idx < len(row_slice) else ""
             if not separation_kept(st_val, include_separation):
                 continue
         data_rows.append(row_slice)
+
+    # Warm the 15-min shared unfiltered UB cache so subsequent 骑士活动明细 runs hit <0.05s
+    if agency_id and month and unfiltered_rows:
+        canonical_rows = _extract_canonical_ub_rows(headers, unfiltered_rows, agency_id=str(agency_id), month=month)
+        if canonical_rows:
+            if cache is not None:
+                with cache._lock:
+                    cache.ub_raw_cache[(str(agency_id), month)] = (list(UB_CANONICAL_HEADERS), canonical_rows)
+            save_monthly_ub_cache(str(agency_id), month, UB_CANONICAL_HEADERS, canonical_rows)
 
     separation_stats = None
     if include_separation is not None and station_idx is not None:
@@ -1251,6 +1834,14 @@ def format_and_enrich_rider_monthly_fast(
             cache=cache,
             log=log,
         )
+        if "邀请记录" in activity_sheets and activity_sheets["邀请记录"][1]:
+            push_rows = build_online_push_rows(
+                city, headers, data_rows, activity_sheets["邀请记录"][1], month=month
+            )
+            if push_rows:
+                activity_sheets[ONLINE_PUSH_SHEET_TITLE] = (ONLINE_PUSH_HEADERS, push_rows)
+                if isinstance(trace_info.get("sheets"), dict):
+                    trace_info["sheets"][ONLINE_PUSH_SHEET_TITLE] = len(push_rows)
 
     # Single-pass xlsxwriter output (Sheet 1 + non-empty activity sheets)
     with StyledWorkbookWriter(Path(target)) as writer:
@@ -1291,7 +1882,12 @@ def append_activity_income_trace_sheet(
 ) -> dict:
     """Enrich an existing monthly UB bill workbook with 1:1 current-month activity sheets (non-blocking)."""
     workbook_path = Path(workbook_path)
-    target_riders, rider_names = _read_monthly_bill_riders(workbook_path)
+    _, all_rows = fast_read_xlsx_sheet(workbook_path, sheet_index=0)
+    if not all_rows:
+        return {"riders": 0, "sheets": {}, "status": "empty"}
+    headers = [str(h or "").strip() for h in all_rows[0]]
+    data_rows = all_rows[1:]
+    target_riders, rider_names = _extract_monthly_bill_riders_from_rows(headers, data_rows)
     sheets, info = _trace_sheets_for_riders(
         city=city,
         agency_id=agency_id,
@@ -1302,6 +1898,14 @@ def append_activity_income_trace_sheet(
         cache=cache,
         log=log,
     )
+    if "邀请记录" in sheets and sheets["邀请记录"][1]:
+        push_rows = build_online_push_rows(
+            city, headers, data_rows, sheets["邀请记录"][1], month=month
+        )
+        if push_rows:
+            sheets[ONLINE_PUSH_SHEET_TITLE] = (ONLINE_PUSH_HEADERS, push_rows)
+            if isinstance(info.get("sheets"), dict):
+                info["sheets"][ONLINE_PUSH_SHEET_TITLE] = len(push_rows)
     if sheets:
         _write_activity_sheets_into_workbook(workbook_path, sheets)
     return info

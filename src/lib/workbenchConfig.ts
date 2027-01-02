@@ -157,7 +157,7 @@ export const SUBMODULE_CATALOG: SubmoduleCatalogItem[] = [
 export const DATASET_CONFIG_CATALOG: DatasetCatalogItem[] = [
   // 风神数据
   { id: 'invitation_records', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '城市·按月/全量', defaultTitle: '线上拉新', defaultDesc: '支持导出全部月份（默认）或按月筛选，含邀请记录（30列含老新身份证与蓝橙档案）及线下内推子表' },
-  { id: 'rider_activity_detail', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '城市·按月/全量', defaultTitle: '骑士活动明细', defaultDesc: '邀请活动与线上拉新30列一致（含老新身份证与蓝橙档案），短/长线同步发放月份（无采集记录表）' },
+  { id: 'rider_activity_detail', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '城市·按月/全量', defaultTitle: '骑士活动明细', defaultDesc: '含邀请活动明细（30列含老新身份证与蓝橙档案，按月与UB账单1:1核销）、短/长线活动、风神线上拉线及线下内推' },
   { id: 'attendance_detail', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '城市·账期', defaultTitle: '骑手出勤', defaultDesc: '支持多选城市，按近90天内的日期下载各城市出勤明细' },
   { id: 'delivery_fee', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '城市·账期', defaultTitle: '配送费', defaultDesc: '站点完单量、基础费与补贴' },
   { id: 'penalty', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '城市·账期', defaultTitle: '违规扣款', defaultDesc: '投诉、超时与差评扣款明细' },

@@ -174,6 +174,41 @@ class RiderMonthlySummaryTests(unittest.TestCase):
                                    'start': '2026-09-01', 'end': '2026-09-30'})
         self.assertIsNotNone(delivery_scope_error(entry, single, '.xlsx'))
 
+    def test_summary_merges_online_push_activity_subsheet(self):
+        from fengshen_activity_trace import ONLINE_PUSH_HEADERS, ONLINE_PUSH_SHEET_TITLE
+        from fengshen_excel_fast import StyledWorkbookWriter
+
+        files = []
+        for city, rid in (('泉州', 1001), ('三亚', 2002)):
+            target = self.root / f'{city}_with_push.xlsx'
+            with StyledWorkbookWriter(target) as writer:
+                writer.write_sheet('骑手薪资文件', HEADERS, [city_row(f'bill_{rid}', str(rid), '张三', '00001')])
+                writer.write_sheet(
+                    ONLINE_PUSH_SHEET_TITLE,
+                    ONLINE_PUSH_HEADERS,
+                    [[city, f'bill_{rid}', rid, '张三', '00001', '站A', '2026-09', '2026-10-25', '2026-09-01 至 2026-09-30', 500, 1, 1, '已出账']],
+                    highlight_cols={11, 12},
+                )
+            files.append({
+                'city': city, 'dataset': 'rider_monthly', 'start': '2026-09-01', 'end': '2026-09-30',
+                'name': target.name, 'relative_path': target.name, 'bytes': target.stat().st_size,
+                'sha256': hashlib.sha256(target.read_bytes()).hexdigest(),
+            })
+        items = [{**v, 'status': 'success'} for v in files]
+        config = {'datasets': ['rider_monthly'], 'cities': ['泉州', '三亚'], 'archive_created_at': '2026-09-23T10:00:00+08:00'}
+        summaries = build_rider_monthly_summaries(self.root, config, files, items, threading.Event())
+        self.assertEqual(len(summaries), 1)
+        wb = load_workbook(self.root / summaries[0]['relative_path'])
+        try:
+            self.assertEqual(wb.sheetnames, ['骑手月度账单汇总', ONLINE_PUSH_SHEET_TITLE])
+            ws = wb[ONLINE_PUSH_SHEET_TITLE]
+            self.assertEqual([ws.cell(1, c).value for c in range(1, 14)], ONLINE_PUSH_HEADERS)
+            self.assertEqual(ws['K1'].fill.fgColor.rgb, 'FFFFFF00')
+            self.assertEqual(ws['L1'].fill.fgColor.rgb, 'FFFFFF00')
+            self.assertEqual([ws['A2'].value, ws['A3'].value], ['泉州', '三亚'])
+        finally:
+            wb.close()
+
 
 if __name__ == '__main__':
     unittest.main()
