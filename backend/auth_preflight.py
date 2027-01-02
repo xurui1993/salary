@@ -36,6 +36,8 @@ def platforms_for_datasets(datasets):
             platforms.add('baize')
         elif kind == 'payment_binding':
             platforms.update(('fengshen', 'lanorange_mdr', 'baize'))
+        elif kind == 'offline_referrals':
+            platforms.add('lanorange_mdr')
         elif kind == 'abnormal_riders':
             # 仅读取新蓝橙成品生成，依赖项已在 expand 中覆盖。
             continue

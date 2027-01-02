@@ -20,8 +20,11 @@ from excel_formatter import (
 
 MAX_EXCEL_ROWS = 1_048_575
 NON_CITY_LABELS = frozenset({'', '全部城市', '多城市', '多城市汇总', '汇总'})
-# 这 3 类已有独立的多城市专项汇总逻辑（在 download_jobs.py 进程池内生成），避免重复生成
-SPECIALIZED_SUMMARY_DATASETS = frozenset({'payment_binding', 'abnormal_followup', 'rider_monthly'})
+# 这类资料已有独立的多城市专项汇总逻辑，避免通用汇总二次触发冲突
+SPECIALIZED_SUMMARY_DATASETS = frozenset({
+    'payment_binding', 'abnormal_followup', 'rider_monthly',
+    'rider_activity_detail', 'invitation_records', 'offline_referrals',
+})
 
 
 def _safe_sheet_title(base: str, index: int = 1) -> str:

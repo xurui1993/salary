@@ -78,6 +78,8 @@ const KINDS: Record<string, string> = {
 
 const DATASET_NAMES: Record<string, string> = {
   rider_info: '骑手信息',
+  invitation_records: '线上拉新',
+  offline_referrals: '线下内推',
   rider_activity_detail: '骑士活动明细',
   attendance_detail: '骑手出勤',
   fraud: '欺诈单',

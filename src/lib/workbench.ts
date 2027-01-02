@@ -1034,13 +1034,19 @@ const DATASET_CARD_META_MAP: Record<string, Omit<DatasetCardMeta, 'id'>> = {
     title: '线上拉新',
     scopeTag: '城市·按月/全量',
     tone: 'city',
-    desc: '支持导出全部月份（默认）或按月筛选，含邀请记录（30列含老新身份证与蓝橙档案）及线下内推子表',
+    desc: '含邀请记录（38列含老新身份证、蓝橙档案、考核进度与未达标原因）、风神线上拉线（UB 1:1核销）及骑手详情明细',
+  },
+  offline_referrals: {
+    title: '线下内推',
+    scopeTag: '城市·按月/全量',
+    tone: 'city',
+    desc: '蓝橙档案淘闪全职线下内推明细（12列），支持导出全部月份（默认）或按入职月份筛选',
   },
   rider_activity_detail: {
     title: '骑士活动明细',
     scopeTag: '城市·按月/全量',
     tone: 'city',
-    desc: '含邀请活动明细（30列含老新身份证与蓝橙档案，按月与UB账单1:1核销）、短/长线活动、风神线上拉线及线下内推',
+    desc: '平台短线活动明细（18列）与长线活动明细（20列），同步发放月份（无采集记录表）',
   },
   attendance_detail: {
     title: '骑手出勤',
@@ -1848,7 +1854,7 @@ export interface FengshenDatasetCategoryDef {
 export const FENGSHEN_DATASET_CATEGORIES: FengshenDatasetCategoryDef[] = [
   { id: 'all', label: '全部资料', datasetIds: [] },
   { id: 'settlement', label: '账单结算', datasetIds: ['delivery_fee', 'penalty', 'rider_monthly', 'receive_account', 'salary_plan_binding'] },
-  { id: 'attendance', label: '明细与出勤', datasetIds: ['rider_detail', 'attendance_detail', 'invitation_records', 'rider_activity_detail'] },
+  { id: 'attendance', label: '明细与出勤', datasetIds: ['rider_detail', 'attendance_detail', 'invitation_records', 'offline_referrals', 'rider_activity_detail'] },
   { id: 'orders', label: '风控与运单', datasetIds: ['fraud', 'delivery_waybill'] },
   { id: 'profile', label: '档案与物资', datasetIds: ['rider_info', 'goods_rent'] },
 ];

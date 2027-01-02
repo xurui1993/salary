@@ -202,9 +202,8 @@ const MDR_ALLOWED_PROJECTS = ['淘宝闪购', '闪购城代', '小象超市', '�
 
 // 预设配置现已全面切换为用户自定义，支持增删改与持久化存储
 
-const HIDDEN_DOWNLOAD_CENTER_DATASETS = new Set<string>(['invitation_records']);
 const DATASET_LABELS: Record<string, string> = {
-  invitation_records:'线上拉新（全量）',rider_activity_detail:'骑士活动明细',attendance_detail:'骑手出勤',baize_employees: '天津商翼', rider_daily: '日维度骑手分析（灯塔）', rider_archive: '骑手档案（灯塔）', detail_orders: '配送订单明细（灯塔）', detail_kesu: '配送客诉明细（灯塔）', detail_reviews: '配送评价明细（灯塔）', rider_order_detail: '骑手订单明细（灯塔）', xiaoxiang_attendance_detail: '骑手出勤明细合并（灯塔）', xiaoxiang_activity_site: '平台活动站维度（灯塔）', xiaoxiang_activity_person: '平台活动人维度（灯塔）', delivery_fee: '配送费', penalty: '违规扣款', rider_monthly: '风神账单',
+  invitation_records:'线上拉新',offline_referrals:'线下内推',rider_activity_detail:'骑士活动明细',attendance_detail:'骑手出勤',baize_employees: '天津商翼', rider_daily: '日维度骑手分析（灯塔）', rider_archive: '骑手档案（灯塔）', detail_orders: '配送订单明细（灯塔）', detail_kesu: '配送客诉明细（灯塔）', detail_reviews: '配送评价明细（灯塔）', rider_order_detail: '骑手订单明细（灯塔）', xiaoxiang_attendance_detail: '骑手出勤明细合并（灯塔）', xiaoxiang_activity_site: '平台活动站维度（灯塔）', xiaoxiang_activity_person: '平台活动人维度（灯塔）', delivery_fee: '配送费', penalty: '违规扣款', rider_monthly: '风神账单',
   receive_account: '风神绑定', rider_detail: '骑手详情', rider_info: '骑手信息导出', fraud: '欺诈单', problem: '问题单',
   payment_binding: '支付绑定（生成表）', goods_rent: '物资租用登记',
   salary_plan_binding: '薪资方案绑定',
@@ -365,9 +364,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
     platform
       ? moduleAcceptsDataset(id, platform)
       : !isGenerator(id);
-  const visibleDatasets = options?.datasets.filter(
-    value => !HIDDEN_DOWNLOAD_CENTER_DATASETS.has(value.id) && moduleDataset(value.id),
-  ) || [];
+  const visibleDatasets = options?.datasets.filter(value => moduleDataset(value.id)) || [];
   const defaultMonthRange = (_forXiaoxiang?: boolean) => {
     return resolveDefaultSingleMonthRange(shanghaiToday());
   };
@@ -917,7 +914,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const invitationOrActivityOnly: boolean =
     rawSelectedDatasets.length > 0 &&
     selectedGeneratorIds.length === 0 &&
-    rawSelectedDatasets.every(id => id === 'invitation_records' || id === 'rider_activity_detail');
+    rawSelectedDatasets.every(id => id === 'invitation_records' || id === 'offline_referrals' || id === 'rider_activity_detail');
   const invitationAllMonthsActive: boolean = invitationOrActivityOnly && invitationAllMonths;
   const merchantSnapshotOnly: boolean = merchantOnly && !rawSelectedDatasets.includes('attendance_detail') && invitationAllMonths;
   const hasAttendance = activeDatasets.includes('attendance_detail');
@@ -1254,13 +1251,13 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
             ? shanghaiToday()
             : (monthRunChunks[monthRunChunks.length - 1]?.end || end),
     ...(xiaoxiangAllDatesActive ? { xiaoxiang_all_dates: true } : {}),
-    ...(rawSelectedDatasets.some(id => id === 'invitation_records' || id === 'rider_activity_detail') ? { invitation_all_months: invitationAllMonthsActive } : {}),
+    ...(rawSelectedDatasets.some(id => id === 'invitation_records' || id === 'offline_referrals' || id === 'rider_activity_detail') ? { invitation_all_months: invitationAllMonthsActive } : {}),
     ...(refreshHistory && rawSelectedDatasets.some(dataset => ['fraud', 'problem'].includes(dataset)) ? { refresh_history: true } : {}),
     ...(waybillAllCitySend && rawSelectedDatasets.includes('delivery_waybill') ? { waybill_all_city_send: true } : {}),
     ...(mdrNeedsMonths ? { lanorange_months: resolvedLanorangeMonths } : {}),
     ...(mdrOnly && mdrSelectedProjects.length > 0 ? { mdr_projects: mdrSelectedProjects } : {}),
     ...(rawSelectedDatasets.some(isMerchant) ? { merchant_by_city: true } : {}),
-    ...(!noCity && !rawSelectedDatasets.every(isMerchant) && !xiaoxiangOnly ? { exclude_separation: excludeSeparation } : {}),
+    ...(!noCity && !rawSelectedDatasets.every(id => id === 'attendance_detail' || id === 'offline_referrals') && !xiaoxiangOnly ? { exclude_separation: excludeSeparation } : {}),
   };
   const unifiedPayloads = buildUnifiedSubmissionPayloads({
     selectedDatasets: activeDatasets,
@@ -1386,7 +1383,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       const fInvitationOrActivityOnly =
         fRawDatasets.length > 0 &&
         fNonBaize.filter(isGenerator).length === 0 &&
-        fRawDatasets.every(id => id === 'invitation_records' || id === 'rider_activity_detail');
+        fRawDatasets.every(id => id === 'invitation_records' || id === 'offline_referrals' || id === 'rider_activity_detail');
       const fInvAllMonths = fInvitationOrActivityOnly && (pScope.invitationAllMonths ?? true);
       const fMerchantSnap =
         fRawDatasets.length > 0 &&
@@ -1412,9 +1409,9 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
         end: fMerchantSnap || fInvAllMonths ? today : (fChunks[fChunks.length - 1]?.end || pScope.end),
         ...(refreshHistory && fRawDatasets.some(d => ['fraud', 'problem'].includes(d)) ? { refresh_history: true } : {}),
         ...(waybillAllCitySend && fRawDatasets.includes('delivery_waybill') ? { waybill_all_city_send: true } : {}),
-        ...(fRawDatasets.some(id => id === 'invitation_records' || id === 'rider_activity_detail') ? { invitation_all_months: fInvAllMonths } : {}),
+        ...(fRawDatasets.some(id => id === 'invitation_records' || id === 'offline_referrals' || id === 'rider_activity_detail') ? { invitation_all_months: fInvAllMonths } : {}),
         ...(fRawDatasets.some(isMerchant) ? { merchant_by_city: true } : {}),
-        ...(!fAbnormalOnly && !fRawDatasets.every(isMerchant) ? { exclude_separation: pScope.excludeSeparation } : {}),
+        ...(!fAbnormalOnly && !fRawDatasets.every(id => id === 'attendance_detail' || id === 'offline_referrals') ? { exclude_separation: pScope.excludeSeparation } : {}),
       };
       const fPayloads = buildUnifiedSubmissionPayloads({
         selectedDatasets: fNonBaize,
@@ -1553,19 +1550,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       onTaskKindChange?.('generate');
     } else {
       onTaskKindChange?.('download');
-      const mappedDatasets = Array.from(
-        new Set(
-          run.datasets
-            .map(id => (id === 'invitation_records' ? 'rider_activity_detail' : id))
-            .filter(
-              id =>
-                !HIDDEN_DOWNLOAD_CENTER_DATASETS.has(id) &&
-                !isGenerator(id) &&
-                (!options || options.datasets.some(item => item.id === id)),
-            ),
-        ),
-      );
-      setDatasets(mappedDatasets);
+      setDatasets(run.datasets.filter(id => !isGenerator(id) && (!options || options.datasets.some(item => item.id === id))));
     }
     setCities(run.cities.filter(city => city !== '全部城市' && (!options || options.cities.some(item => item.name === city && !item.disabled))));
     if (!run.datasets.every(isAbnormalRiders) && DATE_PATTERN.test(run.start) && DATE_PATTERN.test(run.end)) { setStart(run.start); setEnd(run.end); }
@@ -2853,7 +2838,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                               <span className="wb-baize-banner-title">导出全部月份（默认）</span>
                             </div>
                             <span className="wb-baize-banner-desc">
-                              按 T+2 发放月份（YYMM）自动拆分达标期数与奖励金额（未达标按对应月份填「未达标 / 0」）；点击上方任意月份可切换为按月筛选，严格保留该月全量记录并与月度 UB 账单 1:1 核销（附风神线上拉线与线下内推子表）。
+                              默认导出全部月份全量明细（线上拉新含 38 列考核进度与未达标原因、全月 UB 1:1 风神线上拉线及骑手详情明细）；点击上方任意月份可一键切换为按月筛选。
                             </span>
                           </div>
                         )}

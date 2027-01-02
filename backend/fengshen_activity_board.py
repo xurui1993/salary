@@ -1,15 +1,11 @@
 """Official Fengshen rider activity dashboard (商对骑活动看板, Quark BI reportId=1834532) collector.
 
-Produces up to 5 unified, streamlined sheets (NO 采集记录 sheet):
-  1. 邀请活动明细 — 30 cols (A-R orange + S-V yellow 发放月份/达标期数/奖励金额 + W-AD blue ID/Lanorange);
-                    month-filtered mode reconciles 1:1 with Fengshen monthly UB bill + includes month 未达标 rows
-  2. 短线活动明细 — streamlined 18 cols with 发放月份 (YYMM), 奖金, 备注 (直连 vs 计入月度账单)
-  3. 长线活动明细 — streamlined 20 cols with 发放月份 (YYMM), 总奖励, 备注
-  4. 风神线上拉线 — 13 cols (only in month-filtered mode and when non-empty), UB bill rows of matched invite riders
-  5. 线下内推     — 12 cols from Lanorange archive (synced with all-months / month-filtered scope)
+Produces 2 streamlined platform-activity sheets (NO 采集记录; 邀请活动明细 & 线下内推 are separate download items):
+  1. 短线活动明细 — streamlined 18 cols with 发放月份 (YYMM), 奖金, 备注 (直连 vs 计入月度账单)
+  2. 长线活动明细 — streamlined 20 cols with 发放月份 (YYMM), 总奖励, 备注
 
-Uses fast `xlsxwriter` streaming writes, Rust `python_calamine` reads, task-level shared Quark BI auth & short cache,
-15-min shared monthly UB JSON cache, and concurrent live invite/template fetches.
+Uses fast `xlsxwriter` streaming writes, Rust `python_calamine` reads, and task-level cross-city shared
+Quark BI auth + short_cache + long_cache (1 query total across all 11 cities instead of 11×106k rows).
 """
 from __future__ import annotations
 
@@ -465,22 +461,12 @@ class QuarkActivityBoardClient:
         include_separation: bool | None = False,
         cache=None,
     ) -> Path:
-        """Collect up to 5 streamlined activity sheets (NO 采集记录) via fast xlsxwriter.
-
-        - 邀请活动明细: 30-col schema (A-R orange + S-V yellow + W-AD blue ID/Lanorange);
-                        in month-filtered mode reconciles 1:1 with Fengshen UB bill + month 未达标 rows
-        - 短线活动明细: streamlined 18 cols with 发放月份 (YYMM), 奖金, 备注
-        - 长线活动明细: streamlined 20 cols with 发放月份 (YYMM), 总奖励, 备注
-        - 风神线上拉线: 13 cols (month-filtered mode only, omitted if empty)
-        - 线下内推:     12 cols from Lanorange archive (when enrichment_ctx is available)
-        """
+        """Collect 2 streamlined platform-activity sheets (短线活动明细 + 长线活动明细, NO 采集记录)."""
         from fengshen_activity_trace import (
             SETTLEMENT_LAG_DAYS,
             _dec,
-            _fetch_team_invite_records,
             _is_direct_wallet_activity,
             _parse_loose_date,
-            reconcile_month_invites_with_ub,
         )
 
         raw = Path(raw)
@@ -497,54 +483,6 @@ class QuarkActivityBoardClient:
         target_months = None if all_months else _months_in_range(start, end)
         agency_str = str(agency_id)
 
-        # 1. 邀请活动明细 — fetch live records BEFORE Quark BI touches session
-        self.log(f"[下载] {city} 邀请活动明细（30列统一口径）...")
-        live_recs, tpl_map = [], (cache.templates if cache is not None else {})
-        try:
-            self.client.select_city(agency_str)
-            live_recs, tpl_map = _fetch_team_invite_records(self.client, agency_str, self.log, cache=cache)
-        except Exception as exc:
-            self.log(f"[下载] {city} 线上拉新实时记录读取失败：{exc}")
-
-        names: dict[str, str] = {}
-        for rec in live_recs:
-            if not isinstance(rec, dict) or rec.get("templateId") is None:
-                continue
-            er_id = str(rec.get("invitingParticipantId") or "").strip()
-            ee_id = str(rec.get("invitedParticipantId") or "").strip()
-            er_n = clean_invited_name(rec.get("invitingParticipantName"))
-            ee_n = clean_invited_name(rec.get("invitedName"))
-            if er_id and er_n:
-                names.setdefault(er_id, er_n)
-            if ee_id and ee_n:
-                names.setdefault(ee_id, ee_n)
-
-        invite_rows: list[list] = []
-        online_push_rows: list[list] = []
-        if target_months is not None:
-            for ym in sorted(target_months):
-                m_inv, m_push, _ = reconcile_month_invites_with_ub(
-                    city=city,
-                    agency_id=agency_str,
-                    month=ym,
-                    client=self.client,
-                    live_recs=live_recs,
-                    tpl_map=tpl_map,
-                    include_separation=include_separation,
-                    cache=cache,
-                    log=self.log,
-                )
-                invite_rows.extend(m_inv)
-                online_push_rows.extend(m_push)
-        else:
-            for rec in live_recs:
-                if not isinstance(rec, dict) or rec.get("templateId") is None:
-                    continue
-                tid = str(rec["templateId"])
-                invite_rows.extend(
-                    invitation_rows_for_record(rec, city=city, template=tpl_map.get(tid), target_months=None)
-                )
-
         # Widen Quark BI query start windows (date_cond filters on 活动开始日期!)
         start_d = dt.date.fromisoformat(start[:10])
         end_d = dt.date.fromisoformat(end[:10])
@@ -555,14 +493,14 @@ class QuarkActivityBoardClient:
             short_q_start = (start_d - dt.timedelta(days=25)).isoformat()
             long_q_start = (start_d - dt.timedelta(days=65)).isoformat()
 
-        # 2 & 3. 短线 + 长线活动明细: parallelize when both are cold (cuts all-months latency ~40%)
+        # 短线 + 长线活动明细: both share cache across ALL cities by (start, end) and run in parallel when cold!
         self.log(f"[下载] {city} 短线与长线活动明细...")
         if cache is not None:
             import requests as _requests
             from concurrent.futures import ThreadPoolExecutor
 
             short_key = (short_q_start, end)
-            long_key = (agency_str, long_q_start, end)
+            long_key = (long_q_start, end)
             both_cold = (
                 short_key not in cache.short_cache
                 and long_key not in cache.long_cache
@@ -616,7 +554,7 @@ class QuarkActivityBoardClient:
             short_rows.append([
                 city,
                 rid,
-                str(row.get("骑手姓名") or row.get("courier_name") or "").strip() or names.get(rid, ""),
+                str(row.get("骑手姓名") or row.get("courier_name") or "").strip(),
                 str(row.get("team_id") or ""),
                 str(row.get("activity_id") or ""),
                 str(row.get("活动名称") or ""),
@@ -652,7 +590,7 @@ class QuarkActivityBoardClient:
                 city,
                 rid1,
                 rid2,
-                names.get(rid1, "") or names.get(rid2, ""),
+                str(row.get("骑手姓名") or "").strip(),
                 str(row.get("team_id") or ""),
                 str(row.get("父活动id") or ""),
                 str(row.get("activity_id") or ""),
@@ -671,23 +609,11 @@ class QuarkActivityBoardClient:
                 "计入月度账单",
             ])
 
-        offline_rows = None
-        if cache is not None and cache.enrichment_ctx is not None:
-            if invite_rows:
-                invite_rows = cache.enrichment_ctx.enrich_rows(invite_rows, city=city, agency_id=agency_str)
-            offline_rows = cache.enrichment_ctx.get_offline_referrals(city=city, target_months=target_months)
-
         output = raw / "result.xlsx"
         sheet_data = [
-            ("邀请活动明细", DEFAULT_HEADERS["invite"], invite_rows, SHEET_HIGHLIGHT_COLS.get("邀请活动明细", set()), SHEET_EXTRA_FILLS.get("邀请活动明细", {})),
             ("短线活动明细", DEFAULT_HEADERS["short"], short_rows, SHEET_HIGHLIGHT_COLS.get("短线活动明细", set()), {}),
             ("长线活动明细", DEFAULT_HEADERS["long"], long_rows, SHEET_HIGHLIGHT_COLS.get("长线活动明细", set()), {}),
         ]
-        if online_push_rows:
-            sheet_data.append((ONLINE_PUSH_SHEET_TITLE, ONLINE_PUSH_HEADERS, online_push_rows, set(ONLINE_PUSH_HIGHLIGHT_COLS), {}))
-        if offline_rows is not None:
-            sheet_data.append((OFFLINE_REFERRAL_SHEET_TITLE, OFFLINE_REFERRAL_HEADERS, offline_rows, set(), {}))
-
         with StyledWorkbookWriter(output) as writer:
             for sname, hdrs, srows, hi_cols, ex_fills in sheet_data:
                 writer.write_sheet(
@@ -699,17 +625,9 @@ class QuarkActivityBoardClient:
                     parse_dates=True,
                     autofilter=True,
                 )
-        total_rows = (
-            len(invite_rows)
-            + len(short_rows)
-            + len(long_rows)
-            + len(online_push_rows)
-            + (len(offline_rows) if offline_rows is not None else 0)
-        )
+        total_rows = len(short_rows) + len(long_rows)
         atomic_json(raw / "result.json", {
             "rows": total_rows,
-            "online_push_rows": len(online_push_rows),
-            "offline_rows": len(offline_rows) if offline_rows is not None else 0,
             "bytes": output.stat().st_size,
             "sha256": _checksum(output),
             "scope": scope,
@@ -717,26 +635,16 @@ class QuarkActivityBoardClient:
         return output
 
 
-def _offline_date_sort_key(value) -> str:
-    if value is None or value == "":
-        return ""
-    if hasattr(value, "strftime"):
-        return value.strftime("%Y-%m-%d")
-    return str(value).strip()[:10]
-
-
 def merge_rider_activity_workbooks(sources: list[Path], target: Path, scope: dict) -> dict:
-    """Merge multiple city rider_activity_detail workbooks into one multi-city workbook (NO 采集记录 sheet)."""
+    """Merge multiple city rider_activity_detail workbooks into one multi-city workbook (短线活动明细 + 长线活动明细)."""
     sources = [Path(s) for s in sources]
     if len(sources) < 2:
         raise BillCollectionError("骑士活动明细汇总至少需要两个城市文件")
     target = Path(target)
-    sheet_names = [TABLE_SPECS[k]["sheet"] for k in ("invite", "short", "long")]
+    sheet_keys = ("short", "long")
+    sheet_names = [TABLE_SPECS[k]["sheet"] for k in sheet_keys]
     merged_headers: dict[str, list[str]] = {}
     merged_rows: dict[str, list[list]] = {name: [] for name in sheet_names}
-    merged_online_push: list[list] = []
-    has_offline_sheet = False
-    merged_offline: list[list] = []
 
     for src in sources:
         if src.is_symlink() or not src.is_file():
@@ -755,70 +663,19 @@ def merge_rider_activity_workbooks(sources: list[Path], target: Path, scope: dic
                 if any(v not in (None, "") for v in row):
                     merged_rows[name].append(list(row))
 
-        push_rows = sheets.get(ONLINE_PUSH_SHEET_TITLE)
-        if push_rows:
-            push_hdr = [str(v or "").strip() for v in push_rows[0]]
-            if push_hdr != ONLINE_PUSH_HEADERS:
-                raise BillCollectionError(f"多城市骑士活动明细「{ONLINE_PUSH_SHEET_TITLE}」表头不一致，未生成汇总")
-            for row in push_rows[1:]:
-                values = list(row[:len(ONLINE_PUSH_HEADERS)])
-                if len(values) < len(ONLINE_PUSH_HEADERS):
-                    values += [""] * (len(ONLINE_PUSH_HEADERS) - len(values))
-                if any(v not in (None, "") for v in values):
-                    merged_online_push.append(values)
-
-        off_rows = sheets.get(OFFLINE_REFERRAL_SHEET_TITLE)
-        if off_rows:
-            has_offline_sheet = True
-            off_hdr = [str(v or "").strip() for v in off_rows[0]]
-            if off_hdr != OFFLINE_REFERRAL_HEADERS:
-                raise BillCollectionError(f"多城市骑士活动明细「{OFFLINE_REFERRAL_SHEET_TITLE}」表头不一致，未生成汇总")
-            for row in off_rows[1:]:
-                values = list(row[:len(OFFLINE_REFERRAL_HEADERS)])
-                if len(values) < len(OFFLINE_REFERRAL_HEADERS):
-                    values += [""] * (len(OFFLINE_REFERRAL_HEADERS) - len(values))
-                if any(v not in (None, "") for v in values):
-                    merged_offline.append(values)
-
-    if has_offline_sheet:
-        merged_offline.sort(key=lambda r: (_offline_date_sort_key(r[2]), str(r[3] or "")), reverse=True)
-
     total_rows = 0
     with StyledWorkbookWriter(target) as writer:
-        for key in ("invite", "short", "long"):
+        for key in sheet_keys:
             name = TABLE_SPECS[key]["sheet"]
             hdrs = merged_headers.get(name) or DEFAULT_HEADERS[key]
             rows = merged_rows[name]
             hi = SHEET_HIGHLIGHT_COLS.get(name)
-            ef = SHEET_EXTRA_FILLS.get(name, {})
             if hi is None or (len(hdrs) != len(DEFAULT_HEADERS[key])):
                 hi = {idx for idx, h in enumerate(hdrs, start=1) if _is_bonus_header(h)}
-                ef = {}
-            writer.write_sheet(name, hdrs, rows, highlight_cols=hi, extra_fills=ef, parse_dates=True, autofilter=True)
+            writer.write_sheet(name, hdrs, rows, highlight_cols=hi, parse_dates=True, autofilter=True)
             total_rows += len(rows)
-        if merged_online_push:
-            writer.write_sheet(
-                ONLINE_PUSH_SHEET_TITLE,
-                ONLINE_PUSH_HEADERS,
-                merged_online_push,
-                highlight_cols=set(ONLINE_PUSH_HIGHLIGHT_COLS),
-                parse_dates=True,
-                autofilter=True,
-            )
-            total_rows += len(merged_online_push)
-        if has_offline_sheet:
-            writer.write_sheet(
-                OFFLINE_REFERRAL_SHEET_TITLE,
-                OFFLINE_REFERRAL_HEADERS,
-                merged_offline,
-                parse_dates=True,
-                autofilter=True,
-            )
-            total_rows += len(merged_offline)
 
     return {
         "rows": total_rows,
-        "online_push_rows": len(merged_online_push),
-        "offline_rows": len(merged_offline) if has_offline_sheet else 0,
         "sources": len(sources),
     }

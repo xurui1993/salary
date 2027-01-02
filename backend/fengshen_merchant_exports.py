@@ -17,8 +17,17 @@ from fengshen_invite_enrichment import (
     OFFLINE_REFERRAL_HEADERS,
     OFFLINE_REFERRAL_SHEET_TITLE,
 )
+from fengshen_invite_progress import (
+    INVITATION_PROGRESS_FILLS,
+    PROGRESS_HEADERS,
+    RIDER_DETAIL_EXTRA_FILLS,
+    RIDER_DETAIL_HEADERS,
+    RIDER_DETAIL_SHEET_TITLE,
+)
 
-# 邀请记录成品：统一 30 列（A-R 浅橙基础 18 列 + S-V 黄色 4 列：发放月份/达标期数/老骑手奖励金额/新骑手奖励金额 + W-AD 浅蓝 8 列：老/新身份证+新人蓝橙6列），单 Sheet 无采集记录表。
+# 邀请记录：
+#   - HEADERS (30 列)：A-R 浅橙 + S-V 黄色奖励 + W-AD 浅蓝老新身份证与蓝橙 6 列（风神账单→邀请记录子表保持 30 列极速版）
+#   - HEADERS_38 (38 列)：在 30 列后追加 AE-AL 8 列淡绿(#E2EFDA)考核进度与未达标原因（线上拉新独立下载项专用）
 MAX_INVITE_STAGES=3
 PAID_GIFT_STATUSES=frozenset({10,12})
 INVITE_SETTLEMENT_LAG_DAYS=2
@@ -27,6 +36,8 @@ HEADERS=['城市','活动ID','邀请人ID','邀请人','新人ID','新人姓名'
          '第1期达成状态','第2期达成状态','第3期达成状态',
          '发放月份','达标期数','老骑手奖励金额','新骑手奖励金额',
          *ENRICH_HEADERS]
+HEADERS_38=[*HEADERS,*PROGRESS_HEADERS]
+INVITATION_38_EXTRA_FILLS={**INVITATION_ENRICH_FILLS,**INVITATION_PROGRESS_FILLS}
 INVITE_STATUS={1:'进行中',2:'有效邀请',3:'无效邀请'};ENTRY_STATUS={0:'未入职',1:'已入职'}
 GIFT_STATUS={0:'任务冲单中',1:'任务审核中',2:'无效邀请',3:'',4:'无效邀请',5:'无效邀请',6:'无效邀请',7:'无效邀请',8:'任务审核中',9:'无效邀请',10:'任务已打款',11:'无效邀请',12:'任务已打款',13:'进行中',14:'无效邀请'}
 MAX_BYTES=200*1024*1024
@@ -131,17 +142,21 @@ def _safe_excel_cell(value, col_index):
         try:float(text)
         except ValueError:return "'"+text
     return text
-def write_invitation_workbook(target, rows, sheet_title='邀请记录', *, offline_rows=None, online_push_rows=None):
-    """Write 30-col invitation workbook via fast streaming OOXML, plus optional 风神线上拉线 & 线下内推 sheets."""
+def write_invitation_workbook(target, rows, sheet_title='邀请记录', *, offline_rows=None, online_push_rows=None, rider_detail_rows=None, include_progress=False):
+    """Write 30-col or 38-col invitation workbook via fast streaming OOXML, plus optional 风神线上拉线 / 骑手详情明细 / 线下内推 sheets."""
     from fengshen_excel_fast import StyledWorkbookWriter
+
+    use_38 = bool(include_progress) or (bool(rows) and len(rows[0]) >= len(HEADERS_38))
+    hdrs = HEADERS_38 if use_38 else HEADERS
+    extra_fills = dict(INVITATION_38_EXTRA_FILLS) if use_38 else dict(INVITATION_ENRICH_FILLS)
 
     with StyledWorkbookWriter(Path(target)) as writer:
         writer.write_sheet(
             sheet_title,
-            HEADERS,
+            hdrs,
             rows,
             highlight_cols=set(INVITATION_HIGHLIGHT_COLS),
-            extra_fills=dict(INVITATION_ENRICH_FILLS),
+            extra_fills=extra_fills,
             parse_dates=True,
             autofilter=True,
         )
@@ -157,6 +172,15 @@ def write_invitation_workbook(target, rows, sheet_title='邀请记录', *, offli
                 ONLINE_PUSH_HEADERS,
                 online_push_rows,
                 highlight_cols=set(ONLINE_PUSH_HIGHLIGHT_COLS),
+                parse_dates=True,
+                autofilter=True,
+            )
+        if rider_detail_rows is not None:
+            writer.write_sheet(
+                RIDER_DETAIL_SHEET_TITLE,
+                RIDER_DETAIL_HEADERS,
+                rider_detail_rows,
+                extra_fills=dict(RIDER_DETAIL_EXTRA_FILLS),
                 parse_dates=True,
                 autofilter=True,
             )
@@ -558,7 +582,7 @@ class MerchantCollector:
         self.enrichment_ctx=enrichment_ctx
         self.activity_cache=activity_cache
     def _check(self,scope):self.client.checkpoint();self.client.assert_city(scope['agency_id'])
-    def collect(self,kind,raw,start,end,resume=None,*,city=MERCHANT,agency_id=None,all_months=True,months=None):
+    def collect(self,kind,raw,start,end,resume=None,*,city=MERCHANT,agency_id=None,all_months=True,months=None,include_separation=False):
         if kind not in KINDS:raise BillCollectionError('商家资料类型无效')
         raw=Path(raw);raw.mkdir(parents=True,exist_ok=True)
         if resume:
@@ -574,6 +598,8 @@ class MerchantCollector:
             scope['all_months']=bool(all_months)
             if not all_months and months:
                 scope['months']=list(months)
+            if include_separation is not False:
+                scope['include_separation']=include_separation
         if city!=MERCHANT:
             if agency!=target:raise BillCollectionError('当前风神商家与所选城市不一致，未提交导出')
             scope['city']=city
@@ -639,9 +665,10 @@ class MerchantCollector:
         if sorted(number(v['id']) for v in self.client.request_json('GET',INVITE_TEAMS)['data'])!=sorted(visible_ids) or merchant_teams(self.client.request_json('POST',TEAMS_URL,body={}),scope['agency_id'])!=current:raise BillCollectionError('采集期间站点权限或商家归属已变化')
         collected_rows=[]
         online_push_rows=[]
-        if target_months is not None:
-            from fengshen_activity_trace import reconcile_month_invites_with_ub
+        inc_sep=scope.get('include_separation',False)
+        from fengshen_activity_trace import reconcile_all_months_invites_with_ub, reconcile_month_invites_with_ub
 
+        if target_months is not None:
             for ym in sorted(target_months):
                 m_inv, m_push, _ = reconcile_month_invites_with_ub(
                     city=city,
@@ -650,30 +677,47 @@ class MerchantCollector:
                     client=self.client,
                     live_recs=raw_records,
                     tpl_map=self.shared_templates,
-                    include_separation=False,
+                    include_separation=inc_sep,
                     cache=self.activity_cache,
                     log=self.log,
                 )
                 collected_rows.extend(m_inv)
                 online_push_rows.extend(m_push)
         else:
-            for record in raw_records:
-                tid=number(record['templateId'])
-                collected_rows.extend(invitation_rows_for_record(record,city,self.shared_templates.get(tid),target_months=None))
-        offline_rows=None
-        if self.enrichment_ctx is not None:
-            if collected_rows:
-                collected_rows=self.enrichment_ctx.enrich_rows(collected_rows,city=city,agency_id=scope['agency_id'])
-            offline_rows=self.enrichment_ctx.get_offline_referrals(city=city,target_months=target_months)
+            collected_rows, online_push_rows = reconcile_all_months_invites_with_ub(
+                city=city,
+                agency_id=scope['agency_id'],
+                client=self.client,
+                live_recs=raw_records,
+                tpl_map=self.shared_templates,
+                include_separation=inc_sep,
+                cache=self.activity_cache,
+                log=self.log,
+            )
+        if self.enrichment_ctx is not None and collected_rows:
+            collected_rows=self.enrichment_ctx.enrich_rows(collected_rows,city=city,agency_id=scope['agency_id'])
+        from fengshen_invite_progress import evaluate_invitation_progress
+
+        collected_rows, rider_detail_rows = evaluate_invitation_progress(
+            city=city,
+            agency_id=scope['agency_id'],
+            invite_rows=collected_rows,
+            live_recs=raw_records,
+            tpl_map=self.shared_templates,
+            client=self.client,
+            cache=self.activity_cache,
+            log=self.log,
+        )
         output=raw/'result.xlsx'
         write_invitation_workbook(
             output,
             collected_rows,
             sheet_title='邀请记录',
-            offline_rows=offline_rows,
             online_push_rows=(online_push_rows or None),
+            rider_detail_rows=rider_detail_rows,
+            include_progress=True,
         )
-        atomic_json(raw/'result.json',{'rows':len(collected_rows),'online_push_rows':len(online_push_rows),'offline_rows':len(offline_rows) if offline_rows is not None else 0,'source_records':count,'bytes':output.stat().st_size,'sha256':checksum(output),'scope':scope,'pages':total_pages,'missing_templates':sorted(missing_templates)})
+        atomic_json(raw/'result.json',{'rows':len(collected_rows),'online_push_rows':len(online_push_rows),'rider_detail_rows':len(rider_detail_rows),'source_records':count,'bytes':output.stat().st_size,'sha256':checksum(output),'scope':scope,'pages':total_pages,'missing_templates':sorted(missing_templates)})
         return output
     def attendance(self,raw,scope):
         teams=merchant_teams(self.client.request_json('POST',TEAMS_URL,body={}),scope['agency_id']);ids=sorted(teams,key=int)

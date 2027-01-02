@@ -191,7 +191,7 @@ export function computeDynamicScopeRequirements(
 
   const nonBaize = platformDatasets.filter(id => !isBaize(id));
   const needsDate = nonBaize.some(id => !FENGSHEN_NO_DATE_DATASETS.has(id));
-  const merchantOnly = nonBaize.every(id => id === 'invitation_records' || id === 'attendance_detail');
+  const merchantOnly = nonBaize.every(id => id === 'attendance_detail' || id === 'offline_referrals');
 
   return {
     hasSelection: true,

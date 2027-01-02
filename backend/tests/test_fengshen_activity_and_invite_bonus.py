@@ -530,7 +530,7 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
                 p = root / f"{city}.xlsx"
                 wb = Workbook()
                 wb.remove(wb.active)
-                for key in ("invite", "short", "long"):
+                for key in ("short", "long"):
                     ws = wb.create_sheet(TABLE_SPECS[key]["sheet"])
                     ws.append(["城市", "骑手ID", "bonus"])
                     ws.append([city, "1101162074", "50"])
@@ -539,10 +539,11 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
                 paths.append(p)
             target = root / "merged.xlsx"
             proof = merge_rider_activity_workbooks(paths, target, {"商家编号": "多个城市", "日期范围": "2026-11-01 至 2026-11-30"})
-            self.assertEqual(proof["rows"], 6)
+            self.assertEqual(proof["rows"], 4)
             wb_m = load_workbook(target)
             try:
-                self.assertEqual(wb_m.sheetnames, ["邀请活动明细", "短线活动明细", "长线活动明细"])
+                self.assertEqual(wb_m.sheetnames, ["短线活动明细", "长线活动明细"])
+                self.assertNotIn("邀请活动明细", wb_m.sheetnames)
                 self.assertNotIn("采集记录", wb_m.sheetnames)
                 ws_s = wb_m["短线活动明细"]
                 self.assertEqual(ws_s.freeze_panes, "A2")
@@ -900,53 +901,266 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
             self.assertEqual(len(inv_fb), 3)
             self.assertEqual(sum(r[20] + r[21] for r in inv_fb), 4)
 
-    def test_activity_board_top_level_imports_and_merge_with_online_push_and_offline(self):
+    def test_activity_board_top_level_imports_and_short_long_only_merge(self):
         import fengshen_activity_board as board_mod
-        from fengshen_activity_trace import ONLINE_PUSH_HEADERS, ONLINE_PUSH_SHEET_TITLE
-        from fengshen_invite_enrichment import OFFLINE_REFERRAL_HEADERS, OFFLINE_REFERRAL_SHEET_TITLE
+        from fengshen_activity_trace import ActivityTraceCache
 
         # Verify Issue #2 hardening: fengshen_bill symbols are imported at module top level
         self.assertTrue(hasattr(board_mod, "AuthenticationRequired"))
         self.assertTrue(hasattr(board_mod, "login_rejection"))
         self.assertTrue(hasattr(board_mod, "transient_payload_error"))
 
+        # Verify C13787 fix: long_cache shares across agencies by (start_date, end_date)
+        cache = ActivityTraceCache()
+        calls = []
+
+        class FakeBoard:
+            def fetch_table(self, key, **kwargs):
+                calls.append((key, kwargs.get("agency_id")))
+                return [], [{"代理商id": "1"}, {"代理商id": "2"}]
+
+        cache.board_client = FakeBoard()
+        cache.board_client.client = object()
+        c_obj = cache.board_client.client
+        cache.fetch_long(c_obj, "1", "2026-07-01", "2027-01-02", lambda _: None)
+        cache.fetch_long(c_obj, "2", "2026-07-01", "2027-01-02", lambda _: None)
+        self.assertEqual(len(calls), 1)  # 1 query shared across cities!
+
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             paths = []
-            for city, dt_s in (("深圳", "2026-12-15"), ("三亚", "2026-12-20")):
+            for city in ("深圳", "三亚"):
                 p = root / f"{city}.xlsx"
                 wb = Workbook()
                 wb.remove(wb.active)
-                for key in ("invite", "short", "long"):
+                for key in ("short", "long"):
                     ws = wb.create_sheet(TABLE_SPECS[key]["sheet"])
                     ws.append(board_mod.DEFAULT_HEADERS[key])
                     ws.append([city] + [""] * (len(board_mod.DEFAULT_HEADERS[key]) - 1))
-                ws_p = wb.create_sheet(ONLINE_PUSH_SHEET_TITLE)
-                ws_p.append(ONLINE_PUSH_HEADERS)
-                ws_p.append([city, "B1", 1001, "张三", 901, "站A", "2026-12", "2026-12-25", "2026-12-01 至 2026-12-31", 500, 1, 1, "已出账"])
-                ws_o = wb.create_sheet(OFFLINE_REFERRAL_SHEET_TITLE)
-                ws_o.append(OFFLINE_REFERRAL_HEADERS)
-                ws_o.append([city, "站A", dt_s, 2001, "新人", "老推", "440301198801011234", "440301199901015678", "在职", "全职", "否", "骑手内推"])
                 wb.save(p); wb.close()
                 paths.append(p)
             target = root / "merged_act.xlsx"
             proof = merge_rider_activity_workbooks(paths, target, {"商家编号": "多个城市", "日期范围": "2026-12-01 至 2026-12-31"})
-            self.assertEqual(proof["online_push_rows"], 2)
-            self.assertEqual(proof["offline_rows"], 2)
+            self.assertEqual(proof["rows"], 4)
             wb_m = load_workbook(target)
             try:
-                self.assertEqual(
-                    wb_m.sheetnames,
-                    ["邀请活动明细", "短线活动明细", "长线活动明细", ONLINE_PUSH_SHEET_TITLE, OFFLINE_REFERRAL_SHEET_TITLE],
-                )
+                self.assertEqual(wb_m.sheetnames, ["短线活动明细", "长线活动明细"])
+                self.assertNotIn("邀请活动明细", wb_m.sheetnames)
+                self.assertNotIn("线下内推", wb_m.sheetnames)
                 self.assertNotIn("采集记录", wb_m.sheetnames)
-                self.assertEqual(wb_m[ONLINE_PUSH_SHEET_TITLE]["K1"].fill.fgColor.rgb, "FFFFFF00")
-                self.assertEqual(wb_m[ONLINE_PUSH_SHEET_TITLE]["L1"].fill.fgColor.rgb, "FFFFFF00")
-                # 线下内推 sorted descending by 入职日期: 三亚 (12-20) first, 深圳 (12-15) second
-                self.assertEqual(wb_m[OFFLINE_REFERRAL_SHEET_TITLE]["A2"].value, "三亚")
-                self.assertEqual(wb_m[OFFLINE_REFERRAL_SHEET_TITLE]["A3"].value, "深圳")
             finally:
                 wb_m.close()
+
+    def test_evaluate_invitation_progress_38cols_daily_details_cache_and_merge(self):
+        from fengshen_http import DETAIL_QUERY
+        from fengshen_invite_progress import (
+            PROGRESS_HEADERS,
+            RIDER_DETAIL_HEADERS,
+            RIDER_DETAIL_SHEET_TITLE,
+            evaluate_invitation_progress,
+            parse_detail_hours,
+        )
+        from fengshen_merchant_exports import HEADERS_38, write_invitation_workbook
+        from invitation_summary import merge_invitation_workbooks
+
+        self.assertAlmostEqual(parse_detail_hours("12:0'1''"), 12.0 + 1 / 3600, places=4)
+        self.assertAlmostEqual(parse_detail_hours("48'40''"), 48 / 60 + 40 / 3600, places=4)
+        self.assertAlmostEqual(parse_detail_hours("1d2:30'0''"), 26.5, places=4)
+        self.assertEqual(parse_detail_hours("——"), 0.0)
+
+        # Fake DETAIL_QUERY client for 4 days (2026-12-01 .. 2026-12-04):
+        # Rider 2001 (passed 3-day rule: >=30 orders, >=2 days of >=10ord & >=6h):
+        #   12-01: 15 ord, 7h (PASS); 12-02: 20 ord, 8h (PASS); 12-03: 10 ord, 6h (PASS) => 45/30, 3/2 => 已达标!
+        # Rider 2002 (ended fail):
+        #   12-01: 12 ord, 5h (ord ok, hr miss); 12-02: 8 ord, 7h (hr ok, ord miss); 12-03: absent => 20/30, 0/2 => 缺累计单量 + 缺有效天数!
+        # Rider 2003 (in-progress 12-03..12-06, today=12-05 -> yesterday=12-04, rem=2d, req=3d, ok=0 -> 剩2天<缺口3天 => 冲单预警!)
+        # Rider 2004 (items=[], 无效邀请 -> 无考核期)
+        day_payloads = {
+            "2026-12-01": [
+                {"knightId": "2001", "stationName": "海棠站", "validCompleteCount": 15, "carrierDriverValidOnlineTime": "7:0'0''"},
+                {"knightId": "2002", "stationName": "海棠站", "validCompleteCount": 12, "carrierDriverValidOnlineTime": "5:0'0''"},
+            ],
+            "2026-12-02": [
+                {"knightId": "2001", "stationName": "海棠站", "validCompleteCount": 20, "carrierDriverValidOnlineTime": "8:0'0''"},
+                {"knightId": "2002", "stationName": "海棠站", "validCompleteCount": 8, "carrierDriverValidOnlineTime": "7:0'0''"},
+            ],
+            "2026-12-03": [
+                {"knightId": "2001", "stationName": "海棠站", "validCompleteCount": 10, "carrierDriverValidOnlineTime": "6:0'0''"},
+                {"knightId": "2003", "stationName": "海棠站", "validCompleteCount": 5, "carrierDriverValidOnlineTime": "3:0'0''"},
+            ],
+            "2026-12-04": [],
+        }
+
+        class FakeDetailClient:
+            def __init__(self):
+                self.calls = 0
+
+            def select_city(self, ag):
+                pass
+
+            def request_json(self, method, url, params=None, body=None, **kwargs):
+                assert url == DETAIL_QUERY
+                self.calls += 1
+                day = body["params"]["param"]["startAt"]
+                lst = day_payloads.get(day, [])
+                return {"result": {"data": {"totalCount": len(lst), "list": lst}}}
+
+        tpl_map = {
+            "100": {"templateId": 100, "rules": [{"grade": 1, "effectiveDays": 3, "orderCount": 30, "completeDays": 2, "orderCountPerDay": 10, "onlineTimePerDay": 6.0, "invitingBonus": 1, "invitedBonus": 1}]},
+            "101": {"templateId": 101, "rules": [{"grade": 1, "effectiveDays": 4, "orderCount": 40, "completeDays": 3, "orderCountPerDay": 10, "onlineTimePerDay": 6.0, "invitingBonus": 1, "invitedBonus": 1}]},
+        }
+        live_recs = [
+            {"templateId": 100, "invitingParticipantId": 1001, "invitedParticipantId": 2001, "invitedName": "新人A", "itemVOList": [{"startDate": "2026-12-01", "endDate": "2026-12-03", "inviteStatus": 10}]},
+            {"templateId": 100, "invitingParticipantId": 1001, "invitedParticipantId": 2002, "invitedName": "新人B", "itemVOList": [{"startDate": "2026-12-01", "endDate": "2026-12-03", "inviteStatus": 2}]},
+            {"templateId": 101, "invitingParticipantId": 1001, "invitedParticipantId": 2003, "invitedName": "新人C", "itemVOList": [{"startDate": "2026-12-03", "endDate": "2026-12-06", "inviteStatus": 0}]},
+            {"templateId": 100, "invitingParticipantId": 1001, "invitedParticipantId": 2004, "invitedName": "新人D", "itemVOList": []},
+        ]
+        inv_30 = [
+            ["三亚", 100, "1001", "老A", "2001", "新人A", "海棠站", "海棠站", "有效邀请", "", "", "已入职", "2026-12-01至2026-12-03", "-", "-", "任务已打款", "-", "-", 2612, "第1期", 1, 1] + [""] * 8,
+            ["三亚", 100, "1001", "老A", "2002", "新人B", "海棠站", "海棠站", "有效邀请", "", "", "已入职", "2026-12-01至2026-12-03", "-", "-", "无效邀请", "-", "-", 2612, "未达标", 0, 0] + [""] * 8,
+            ["三亚", 101, "1001", "老A", "2003", "新人C", "海棠站", "海棠站", "进行中", "", "", "已入职", "2026-12-03至2026-12-06", "-", "-", "任务冲单中", "-", "-", 2612, "未达标", 0, 0] + [""] * 8,
+            ["三亚", 100, "1001", "老A", "2004", "新人D", "海棠站", "-", "无效邀请", "", "", "未入职", "-", "-", "-", "-", "-", "-", 2612, "未达标", 0, 0] + [""] * 8,
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cdir = Path(tmp) / "daily_cache"
+            fcl = FakeDetailClient()
+            rows_38, det_rows = evaluate_invitation_progress(
+                city="三亚", agency_id="31030156", invite_rows=inv_30, live_recs=live_recs,
+                tpl_map=tpl_map, client=fcl, cache_dir=cdir, today=dt.date(2026, 12, 5),
+            )
+            self.assertEqual(fcl.calls, 4)  # 4 unique days
+            self.assertEqual(len(rows_38), 4)
+            self.assertEqual(len(rows_38[0]), 38)
+            # Rider 2001: 已达标
+            self.assertEqual(rows_38[0][31:34], ["≥10单且≥6h", "45/30", "3/2"])
+            self.assertEqual(rows_38[0][37], "已达标")
+            # Rider 2002: 缺累计单量 + 缺有效天数 (1单量够时长不足, 1时长够单量不足, 1未跑单)
+            self.assertEqual(rows_38[1][32:36], ["20/30", "0/2", 1, 1])
+            self.assertIn("缺累计单量（差10单）", rows_38[1][37])
+            self.assertIn("单量够时长不足1天", rows_38[1][37])
+            self.assertIn("时长够单量不足1天", rows_38[1][37])
+            self.assertIn("未跑单1天", rows_38[1][37])
+            # Rider 2003: 冲单预警 (剩2天 < 缺口3天)
+            self.assertIn("冲单预警", rows_38[2][37])
+            # Rider 2004: 无考核期
+            self.assertEqual(rows_38[3][30], "无考核期")
+            self.assertIn("无效邀请", rows_38[3][37])
+            # Daily details: 2001 (3d) + 2002 (3d) + 2003 (2d: 12-03 & 12-04) = 8 rows
+            self.assertEqual(len(det_rows), 8)
+
+            # Second run hits permanent disk cache -> 0 API calls!
+            rows_38_2, _ = evaluate_invitation_progress(
+                city="三亚", agency_id="31030156", invite_rows=inv_30, live_recs=live_recs,
+                tpl_map=tpl_map, client=fcl, cache_dir=cdir, today=dt.date(2026, 12, 5),
+            )
+            self.assertEqual(fcl.calls, 4)  # zero extra calls!
+            self.assertEqual(rows_38_2, rows_38)
+
+            # Write 2 city workbooks (38 cols + 骑手详情明细) and merge cleanly
+            p1 = Path(tmp) / "c1.xlsx"
+            p2 = Path(tmp) / "c2.xlsx"
+            write_invitation_workbook(p1, rows_38, rider_detail_rows=det_rows, include_progress=True)
+            rows_38_b = [["广州", *r[1:]] for r in rows_38]
+            det_rows_b = [["广州", *r[1:]] for r in det_rows]
+            write_invitation_workbook(p2, rows_38_b, rider_detail_rows=det_rows_b, include_progress=True)
+            pm = Path(tmp) / "merged38.xlsx"
+            proof = merge_invitation_workbooks([p1, p2], pm, {"商家编号": "多个城市"})
+            self.assertEqual(proof["rows"], 8)
+            self.assertEqual(proof["rider_detail_rows"], 16)
+            wb = load_workbook(pm)
+            try:
+                self.assertEqual(wb.sheetnames, ["邀请记录汇总", RIDER_DETAIL_SHEET_TITLE])
+                ws_i = wb["邀请记录汇总"]
+                self.assertEqual([ws_i.cell(1, c).value for c in range(1, 39)], HEADERS_38)
+                self.assertEqual(ws_i["AE1"].fill.fgColor.rgb, "FFE2EFDA")
+                self.assertEqual(ws_i["AL1"].fill.fgColor.rgb, "FFE2EFDA")
+                self.assertEqual(ws_i["AG2"].value, "45/30")
+                self.assertEqual(ws_i["AG2"].data_type, "s")
+                ws_d = wb[RIDER_DETAIL_SHEET_TITLE]
+                self.assertEqual([ws_d.cell(1, c).value for c in range(1, 14)], RIDER_DETAIL_HEADERS)
+                self.assertEqual(ws_d["L1"].fill.fgColor.rgb, "FFE2EFDA")
+                self.assertEqual(ws_d["M1"].fill.fgColor.rgb, "FFE2EFDA")
+                self.assertIsInstance(ws_d["D2"].value, (dt.date, dt.datetime))
+            finally:
+                wb.close()
+
+    def test_reconcile_all_months_ub_and_offline_referrals_independent_download(self):
+        import threading
+        import auth_preflight
+        import download_service
+        from fengshen_activity_trace import ActivityTraceCache, reconcile_all_months_invites_with_ub
+        from fengshen_bill import MONTHLY_QUERY_URL
+        from fengshen_invite_enrichment import OFFLINE_REFERRAL_HEADERS, OFFLINE_REFERRAL_SHEET_TITLE
+
+        # 1. Verify offline_referrals only requires lanorange_mdr auth (no Fengshen login)
+        self.assertEqual(auth_preflight.platforms_for_datasets(["offline_referrals"]), {"lanorange_mdr"})
+
+        # 2. Verify all-months UB reconciliation produces multi-month 风神线上拉线 + guards active zero-bonus month
+        ub_by_month = {
+            "2026-11": [{"settleNum": "B11", "knightId": 100, "knightName": "老A", "agencyId": 1, "teamId": 1, "teamName": "S1", "billCycle": "2026-11", "pushAt": "2026-12-25T00:00:00", "billPeriodList": [], "totalOrderCount": 500, "activityBonus": 1, "billStatus": 2}],
+            "2026-12": [{"settleNum": "B12", "knightId": 100, "knightName": "老A", "agencyId": 1, "teamId": 1, "teamName": "S1", "billCycle": "2026-12", "pushAt": None, "billPeriodList": [], "totalOrderCount": 600, "activityBonus": 1, "billStatus": 3}],
+            "2027-01": [{"settleNum": "B01", "knightId": 100, "knightName": "老A", "agencyId": 1, "teamId": 1, "teamName": "S1", "billCycle": "2027-01", "pushAt": None, "billPeriodList": [], "totalOrderCount": 20, "activityBonus": None, "billStatus": 3}],
+        }
+
+        class FakeMultiUBClient:
+            def select_city(self, ag):
+                pass
+
+            def request_json(self, method, url, params=None, body=None, **kwargs):
+                assert url == MONTHLY_QUERY_URL
+                ym = body["params"]["request"]["billCycle"]
+                items = ub_by_month.get(ym, [])
+                return {"result": {"total": len(items), "data": list(items)}}
+
+        live_recs = [
+            {"templateId": 1, "invitingParticipantId": 100, "invitingParticipantName": "老A", "invitedParticipantId": 201, "invitedName": "新11", "inviteStatus": 2, "entryStatus": 1, "itemVOList": [{"startDate": "2026-10-15", "endDate": "2026-11-14", "inviteStatus": 10}]},
+            {"templateId": 1, "invitingParticipantId": 100, "invitingParticipantName": "老A", "invitedParticipantId": 202, "invitedName": "新12", "inviteStatus": 2, "entryStatus": 1, "itemVOList": [{"startDate": "2026-11-15", "endDate": "2026-12-14", "inviteStatus": 10}]},
+            {"templateId": 1, "invitingParticipantId": 100, "invitingParticipantName": "老A", "invitedParticipantId": 203, "invitedName": "新01", "inviteStatus": 2, "entryStatus": 1, "itemVOList": [{"startDate": "2026-12-02", "endDate": "2026-12-31", "inviteStatus": 10}]},
+            {"templateId": 1, "invitingParticipantId": 100, "invitingParticipantName": "老A", "invitedParticipantId": 204, "invitedName": "未达标", "inviteStatus": 1, "entryStatus": 1, "itemVOList": [{"startDate": "2026-12-10", "endDate": "2027-01-08", "inviteStatus": 0}]},
+        ]
+        tpls = {"1": {"templateId": 1, "rules": [{"grade": 1, "effectiveDays": 30, "invitingBonus": 1, "invitedBonus": 0}]}}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("fengshen_activity_board.QuarkActivityBoardClient.fetch_table", return_value=([], [])):
+                inv_all, push_all = reconcile_all_months_invites_with_ub(
+                    city="三亚", agency_id="1", client=FakeMultiUBClient(),
+                    live_recs=live_recs, tpl_map=tpls, include_separation=False,
+                    cache=ActivityTraceCache(), cache_dir=Path(tmp) / "ub",
+                )
+            # 3 paid rows (2611, 2612 via UB + 2701 preserved via active-month guard!) + 1 unqualified row (2701 未达标)
+            self.assertEqual(len(inv_all), 4)
+            self.assertEqual([r[18] for r in inv_all], [2611, 2612, 2701, 2701])
+            self.assertEqual(inv_all[3][19:22], ["未达标", 0, 0])
+            # 风神线上拉线 has both 2026-11 & 2026-12 rows!
+            self.assertEqual(len(push_all), 2)
+            self.assertEqual([r[6] for r in push_all], ["2026-11", "2026-12"])
+
+            # 3. Verify standalone offline_referrals download produces city files + multi-city summary without Fengshen login
+            sample_offline = [
+                ["深圳", "福永站", "2026-12-15", "110001", "张三", "老王", "440301198801011234", "440301199901015678", "在职", "全职", "否", "骑手内推"],
+                ["三亚", "海棠站", "2026-12-20", "220001", "李四", "老赵", "460201198801011234", "460201199901015678", "在职", "全职", "否", "管理内推"],
+            ]
+            with patch("download_service.city_catalog.selectable_cities", return_value=["深圳", "三亚"]), \
+                 patch("download_service.cities", return_value={"深圳": "1", "三亚": "2"}), \
+                 patch("fengshen_invite_enrichment.load_or_fetch_offline_referrals", return_value=sample_offline):
+                cfg = download_service.validate_request(
+                    {"cities": ["深圳", "三亚"], "datasets": ["offline_referrals"], "start": "2026-12-01", "end": "2026-12-31", "invitation_all_months": False},
+                    today=dt.date(2027, 1, 2),
+                )
+                out_files = download_service.execute_downloads(
+                    cfg, Path(tmp) / "off_run", lambda _: None, threading.Event(), lambda _: None
+                )
+            self.assertEqual(len(out_files), 3)  # 深圳 + 三亚 + 多城市汇总
+            sum_entry = next(f for f in out_files if f.get("artifact_role") == "summary")
+            wb_off = load_workbook(Path(tmp) / "off_run" / sum_entry["relative_path"])
+            try:
+                self.assertEqual(wb_off.sheetnames, [OFFLINE_REFERRAL_SHEET_TITLE])
+                ws_o = wb_off[OFFLINE_REFERRAL_SHEET_TITLE]
+                self.assertEqual([ws_o.cell(1, c).value for c in range(1, 13)], OFFLINE_REFERRAL_HEADERS)
+                self.assertEqual([ws_o["A2"].value, ws_o["A3"].value], ["三亚", "深圳"])
+            finally:
+                wb_off.close()
 
 
 if __name__ == "__main__":

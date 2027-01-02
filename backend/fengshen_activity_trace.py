@@ -62,6 +62,7 @@ UB_CANONICAL_HEADERS = [
     "账单周期", "推送出账时间", "在职时间", "总单量", "活动收入", "账单状态",
 ]
 UB_JSON_CACHE_TTL_SECONDS = 15 * 60
+UB_JSON_CLOSED_CACHE_TTL_SECONDS = 24 * 60 * 60
 UB_JSON_CACHE_VERSION = 1
 UB_JSON_PAGE_SIZE = 200
 UB_BILL_STATUS_LABELS = {
@@ -118,11 +119,12 @@ class ActivityTraceCache:
         self.board_client = None
         self.templates: dict[str, dict | None] = {}
         self.short_cache: dict[tuple[str, str], list[dict[str, str]]] = {}
-        self.long_cache: dict[tuple[str, str, str], list[dict[str, str]]] = {}
+        self.long_cache: dict[tuple[str, str], list[dict[str, str]]] = {}
         self.invite_board_cache: dict[str, list[dict[str, str]]] = {}
         self.visible_invite_teams: dict[str, list[str]] = {}
         self.invite_authed: bool = False
         self.ub_raw_cache: dict[tuple[str, str], tuple[list[str], list[list]]] = {}
+        self.daily_metrics_cache: dict[tuple[str, str], dict[str, tuple[int, float, str]]] = {}
         self.enrichment_ctx = None
 
     def get_board_client(self, client, log):
@@ -147,7 +149,8 @@ class ActivityTraceCache:
         return rows
 
     def fetch_long(self, client, agency_id: str, start_date: str, end_date: str, log) -> list[dict[str, str]]:
-        key = (str(agency_id), start_date, end_date)
+        # Quark BI long-activity widget ignores agency_id filter and returns all agencies; share by date window!
+        key = (start_date, end_date)
         with self._lock:
             cached = self.long_cache.get(key)
         if cached is not None:
@@ -1160,7 +1163,7 @@ def load_monthly_ub_cache(
     month: str,
     *,
     cache_dir: Path | None = None,
-    ttl_seconds: float = UB_JSON_CACHE_TTL_SECONDS,
+    ttl_seconds: float | None = None,
 ) -> tuple[list[str], list[list]] | None:
     root = _ub_cache_dir(cache_dir)
     if root is None:
@@ -1175,7 +1178,10 @@ def load_monthly_ub_cache(
         if str(payload.get("agency_id")) != str(agency_id) or payload.get("month") != month:
             return None
         cached_at = float(payload.get("cached_at") or 0)
-        if ttl_seconds >= 0 and (time.time() - cached_at) > ttl_seconds:
+        eff_ttl = ttl_seconds
+        if eff_ttl is None:
+            eff_ttl = UB_JSON_CLOSED_CACHE_TTL_SECONDS if payload.get("closed") is True else UB_JSON_CACHE_TTL_SECONDS
+        if eff_ttl >= 0 and (time.time() - cached_at) > eff_ttl:
             return None
         headers = payload.get("headers")
         rows = payload.get("rows")
@@ -1201,12 +1207,18 @@ def save_monthly_ub_cache(
         root.mkdir(parents=True, exist_ok=True)
         path = root / f"{agency_id}_{month}.json"
         safe_rows = [[_json_safe_cell(v) for v in r] for r in rows]
+        is_closed = bool(safe_rows) and all(
+            str(r[11] or "").strip() not in ("", "进行中", "待出账", "出账中")
+            for r in safe_rows
+            if len(r) >= 12
+        )
         atomic_json(
             path,
             {
                 "version": UB_JSON_CACHE_VERSION,
                 "agency_id": str(agency_id),
                 "month": month,
+                "closed": is_closed,
                 "cached_at": time.time(),
                 "count": len(safe_rows),
                 "headers": list(headers),
@@ -1537,7 +1549,7 @@ def _trace_sheets_for_riders(
             from concurrent.futures import ThreadPoolExecutor
 
             short_key = (short_query_start, query_end)
-            long_key = (str(agency_id), long_query_start, query_end)
+            long_key = (long_query_start, query_end)
             both_cold = (
                 short_key not in cache.short_cache
                 and long_key not in cache.long_cache
@@ -1659,14 +1671,16 @@ def reconcile_month_invites_with_ub(
     live_recs: list[dict],
     tpl_map: dict[str, dict | None],
     include_separation: bool | None = False,
+    include_unqualified: bool = True,
     cache: ActivityTraceCache | None = None,
     cache_dir: Path | None = None,
     log=lambda msg: None,
 ) -> tuple[list[list], list[list], bool]:
-    """Reconcile a single month's online invites 1:1 against the Fengshen UB bill + emit month's 未达标 rows.
+    """Reconcile a single month's online invites 1:1 against the Fengshen UB bill + optional month 未达标 rows.
 
     Returns `(invite_rows_30, online_push_rows_13, ub_reconciled)`.
-    Gracefully degrades to strict month-filtered platform-paid + 未达标 rows if the target month has no UB bill yet.
+    Gracefully degrades to strict month-filtered platform-paid (+ optional 未达标) rows if the target month
+    has no UB bill yet or is an active brand-new month with zero booked activity income.
     """
     from fengshen_merchant_exports import invitation_rows_for_record, unqualified_invitation_row_for_month
 
@@ -1676,9 +1690,10 @@ def reconcile_month_invites_with_ub(
             if not isinstance(rec, dict) or rec.get("templateId") is None:
                 continue
             tid = str(rec["templateId"])
-            out.extend(
-                invitation_rows_for_record(rec, city=city, template=tpl_map.get(tid), target_months={month})
-            )
+            rows = invitation_rows_for_record(rec, city=city, template=tpl_map.get(tid), target_months={month})
+            if not include_unqualified:
+                rows = [r for r in rows if str(r[19] or "").strip() != "未达标"]
+            out.extend(rows)
         return out
 
     ub_headers: list[str] = []
@@ -1703,6 +1718,15 @@ def reconcile_month_invites_with_ub(
         return _fallback_platform_rows(), [], False
 
     target_riders, rider_names = _extract_monthly_bill_riders_from_rows(ub_headers, ub_rows)
+    if not target_riders:
+        # Guard active brand-new month (e.g. 2027-01 on Jan 2) whose UB rows exist with 0 booked activityBonus yet
+        is_active_month = any(str(r[11] or "").strip() == "进行中" for r in ub_rows if len(r) >= 12)
+        if is_active_month:
+            fb_rows = _fallback_platform_rows()
+            if any(str(r[19] or "").strip() != "未达标" for r in fb_rows):
+                log(f"[按月核销] {city} {month} 进行中 UB 账单尚未入账活动收入，保留平台打款口径")
+                return fb_rows, [], False
+
     paid_rows: list[list] = []
     if target_riders:
         sheets, trace_info = _trace_sheets_for_riders(
@@ -1723,6 +1747,9 @@ def reconcile_month_invites_with_ub(
         paid_rows = list(sheets.get("邀请记录", ([], []))[1])
 
     online_push_rows = build_online_push_rows(city, ub_headers, ub_rows, paid_rows, month=month)
+
+    if not include_unqualified:
+        return paid_rows, online_push_rows, True
 
     paid_keys = {
         (_norm_rid_str(r[1]), _norm_rid_str(r[2]), _norm_rid_str(r[4]))
@@ -1745,6 +1772,88 @@ def reconcile_month_invites_with_ub(
             unq_rows.append(unq)
 
     return paid_rows + unq_rows, online_push_rows, True
+
+
+def reconcile_all_months_invites_with_ub(
+    *,
+    city: str,
+    agency_id: str,
+    client,
+    live_recs: list[dict],
+    tpl_map: dict[str, dict | None],
+    include_separation: bool | None = False,
+    cache: ActivityTraceCache | None = None,
+    cache_dir: Path | None = None,
+    log=lambda msg: None,
+) -> tuple[list[list], list[list]]:
+    """All-months mode 1:1 UB reconciliation across all settlement months touched by live invites,
+    plus 1 `未达标` row for each completely unqualified live record.
+    """
+    from fengshen_merchant_exports import invitation_rows_for_record
+
+    involved_months: set[str] = set()
+    for rec in live_recs:
+        if not isinstance(rec, dict):
+            continue
+        for g in (rec.get("itemVOList") or []):
+            if not isinstance(g, dict):
+                continue
+            try:
+                st = int(g.get("inviteStatus"))
+            except (TypeError, ValueError):
+                continue
+            if st not in PAID_GIFT_STATUSES and st not in REVIEW_GIFT_STATUSES:
+                continue
+            ed = _parse_loose_date(g.get("endDate"))
+            if ed is None:
+                continue
+            settle_ym = (ed + dt.timedelta(days=SETTLEMENT_LAG_DAYS)).strftime("%Y-%m")
+            involved_months.add(settle_ym)
+
+    all_paid_rows: list[list] = []
+    all_push_rows: list[list] = []
+    paid_keys: set[tuple[str, str, str]] = set()
+
+    for ym in sorted(involved_months):
+        m_paid, m_push, _ = reconcile_month_invites_with_ub(
+            city=city,
+            agency_id=str(agency_id),
+            month=ym,
+            client=client,
+            live_recs=live_recs,
+            tpl_map=tpl_map,
+            include_separation=include_separation,
+            include_unqualified=False,
+            cache=cache,
+            cache_dir=cache_dir,
+            log=log,
+        )
+        all_paid_rows.extend(m_paid)
+        all_push_rows.extend(m_push)
+        for r in m_paid:
+            if len(r) >= 22:
+                paid_keys.add((_norm_rid_str(r[1]), _norm_rid_str(r[2]), _norm_rid_str(r[4])))
+
+    # Emit 1 row (`[YYMM, '未达标', 0, 0]`) for each completely unqualified live record
+    unq_rows: list[list] = []
+    for rec in live_recs:
+        if not isinstance(rec, dict) or rec.get("templateId") is None:
+            continue
+        key = (
+            _norm_rid_str(rec.get("templateId")),
+            _norm_rid_str(rec.get("invitingParticipantId")),
+            _norm_rid_str(rec.get("invitedParticipantId")),
+        )
+        if key in paid_keys:
+            continue
+        tid = str(rec["templateId"])
+        rows = invitation_rows_for_record(rec, city=city, template=tpl_map.get(tid), target_months=None)
+        # Only emit unqualified rows here (skip platform-paid rows already intentionally excluded by UB/separation)
+        for r in rows:
+            if str(r[19] or "").strip() == "未达标":
+                unq_rows.append(r)
+
+    return all_paid_rows + unq_rows, all_push_rows
 
 
 def format_and_enrich_rider_monthly_fast(

@@ -1126,3 +1126,40 @@ class InviteEnrichmentContext:
     def close(self) -> None:
         if self._prefetch_thread is not None and self._prefetch_thread.is_alive():
             self._prefetch_thread.join(timeout=2.0)
+
+
+def write_offline_referrals_workbook(
+    target: Path,
+    rows: list[list],
+    *,
+    sheet_title: str = OFFLINE_REFERRAL_SHEET_TITLE,
+) -> Path:
+    """Write standalone 12-col `线下内推` workbook via fast streaming OOXML."""
+    from fengshen_excel_fast import StyledWorkbookWriter
+
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with StyledWorkbookWriter(target) as writer:
+        writer.write_sheet(
+            sheet_title,
+            OFFLINE_REFERRAL_HEADERS,
+            rows,
+            parse_dates=True,
+            autofilter=True,
+        )
+    return target
+
+
+def load_or_fetch_offline_referrals(
+    root: Path,
+    *,
+    cancelled=None,
+    log=lambda msg: None,
+) -> list[list]:
+    """Load full 12-col Taoshan offline referrals from 15-min Lanorange bundle cache or live export."""
+    cached = load_lanorange_bundle_cache()
+    if cached is not None:
+        log(f"[线下内推] 命中蓝橙档案 15 分钟共享缓存（全量线下内推 {len(cached[1])} 条）")
+        return cached[1]
+    _, offline = fetch_lanorange_bundle(Path(root), log=log, cancelled=cancelled)
+    return offline

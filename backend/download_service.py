@@ -43,6 +43,7 @@ import rider_archive
 from fengshen_merchant_protocol import KINDS as MERCHANT_DATASETS,MERCHANT,INVITATIONS,ATTENDANCE,LABELS as MERCHANT_LABELS
 
 BAIZE_DATASET = "baize_employees"
+OFFLINE_REFERRALS_DATASET = "offline_referrals"
 RIDER_DAILY_DATASET = "rider_daily"
 XIAOXIANG_RIDER_MONTHLY_DATASET = "xiaoxiang_rider_monthly"
 DETAIL_ORDERS_DATASET = "detail_orders"
@@ -83,6 +84,7 @@ DATASETS = {
     "fraud": "欺诈单", "problem": "问题单", "delivery_waybill": "运单数据",
     "receive_account": "骑手风神绑定", "rider_detail": "骑手数据明细", "rider_info": "骑手信息导出",
     "rider_activity_detail": "骑士活动明细",
+    "offline_referrals": "线下内推",
     "payment_binding": "骑手支付绑定（生成表）", "goods_rent": "物资租用登记",
     "salary_plan_binding": "薪资方案绑定",
     "abnormal_followup": "异常骑手跟进（生成表）",
@@ -126,6 +128,7 @@ NATIVE_FORMATTED_DATASETS = frozenset({
     'salary_plan_binding',
     'rider_monthly',
     'rider_activity_detail',
+    'offline_referrals',
     'invitation_records',
     'invitation_summary',
     'delivery_waybill',
@@ -313,7 +316,9 @@ def validate_request(payload, today=None):
                 if first>last or last>today:raise ValueError()
             except ValueError:raise ValidationError('线上拉新按月筛选须选择有效的起止日期（不能晚于今天）') from None
         else:first=last=today
-        return {**task_intent,'cities':[MERCHANT] if legacy else list(dict.fromkeys(selected_cities)),**({} if legacy else {'merchant_by_city':True}),**({'invitation_all_months':payload['invitation_all_months']} if 'invitation_all_months' in payload else {}),'datasets':[k for k in DATASETS if k in selected],'start':first.isoformat(),'end':last.isoformat(),'months':covered_months(first,last)}
+        if any(key in payload and type(payload[key]) is not bool for key in ('include_separation', 'exclude_separation')):
+            raise ValidationError("取分离站点选项必须为布尔值")
+        return {**task_intent,'cities':[MERCHANT] if legacy else list(dict.fromkeys(selected_cities)),**({} if legacy else {'merchant_by_city':True}),**({'invitation_all_months':payload['invitation_all_months']} if 'invitation_all_months' in payload else {}),**({'exclude_separation':payload['exclude_separation']} if 'exclude_separation' in payload else {'include_separation':True} if payload.get('include_separation') else {}),'datasets':[k for k in DATASETS if k in selected],'start':first.isoformat(),'end':last.isoformat(),'months':covered_months(first,last)}
     if isinstance(selected, list) and any(key in XIAOXIANG_SELECTION for key in selected):
         if (task_intent.get('task_kind', 'download') != 'download'
                 or not all(isinstance(key, str) and key in XIAOXIANG_SELECTION for key in selected)):
@@ -1558,7 +1563,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                 if (
                     runner is not None
                     and getattr(runner, "activity_cache", None) is not None
-                    and (selected & {"rider_monthly", INVITATIONS, "rider_activity_detail"})
+                    and (selected & {"rider_monthly", INVITATIONS, OFFLINE_REFERRALS_DATASET})
                 ):
                     from fengshen_invite_enrichment import InviteEnrichmentContext
 
@@ -1576,7 +1581,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                     runner.activity_cache.enrichment_ctx = enrichment_ctx
                     if getattr(runner, "_merchant", None) is not None:
                         runner._merchant.enrichment_ctx = enrichment_ctx
-                    if len(city_pairs) >= 2 or "rider_monthly" in selected or INVITATIONS in selected or "rider_activity_detail" in selected:
+                    if len(city_pairs) >= 2 or "rider_monthly" in selected or INVITATIONS in selected or OFFLINE_REFERRALS_DATASET in selected:
                         enrichment_ctx.start_lanorange_prefetch()
                 yield runner
         except Exception as exc:
@@ -1837,6 +1842,47 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                 COLLECTION_LOCK.release()
         return files
 
+    if selected == {OFFLINE_REFERRALS_DATASET}:
+        from fengshen_invite_enrichment import (
+            filter_offline_referrals,
+            load_or_fetch_offline_referrals,
+            write_offline_referrals_workbook,
+        )
+        all_offline = load_or_fetch_offline_referrals(root, cancelled=cancelled, log=progress_log)
+        all_months = config.get('invitation_all_months') is not False
+        target_months = None if all_months else set(config.get('months') or [config['start'][:7]])
+        merged_offline_rows = []
+        published_cities = 0
+        for description in requested:
+            def offline_download(description=description):
+                nonlocal published_cities
+                city = description['city']
+                city_rows = filter_offline_referrals(all_offline, city=city, target_months=target_months)
+                out_dir = root / '原始资料' / archive_component(city) / 'offline_referrals'
+                out_path = write_offline_referrals_workbook(out_dir / 'result.xlsx', city_rows)
+                merged_offline_rows.extend(city_rows)
+                published = [publish(out_path, root, description)]
+                published_cities += 1
+                return published
+            run_step([description], offline_download)
+        if len(config.get('cities', ())) > 1 and published_cities > 1:
+            from download_pipeline import reserve_local_work
+            reserve_local_work()
+            merged_offline_rows.sort(key=lambda r: (str(r[2] or '')[:10], str(r[3] or '')), reverse=True)
+            summary_path = root / '原始资料' / '线下内推汇总.xlsx'
+            write_offline_referrals_workbook(summary_path, merged_offline_rows)
+            summary_item = {
+                'city': '多城市汇总',
+                'dataset': OFFLINE_REFERRALS_DATASET,
+                'start': config['start'],
+                'end': config['end'],
+                'artifact_role': 'summary',
+            }
+            files.append(publish(summary_path, root, summary_item))
+            checkpoint_manifest()
+            progress_log(f"[汇总] 线下内推多城市汇总已生成：{len(merged_offline_rows)} 行")
+        return files
+
     blue_sources = []
     if selected and selected<=MERCHANT_DATASETS:
         from fengshen_merchant_exports import source_directory as merchant_source_directory,source_key as merchant_source_key
@@ -1847,8 +1893,11 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                     city=description['city'];directory=merchant_source_directory(root,description['dataset'],city);context.update(raw=directory,kind=description['dataset'])
                     source=(config.get('resume_merchant_sources') or {}).get(merchant_source_key(city,description['dataset']))
                     scope={} if city==MERCHANT else {'city':city,'agency_id':mapping[city]}
-                    if description['dataset']==INVITATIONS and config.get('invitation_all_months') is False:
-                        scope={**scope,'all_months':False,'months':list(config.get('months') or [description['start'][:7]])}
+                    if description['dataset']==INVITATIONS:
+                        if config.get('invitation_all_months') is False:
+                            scope={**scope,'all_months':False,'months':list(config.get('months') or [description['start'][:7]])}
+                        if 'exclude_separation' in config or 'include_separation' in config:
+                            scope={**scope,'include_separation':separation_filter.filter_direction(config)}
                     path=runner.merchant_source(description['dataset'],directory,description['start'],description['end'],source,**scope)
                     merchant_outputs.append((description,path))
                     return [publish(path,root,description)]
@@ -2466,8 +2515,11 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                         context.update(raw=directory, kind=kind)
                         source = config.get('resume_merchant_sources', {}).get(source_key(city, kind))
                         scope = {'city': city, 'agency_id': mapping[city]}
-                        if kind == INVITATIONS and config.get('invitation_all_months') is False:
-                            scope.update(all_months=False, months=list(config.get('months') or [description['start'][:7]]))
+                        if kind == INVITATIONS:
+                            if config.get('invitation_all_months') is False:
+                                scope.update(all_months=False, months=list(config.get('months') or [description['start'][:7]]))
+                            if 'exclude_separation' in config or 'include_separation' in config:
+                                scope['include_separation'] = separation_filter.filter_direction(config)
                         path = runner.merchant_source(kind, directory, description['start'], description['end'], source, **scope)
                         return [publish(path, root, description)]
                     run_step([description], city_bill)
@@ -3034,6 +3086,27 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                         set_phase("validating")
                         return [publish(source, output, item(city, "rider_activity_detail"))]
                     run_step([item(city, "rider_activity_detail")], rider_activity_detail)
+                if OFFLINE_REFERRALS_DATASET in city_selected:
+                    def offline_referrals_city():
+                        from fengshen_invite_enrichment import (
+                            filter_offline_referrals,
+                            load_or_fetch_offline_referrals,
+                            write_offline_referrals_workbook,
+                        )
+                        directory = raw / "offline_referrals"
+                        context.update(raw=directory, kind=OFFLINE_REFERRALS_DATASET)
+                        all_months_off = config.get('invitation_all_months') is not False
+                        target_months_off = None if all_months_off else set(config.get('months') or [config['start'][:7]])
+                        enr = getattr(getattr(runner, "activity_cache", None), "enrichment_ctx", None)
+                        if enr is not None:
+                            city_rows = enr.get_offline_referrals(city=city, target_months=target_months_off)
+                        else:
+                            all_off = load_or_fetch_offline_referrals(root, cancelled=cancelled, log=progress_log)
+                            city_rows = filter_offline_referrals(all_off, city=city, target_months=target_months_off)
+                        out_path = write_offline_referrals_workbook(directory / "result.xlsx", city_rows)
+                        set_phase("validating")
+                        return [publish(out_path, output, item(city, OFFLINE_REFERRALS_DATASET))]
+                    run_step([item(city, OFFLINE_REFERRALS_DATASET)], offline_referrals_city)
                 if "rider_detail" in city_selected:
                     detail_plan = SimpleNamespace(**vars(plan), month=plan.start[:7])
                     def rider_detail():
@@ -3296,6 +3369,61 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             for exchange in binding_tables.values():
                 if exchange is not None:
                     exchange.clear()
+    if INVITATIONS in config.get("datasets", ()) and len(config.get("cities", ())) > 1:
+        inv_entries = [
+            f for f in files
+            if f.get("dataset") == INVITATIONS and f.get("artifact_role") != "summary"
+        ]
+        if len(inv_entries) > 1 and not any(f.get("dataset") == "invitation_summary" for f in files):
+            from invitation_summary import merge_invitation_workbooks
+            from download_pipeline import reserve_local_work
+            reserve_local_work()
+            progress_log(f"[汇总] 正在生成多城市邀请记录汇总：{len(inv_entries)} 个城市")
+            summary_path = root / "merchant_sources" / "invitation_summary.xlsx"
+            summary_path.parent.mkdir(parents=True, exist_ok=True)
+            proof = merge_invitation_workbooks(
+                [root / e["relative_path"] for e in inv_entries],
+                summary_path,
+                {"商家编号": "多个城市", "站点范围": "全部可见站点", "日期范围": f"{config['start']} 至 {config['end']}"},
+            )
+            summary_item = {
+                **inv_entries[0],
+                "city": "多城市",
+                "dataset": "invitation_summary",
+                "artifact_role": "summary",
+            }
+            files.append(publish(summary_path, root, summary_item))
+            checkpoint_manifest()
+            progress_log(f"[汇总] 邀请记录汇总已生成：{proof['rows']} 行")
+    if OFFLINE_REFERRALS_DATASET in config.get("datasets", ()) and len(config.get("cities", ())) > 1:
+        off_entries = [
+            f for f in files
+            if f.get("dataset") == OFFLINE_REFERRALS_DATASET and f.get("artifact_role") != "summary"
+        ]
+        if len(off_entries) > 1:
+            from fengshen_excel_fast import fast_read_xlsx_sheet
+            from fengshen_invite_enrichment import write_offline_referrals_workbook
+            from download_pipeline import reserve_local_work
+            reserve_local_work()
+            merged_off = []
+            for e in off_entries:
+                _, srows = fast_read_xlsx_sheet(root / e["relative_path"], sheet_index=0)
+                for r in (srows[1:] if srows else []):
+                    if any(v not in (None, "") for v in r):
+                        merged_off.append(list(r))
+            merged_off.sort(key=lambda r: (str(r[2] or "")[:10], str(r[3] or "")), reverse=True)
+            summary_path = root / "原始资料" / "线下内推汇总.xlsx"
+            write_offline_referrals_workbook(summary_path, merged_off)
+            summary_item = {
+                "city": "多城市汇总",
+                "dataset": OFFLINE_REFERRALS_DATASET,
+                "start": config["start"],
+                "end": config["end"],
+                "artifact_role": "summary",
+            }
+            files.append(publish(summary_path, root, summary_item))
+            checkpoint_manifest()
+            progress_log(f"[汇总] 线下内推多城市汇总已生成：{len(merged_off)} 行")
     if "rider_activity_detail" in config.get("datasets", ()) and len(config.get("cities", ())) > 1:
         act_entries = [
             f for f in files

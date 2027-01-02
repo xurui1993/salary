@@ -36,6 +36,7 @@ LABELS = {
     "delivery_waybill": "运单数据",
     "receive_account": "骑手风神绑定", "rider_detail": "骑手数据明细", "rider_info": "骑手信息",
     "rider_activity_detail": "骑士活动明细",
+    "offline_referrals": "线下内推",
     "payment_binding": "骑手支付绑定", "goods_rent": "物资租用登记",
     "salary_plan_binding": "薪资方案绑定",
     "abnormal_followup": "异常骑手跟进", "abnormal_riders": "异常骑手整理",
@@ -237,8 +238,8 @@ def archive_filename(city, dataset, start, end, suffix=".csv", stamp=None, varia
             if first != last:
                 return f"{prefix}_{city}_{first.isoformat()}至{last.isoformat()}{extra_marker}{suffix}"
             return f"{prefix}_{city}_{first.isoformat()}{extra_marker}{suffix}"
-        if dataset == 'rider_activity_detail':
-            # 按城市区分骑士活动明细，避免多城市同任务归档文件名冲突。
+        if dataset in ('rider_activity_detail', 'offline_referrals'):
+            # 按城市区分骑士活动明细 / 线下内推，避免多城市同任务归档文件名冲突。
             if first != last:
                 return f"{city}{title}_{first.isoformat()}_{last.isoformat()}{marker}{suffix}"
             return f"{city}{title}_{first.isoformat()}{marker}{suffix}"
