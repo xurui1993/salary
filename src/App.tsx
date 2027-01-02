@@ -1193,7 +1193,7 @@ function AuthenticatedWorkbench({
       clearTimeout(timer);
       if (document.visibilityState !== 'visible') return;
       const delay = immediateDelayMs ?? (active ? 2000 : 6000);
-      timer = setTimeout(() => void poll(active), delay);
+      timer = setTimeout(() => void poll(false), delay);
     };
 
     const poll = async (forceFresh = false) => {
@@ -1206,7 +1206,7 @@ function AuthenticatedWorkbench({
           page_size: '50',
           archived: '0',
         });
-        if (forceFresh || submittedTaskIdsRef.current.size > 0) {
+        if (forceFresh) {
           params.set('fresh', '1');
         }
         const response = await payrollFetchRef.current(

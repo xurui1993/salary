@@ -200,8 +200,9 @@ def _without_private(value):
     return value
 
 
-def _public(run):
-    result = _without_private(json.loads(json.dumps(run, ensure_ascii=False)))
+def _public(run, *, copy_input=True):
+    source = json.loads(json.dumps(run, ensure_ascii=False)) if copy_input else run
+    result = _without_private(source)
     result["files"] = [{key: value for key, value in entry.items() if key not in ("relative_path", "sha256")}
                        for entry in result["files"]]
     return result
@@ -1075,7 +1076,7 @@ class DownloadManager:
         runs = []
         for row in rows:
             try:
-                item = _public(json.loads(row["state_json"]))
+                item = _public(json.loads(row["state_json"]), copy_input=False)
                 item["logs"] = []
                 item.pop("performance", None)
                 item["queue_position"] = 0
@@ -1119,16 +1120,18 @@ class DownloadManager:
         with self._lock, self._connection() as connection:
             rows = (connection.execute('SELECT state_json FROM download_runs ORDER BY created_at,rowid').fetchall()
                     if owner is None else connection.execute('SELECT state_json FROM download_runs WHERE owner=? ORDER BY created_at,rowid', (owner,)).fetchall())
-        import copy
         import sys
-        now_mono = time.monotonic()
         use_snap_cache = 'unittest' not in sys.modules
         cache_store = getattr(self, '_snapshot_cache', None)
         if cache_store is None:
             cache_store = {}
             self._snapshot_cache = cache_store
+        delivery_ver = getattr(self.deliveries, '_version', 0)
         terminal_states = {'success', 'partial', 'error', 'cancelled', 'interrupted'}
+        snap_ttl = 120.0
+        artifact_locs = None
         result = []
+        check_now = time.monotonic()
         for order, row in enumerate(rows):
             run = json.loads(row['state_json'])
             run_id = run.get('id', '')
@@ -1138,21 +1141,32 @@ class DownloadManager:
                 run.get('last_activity_at'),
                 len(run.get('files', [])),
                 run.get('archive_relative_dir'),
+                delivery_ver,
             )
             cached = cache_store.get(run_id) if is_terminal else None
-            if cached is not None and cached[0] == cache_sig and now_mono - cached[1] < 3.0:
-                snap = copy.deepcopy(cached[2])
-                snap['_record_order'] = order
+            if cached is not None and cached[0] == cache_sig and check_now - cached[1] < snap_ttl:
+                base = cached[2]
+                snap = {
+                    **base,
+                    'files': [dict(f) for f in base['files']],
+                    'items': list(base['items']),
+                    '_record_order': order,
+                }
                 result.append(snap)
                 continue
 
-            public = _public(run)
+            raw_by_id = {entry['id']: entry for entry in run.get('files', []) if 'id' in entry}
+            public = _public(run, copy_input=False)
             public['logs'] = []
             public.pop('performance', None)
             public['_record_order'] = order
-            raw_by_id = {entry['id']: entry for entry in run.get('files', []) if 'id' in entry}
             dir_ok = False
             if public['files']:
+                if artifact_locs is None and hasattr(self.deliveries, 'all_artifact_locations'):
+                    try:
+                        artifact_locs = self.deliveries.all_artifact_locations()
+                    except Exception:
+                        artifact_locs = {}
                 try:
                     self._archive_directory(run)
                     dir_ok = True
@@ -1164,7 +1178,15 @@ class DownloadManager:
                     file.update(available=False, unavailable_reason='文件位置暂不可访问')
                     continue
                 try:
-                    path = self._artifact_path(run, raw)
+                    published = artifact_locs.get((run_id, raw['id'])) if artifact_locs is not None else None
+                    if published is not None:
+                        path = published
+                    else:
+                        directory = self._archive_directory(run)
+                        candidate = (directory / raw['relative_path']).resolve()
+                        if not candidate.is_relative_to(directory):
+                            raise DownloadNotFound('文件路径无效')
+                        path = candidate if candidate.is_file() else (self.deliveries.relocated(candidate) or candidate)
                     st = path.stat() if path.exists() and not path.is_dir() else None
                     exists = st is not None
                     file['name'] = path.name
@@ -1174,9 +1196,14 @@ class DownloadManager:
                     available, reason = False, '文件位置暂不可访问'
                 file.update(available=available, unavailable_reason=reason)
             if is_terminal and run_id:
-                if len(cache_store) > 512:
+                if len(cache_store) > 1024:
                     cache_store.clear()
-                cache_store[run_id] = (cache_sig, now_mono, copy.deepcopy(public))
+                stored_copy = {
+                    **public,
+                    'files': [dict(f) for f in public['files']],
+                    'items': list(public['items']),
+                }
+                cache_store[run_id] = (cache_sig, time.monotonic(), stored_copy)
             result.append(public)
         return result
 

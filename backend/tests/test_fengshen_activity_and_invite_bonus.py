@@ -797,12 +797,14 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
             ["三亚", 1, "1001", "老王", "2002", "未达标人"] + [""] * 12 + [2612, "未达标", 0, 0] + [""] * 8,
         ]
         push = build_online_push_rows("三亚", UB_CANONICAL_HEADERS, ub_rows, inv_rows, month="2026-12")
-        self.assertEqual(len(ONLINE_PUSH_HEADERS), 13)
+        self.assertEqual(len(ONLINE_PUSH_HEADERS), 12)
         self.assertNotIn("骑手有效出勤天", ONLINE_PUSH_HEADERS)
+        self.assertNotIn("线上拉新金额", ONLINE_PUSH_HEADERS)
+        self.assertEqual(ONLINE_PUSH_HEADERS[10:], ["活动收入", "账单状态"])
         self.assertEqual(len(push), 3)  # B1, B2 (both stations of 1001) + B3 (2001); excludes 9999
         self.assertEqual([r[1] for r in push], ["B1", "B2", "B3"])
-        self.assertEqual([r[11] for r in push], [5, 0, 2])  # sum == 7 == 5 + 2, zero double-count!
-        self.assertEqual([r[12] for r in push], ["已出账", "已出账", "进行中"])
+        self.assertEqual([r[10] for r in push], [5, 0, 2])
+        self.assertEqual([r[11] for r in push], ["已出账", "已出账", "进行中"])
 
         # 2. Verify reconcile_month_invites_with_ub reproduces Sanya 1:1 (60==60) & caches UB JSON for 15 min
         class FakeUBClient:
@@ -843,22 +845,24 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cdir = Path(tmp) / "ub_cache"
             fake_client = FakeUBClient(ub_items)
-            with patch("fengshen_activity_board.QuarkActivityBoardClient.fetch_table", return_value=([], [])):
+            with patch("fengshen_activity_board.QuarkActivityBoardClient.fetch_table", return_value=([], [])) as mock_board:
                 inv_out, push_out, reconciled = reconcile_month_invites_with_ub(
                     city="三亚", agency_id="31030156", month="2026-12",
                     client=fake_client, live_recs=live_recs, tpl_map=tpls,
                     include_separation=False, cache=ActivityTraceCache(), cache_dir=cdir,
                 )
+            # Live invites alone explain 100% of UB riders -> 0 Quark BI short/long calls!
+            mock_board.assert_not_called()
             self.assertTrue(reconciled)
             self.assertEqual(fake_client.ub_calls, 1)
             self.assertEqual(len(inv_out), 3)  # Rec A, Rec B, Rec C (Rec D dropped!)
             self.assertEqual(sum(r[20] + r[21] for r in inv_out), 2)  # 1:1 with UB bill (2 == 2, not 4!)
             self.assertEqual(inv_out[2][18:22], [2612, "未达标", 0, 0])
             self.assertEqual(len(push_out), 2)  # Riders 200 & 300 (400 had 0 award)
-            self.assertEqual(sum(r[11] for r in push_out), 2)
+            self.assertEqual(sum(r[10] for r in push_out), 2)
             self.assertEqual(push_out[0][6], "2026-12")
             self.assertEqual(push_out[0][7], "2026-12-25")
-            self.assertEqual(push_out[0][12], "已出账")
+            self.assertEqual(push_out[0][11], "已出账")
 
             # Second call hits 15-min disk cache (0 additional UB API calls!)
             with patch("fengshen_activity_board.QuarkActivityBoardClient.fetch_table", return_value=([], [])):
@@ -871,18 +875,17 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
             self.assertEqual(fake_client.ub_calls, 1)  # disk cache hit!
             self.assertEqual(len(push_out2), 2)
 
-            # Write workbook with 风神线上拉线 & verify styles/dates/widths
+            # Write workbook with 风神线上拉线 (12 cols: K=活动收入 yellow, L=账单状态 light orange)
             out_xlsx = Path(tmp) / "with_push.xlsx"
             write_invitation_workbook(out_xlsx, inv_out, online_push_rows=push_out)
             wb = load_workbook(out_xlsx)
             try:
                 self.assertEqual(wb.sheetnames, ["邀请记录", ONLINE_PUSH_SHEET_TITLE])
                 ws_p = wb[ONLINE_PUSH_SHEET_TITLE]
-                self.assertEqual([ws_p.cell(1, c).value for c in range(1, 14)], ONLINE_PUSH_HEADERS)
+                self.assertEqual([ws_p.cell(1, c).value for c in range(1, 13)], ONLINE_PUSH_HEADERS)
                 self.assertEqual(ws_p["A1"].fill.fgColor.rgb, "FFFCE6D5")
                 self.assertEqual(ws_p["K1"].fill.fgColor.rgb, "FFFFFF00")
-                self.assertEqual(ws_p["L1"].fill.fgColor.rgb, "FFFFFF00")
-                self.assertEqual(ws_p["M1"].fill.fgColor.rgb, "FFFCE6D5")
+                self.assertEqual(ws_p["L1"].fill.fgColor.rgb, "FFFCE6D5")
                 self.assertIsInstance(ws_p["H2"].value, (dt.date, dt.datetime))
                 self.assertEqual(ws_p["J2"].value, 800)
                 self.assertIsInstance(ws_p["J2"].value, int)
@@ -951,30 +954,38 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
             finally:
                 wb_m.close()
 
-    def test_evaluate_invitation_progress_38cols_daily_details_cache_and_merge(self):
+    def test_evaluate_invitation_progress_standalone_sheet_daily_details_cache_and_merge(self):
+        from fengshen_activity_trace import ONLINE_PUSH_HEADERS, ONLINE_PUSH_SHEET_TITLE
         from fengshen_http import DETAIL_QUERY
         from fengshen_invite_progress import (
-            PROGRESS_HEADERS,
+            INVITE_PROGRESS_HEADERS,
+            INVITE_PROGRESS_SHEET_TITLE,
             RIDER_DETAIL_HEADERS,
             RIDER_DETAIL_SHEET_TITLE,
             evaluate_invitation_progress,
             parse_detail_hours,
         )
-        from fengshen_merchant_exports import HEADERS_38, write_invitation_workbook
+        from fengshen_merchant_exports import HEADERS, write_invitation_workbook
         from invitation_summary import merge_invitation_workbooks
 
         self.assertAlmostEqual(parse_detail_hours("12:0'1''"), 12.0 + 1 / 3600, places=4)
         self.assertAlmostEqual(parse_detail_hours("48'40''"), 48 / 60 + 40 / 3600, places=4)
         self.assertAlmostEqual(parse_detail_hours("1d2:30'0''"), 26.5, places=4)
         self.assertEqual(parse_detail_hours("——"), 0.0)
+        self.assertEqual(len(INVITE_PROGRESS_HEADERS), 25)
 
-        # Fake DETAIL_QUERY client for 4 days (2026-12-01 .. 2026-12-04):
-        # Rider 2001 (passed 3-day rule: >=30 orders, >=2 days of >=10ord & >=6h):
-        #   12-01: 15 ord, 7h (PASS); 12-02: 20 ord, 8h (PASS); 12-03: 10 ord, 6h (PASS) => 45/30, 3/2 => 已达标!
-        # Rider 2002 (ended fail):
-        #   12-01: 12 ord, 5h (ord ok, hr miss); 12-02: 8 ord, 7h (hr ok, ord miss); 12-03: absent => 20/30, 0/2 => 缺累计单量 + 缺有效天数!
-        # Rider 2003 (in-progress 12-03..12-06, today=12-05 -> yesterday=12-04, rem=2d, req=3d, ok=0 -> 剩2天<缺口3天 => 冲单预警!)
-        # Rider 2004 (items=[], 无效邀请 -> 无考核期)
+        # Fake DETAIL_QUERY client for 4 days (2026-12-01 .. 2026-12-04), today = 2026-12-05:
+        # Rider 2001 (2 stages: Stage 1 12-01..12-03 passed 45/30 & 3/2 -> 已达标; Stage 2 12-10..12-19 future -> 待开始):
+        #   Also duplicated across 2 rows in inv_30 -> must deduplicate strictly to 1 row per stage!
+        # Rider 2002 (ended 4-day stage 12-01..12-04 covering ALL 4 mutually-exclusive failure modes):
+        #   12-01: 12 ord, 5h -> 缺时长(单量够)
+        #   12-02: 8 ord, 7h  -> 缺单(时长够)
+        #   12-03: 4 ord, 2h  -> 双项不足
+        #   12-04: absent     -> 未出勤
+        #   Sum = 0 + 1 + 1 + 1 + 1 == 4 elapsed days!
+        # Rider 2003 (in-progress 12-03..12-06, rem=2d < need_d=3d -> 冲单预警)
+        # Rider 2004 (itemVOList=[] -> 无效邀请 -> skipped from 拉新考核进度)
+        # Rider 2005 (board-only historical row not in live_recs -> skipped from 拉新考核进度)
         day_payloads = {
             "2026-12-01": [
                 {"knightId": "2001", "stationName": "海棠站", "validCompleteCount": 15, "carrierDriverValidOnlineTime": "7:0'0''"},
@@ -986,6 +997,7 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
             ],
             "2026-12-03": [
                 {"knightId": "2001", "stationName": "海棠站", "validCompleteCount": 10, "carrierDriverValidOnlineTime": "6:0'0''"},
+                {"knightId": "2002", "stationName": "海棠站", "validCompleteCount": 4, "carrierDriverValidOnlineTime": "2:0'0''"},
                 {"knightId": "2003", "stationName": "海棠站", "validCompleteCount": 5, "carrierDriverValidOnlineTime": "3:0'0''"},
             ],
             "2026-12-04": [],
@@ -1006,77 +1018,149 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
                 return {"result": {"data": {"totalCount": len(lst), "list": lst}}}
 
         tpl_map = {
-            "100": {"templateId": 100, "rules": [{"grade": 1, "effectiveDays": 3, "orderCount": 30, "completeDays": 2, "orderCountPerDay": 10, "onlineTimePerDay": 6.0, "invitingBonus": 1, "invitedBonus": 1}]},
-            "101": {"templateId": 101, "rules": [{"grade": 1, "effectiveDays": 4, "orderCount": 40, "completeDays": 3, "orderCountPerDay": 10, "onlineTimePerDay": 6.0, "invitingBonus": 1, "invitedBonus": 1}]},
+            "100": {
+                "templateId": 100,
+                "rules": [
+                    {"grade": 1, "effectiveDays": 3, "orderCount": 30, "completeDays": 2, "orderCountPerDay": 10, "onlineTimePerDay": 6.0, "invitingBonus": 1, "invitedBonus": 1},
+                    {"grade": 2, "effectiveDays": 10, "orderCount": 100, "completeDays": 6, "orderCountPerDay": 12, "onlineTimePerDay": 6.0, "invitingBonus": 2, "invitedBonus": 2},
+                ],
+            },
+            "101": {
+                "templateId": 101,
+                "rules": [
+                    {"grade": 1, "effectiveDays": 4, "orderCount": 40, "completeDays": 3, "orderCountPerDay": 10, "onlineTimePerDay": 6.0, "invitingBonus": 1, "invitedBonus": 1},
+                ],
+            },
         }
         live_recs = [
-            {"templateId": 100, "invitingParticipantId": 1001, "invitedParticipantId": 2001, "invitedName": "新人A", "itemVOList": [{"startDate": "2026-12-01", "endDate": "2026-12-03", "inviteStatus": 10}]},
-            {"templateId": 100, "invitingParticipantId": 1001, "invitedParticipantId": 2002, "invitedName": "新人B", "itemVOList": [{"startDate": "2026-12-01", "endDate": "2026-12-03", "inviteStatus": 2}]},
-            {"templateId": 101, "invitingParticipantId": 1001, "invitedParticipantId": 2003, "invitedName": "新人C", "itemVOList": [{"startDate": "2026-12-03", "endDate": "2026-12-06", "inviteStatus": 0}]},
-            {"templateId": 100, "invitingParticipantId": 1001, "invitedParticipantId": 2004, "invitedName": "新人D", "itemVOList": []},
+            {
+                "templateId": 100,
+                "invitingParticipantId": 1001,
+                "invitedParticipantId": 2001,
+                "invitedName": "新人A",
+                "itemVOList": [
+                    {"startDate": "2026-12-01", "endDate": "2026-12-03", "inviteStatus": 10},
+                    {"startDate": "2026-12-10", "endDate": "2026-12-19", "inviteStatus": 0},
+                ],
+            },
+            {
+                "templateId": 101,
+                "invitingParticipantId": 1001,
+                "invitedParticipantId": 2002,
+                "invitedName": "新人B",
+                "itemVOList": [{"startDate": "2026-12-01", "endDate": "2026-12-04", "inviteStatus": 2}],
+            },
+            {
+                "templateId": 101,
+                "invitingParticipantId": 1001,
+                "invitedParticipantId": 2003,
+                "invitedName": "新人C",
+                "itemVOList": [{"startDate": "2026-12-03", "endDate": "2026-12-06", "inviteStatus": 0}],
+            },
+            {
+                "templateId": 100,
+                "invitingParticipantId": 1001,
+                "invitedParticipantId": 2004,
+                "invitedName": "新人D",
+                "itemVOList": [],
+            },
         ]
         inv_30 = [
-            ["三亚", 100, "1001", "老A", "2001", "新人A", "海棠站", "海棠站", "有效邀请", "", "", "已入职", "2026-12-01至2026-12-03", "-", "-", "任务已打款", "-", "-", 2612, "第1期", 1, 1] + [""] * 8,
-            ["三亚", 100, "1001", "老A", "2002", "新人B", "海棠站", "海棠站", "有效邀请", "", "", "已入职", "2026-12-01至2026-12-03", "-", "-", "无效邀请", "-", "-", 2612, "未达标", 0, 0] + [""] * 8,
+            # Duplicate invitee 2001 across 2 monthly rows -> 拉新考核进度 must deduplicate to 2 stage rows (第1期 + 第2期)
+            ["三亚", 100, "1001", "老A", "2001", "新人A", "海棠站", "海棠站", "有效邀请", "", "", "已入职", "2026-12-01至2026-12-03", "2026-12-10至2026-12-19", "-", "任务已打款", "任务冲单中", "-", 2612, "第1期", 1, 1] + [""] * 8,
+            ["三亚", 100, "1001", "老A", "2001", "新人A", "海棠站", "海棠站", "有效邀请", "", "", "已入职", "2026-12-01至2026-12-03", "2026-12-10至2026-12-19", "-", "任务已打款", "任务冲单中", "-", 2612, "第1期", 1, 1] + [""] * 8,
+            ["三亚", 101, "1001", "老A", "2002", "新人B", "海棠站", "海棠站", "有效邀请", "", "", "已入职", "2026-12-01至2026-12-04", "-", "-", "无效邀请", "-", "-", 2612, "未达标", 0, 0] + [""] * 8,
             ["三亚", 101, "1001", "老A", "2003", "新人C", "海棠站", "海棠站", "进行中", "", "", "已入职", "2026-12-03至2026-12-06", "-", "-", "任务冲单中", "-", "-", 2612, "未达标", 0, 0] + [""] * 8,
             ["三亚", 100, "1001", "老A", "2004", "新人D", "海棠站", "-", "无效邀请", "", "", "未入职", "-", "-", "-", "-", "-", "-", 2612, "未达标", 0, 0] + [""] * 8,
+            ["三亚", 999, "1001", "老A", "2005", "历史新人E", "海棠站", "海棠站", "有效邀请", "", "", "已入职", "-", "-", "-", "-", "-", "-", 2611, "第1期", 1, 1] + [""] * 8,
         ]
 
         with tempfile.TemporaryDirectory() as tmp:
             cdir = Path(tmp) / "daily_cache"
             fcl = FakeDetailClient()
-            rows_38, det_rows = evaluate_invitation_progress(
+            prog_rows, det_rows = evaluate_invitation_progress(
                 city="三亚", agency_id="31030156", invite_rows=inv_30, live_recs=live_recs,
                 tpl_map=tpl_map, client=fcl, cache_dir=cdir, today=dt.date(2026, 12, 5),
             )
             self.assertEqual(fcl.calls, 4)  # 4 unique days
-            self.assertEqual(len(rows_38), 4)
-            self.assertEqual(len(rows_38[0]), 38)
-            # Rider 2001: 已达标
-            self.assertEqual(rows_38[0][31:34], ["≥10单且≥6h", "45/30", "3/2"])
-            self.assertEqual(rows_38[0][37], "已达标")
-            # Rider 2002: 缺累计单量 + 缺有效天数 (1单量够时长不足, 1时长够单量不足, 1未跑单)
-            self.assertEqual(rows_38[1][32:36], ["20/30", "0/2", 1, 1])
-            self.assertIn("缺累计单量（差10单）", rows_38[1][37])
-            self.assertIn("单量够时长不足1天", rows_38[1][37])
-            self.assertIn("时长够单量不足1天", rows_38[1][37])
-            self.assertIn("未跑单1天", rows_38[1][37])
+            # 2001(2 stages) + 2002(1 stage) + 2003(1 stage) = 4 rows (2004 无考核期 & 2005 历史看板补录 skipped!)
+            self.assertEqual(len(prog_rows), 4)
+            self.assertEqual(len(prog_rows[0]), 25)
+            # Rider 2001 Stage 1: 已达标, 未达标具体原因 blank
+            r_2001_s1 = prog_rows[0]
+            self.assertEqual(r_2001_s1[4], "2001")
+            self.assertEqual(r_2001_s1[7:12], ["第1期", "2026-12-01", "2026-12-03", 2612, "任务已打款"])
+            self.assertEqual(r_2001_s1[12:21], ["≥10单且≥6h", 30, 45, 2, 3, 0, 0, 0, 0])
+            self.assertEqual(r_2001_s1[21:25], ["2026-12-03", 0, "已达标", ""])
+            # Rider 2001 Stage 2: 待开始 (10-day future stage -> rem_days=10, 统计截至="待开始", reason="")
+            r_2001_s2 = prog_rows[1]
+            self.assertEqual(r_2001_s2[4], "2001")
+            self.assertEqual(r_2001_s2[7:11], ["第2期", "2026-12-10", "2026-12-19", 2612])
+            self.assertEqual(r_2001_s2[21:25], ["待开始", 10, "待开始", ""])
+            # Rider 2002: 4 mutually-exclusive failure days -> sum(ok + 4 miss) == 4 elapsed days!
+            r_2002 = prog_rows[2]
+            self.assertEqual(r_2002[4], "2002")
+            self.assertEqual(r_2002[13:21], [40, 24, 3, 0, 1, 1, 1, 1])
+            self.assertEqual(sum(r_2002[16:21]), 4)
+            self.assertEqual(r_2002[23], "未达标")
+            self.assertIn("缺累计单量（差16单）", r_2002[24])
+            self.assertIn("缺单(时长够)1天", r_2002[24])
+            self.assertIn("缺时长(单量够)1天", r_2002[24])
+            self.assertIn("双项不足1天", r_2002[24])
+            self.assertIn("未出勤1天", r_2002[24])
             # Rider 2003: 冲单预警 (剩2天 < 缺口3天)
-            self.assertIn("冲单预警", rows_38[2][37])
-            # Rider 2004: 无考核期
-            self.assertEqual(rows_38[3][30], "无考核期")
-            self.assertIn("无效邀请", rows_38[3][37])
-            # Daily details: 2001 (3d) + 2002 (3d) + 2003 (2d: 12-03 & 12-04) = 8 rows
-            self.assertEqual(len(det_rows), 8)
+            r_2003 = prog_rows[3]
+            self.assertEqual(r_2003[4], "2003")
+            self.assertEqual(r_2003[21:24], ["2026-12-04", 2, "冲单预警"])
+            self.assertIn("剩2天＜缺口3天", r_2003[24])
+            # Daily details: 2001_s1 (3d) + 2002 (4d) + 2003 (2d) = 9 rows (2001_s2 future = 0d)
+            self.assertEqual(len(det_rows), 9)
 
-            # Second run hits permanent disk cache -> 0 API calls!
-            rows_38_2, _ = evaluate_invitation_progress(
+            # Second run hits permanent disk cache -> 0 extra API calls!
+            prog_rows_2, _ = evaluate_invitation_progress(
                 city="三亚", agency_id="31030156", invite_rows=inv_30, live_recs=live_recs,
                 tpl_map=tpl_map, client=fcl, cache_dir=cdir, today=dt.date(2026, 12, 5),
             )
-            self.assertEqual(fcl.calls, 4)  # zero extra calls!
-            self.assertEqual(rows_38_2, rows_38)
+            self.assertEqual(fcl.calls, 4)
+            self.assertEqual(prog_rows_2, prog_rows)
 
-            # Write 2 city workbooks (38 cols + 骑手详情明细) and merge cleanly
+            # Write 2 city workbooks (30-col 邀请记录 -> 25-col 拉新考核进度 -> 12-col 风神线上拉线 -> 13-col 骑手详情明细) & merge
+            push_1 = [["三亚", 2612, "B1", "2026-12", "1001", "老A", "", "海棠站", "正常", "", 1, "已核对"]]
+            push_2 = [["广州", 2612, "B2", "2026-12", "1001", "老A", "", "海棠站", "正常", "", 1, "已核对"]]
             p1 = Path(tmp) / "c1.xlsx"
             p2 = Path(tmp) / "c2.xlsx"
-            write_invitation_workbook(p1, rows_38, rider_detail_rows=det_rows, include_progress=True)
-            rows_38_b = [["广州", *r[1:]] for r in rows_38]
+            write_invitation_workbook(p1, inv_30, progress_rows=prog_rows, online_push_rows=push_1, rider_detail_rows=det_rows)
+            inv_30_b = [["广州", *r[1:]] for r in inv_30]
+            prog_rows_b = [["广州", *r[1:]] for r in prog_rows]
             det_rows_b = [["广州", *r[1:]] for r in det_rows]
-            write_invitation_workbook(p2, rows_38_b, rider_detail_rows=det_rows_b, include_progress=True)
-            pm = Path(tmp) / "merged38.xlsx"
+            write_invitation_workbook(p2, inv_30_b, progress_rows=prog_rows_b, online_push_rows=push_2, rider_detail_rows=det_rows_b)
+            pm = Path(tmp) / "merged30.xlsx"
             proof = merge_invitation_workbooks([p1, p2], pm, {"商家编号": "多个城市"})
-            self.assertEqual(proof["rows"], 8)
-            self.assertEqual(proof["rider_detail_rows"], 16)
+            self.assertEqual(proof["rows"], 12)
+            self.assertEqual(proof["progress_rows"], 8)
+            self.assertEqual(proof["online_push_rows"], 2)
+            self.assertEqual(proof["rider_detail_rows"], 18)
             wb = load_workbook(pm)
             try:
-                self.assertEqual(wb.sheetnames, ["邀请记录汇总", RIDER_DETAIL_SHEET_TITLE])
+                self.assertEqual(
+                    wb.sheetnames,
+                    ["邀请记录汇总", INVITE_PROGRESS_SHEET_TITLE, ONLINE_PUSH_SHEET_TITLE, RIDER_DETAIL_SHEET_TITLE],
+                )
                 ws_i = wb["邀请记录汇总"]
-                self.assertEqual([ws_i.cell(1, c).value for c in range(1, 39)], HEADERS_38)
-                self.assertEqual(ws_i["AE1"].fill.fgColor.rgb, "FFE2EFDA")
-                self.assertEqual(ws_i["AL1"].fill.fgColor.rgb, "FFE2EFDA")
-                self.assertEqual(ws_i["AG2"].value, "45/30")
-                self.assertEqual(ws_i["AG2"].data_type, "s")
+                self.assertEqual(ws_i.max_column, 30)
+                self.assertEqual([ws_i.cell(1, c).value for c in range(1, 31)], HEADERS)
+                ws_p = wb[INVITE_PROGRESS_SHEET_TITLE]
+                self.assertEqual([ws_p.cell(1, c).value for c in range(1, 26)], INVITE_PROGRESS_HEADERS)
+                self.assertEqual(ws_p["A1"].fill.fgColor.rgb, "FFFCE6D5")
+                self.assertEqual(ws_p["L1"].fill.fgColor.rgb, "FFFCE6D5")
+                self.assertEqual(ws_p["M1"].fill.fgColor.rgb, "FFE2EFDA")
+                self.assertEqual(ws_p["Y1"].fill.fgColor.rgb, "FFE2EFDA")
+                self.assertIsInstance(ws_p["I2"].value, (dt.date, dt.datetime))
+                self.assertIsInstance(ws_p["J2"].value, (dt.date, dt.datetime))
+                self.assertIsInstance(ws_p["K2"].value, int)
+                self.assertIsInstance(ws_p["N2"].value, int)
+                ws_u = wb[ONLINE_PUSH_SHEET_TITLE]
+                self.assertEqual([ws_u.cell(1, c).value for c in range(1, 13)], ONLINE_PUSH_HEADERS)
                 ws_d = wb[RIDER_DETAIL_SHEET_TITLE]
                 self.assertEqual([ws_d.cell(1, c).value for c in range(1, 14)], RIDER_DETAIL_HEADERS)
                 self.assertEqual(ws_d["L1"].fill.fgColor.rgb, "FFE2EFDA")
@@ -1122,19 +1206,24 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
         tpls = {"1": {"templateId": 1, "rules": [{"grade": 1, "effectiveDays": 30, "invitingBonus": 1, "invitedBonus": 0}]}}
 
         with tempfile.TemporaryDirectory() as tmp:
-            with patch("fengshen_activity_board.QuarkActivityBoardClient.fetch_table", return_value=([], [])):
+            with patch("fengshen_activity_board.QuarkActivityBoardClient.fetch_table", return_value=([], [])) as mock_board:
                 inv_all, push_all = reconcile_all_months_invites_with_ub(
                     city="三亚", agency_id="1", client=FakeMultiUBClient(),
                     live_recs=live_recs, tpl_map=tpls, include_separation=False,
                     cache=ActivityTraceCache(), cache_dir=Path(tmp) / "ub",
                 )
-            # 3 paid rows (2611, 2612 via UB + 2701 preserved via active-month guard!) + 1 unqualified row (2701 未达标)
+            # Zero Quark BI fetches needed when live invites already match UB 1:1
+            mock_board.assert_not_called()
+            # Plan A: 2611 (1元) + 2612 (1元) + 2701 unbooked active month (0元, 第1期（UB未入账）) + 2701 未达标 (0元)
             self.assertEqual(len(inv_all), 4)
             self.assertEqual([r[18] for r in inv_all], [2611, 2612, 2701, 2701])
+            self.assertEqual(inv_all[2][19:22], ["第1期（UB未入账）", 0, 0])
             self.assertEqual(inv_all[3][19:22], ["未达标", 0, 0])
-            # 风神线上拉线 has both 2026-11 & 2026-12 rows!
+            # Strict 1:1 total alignment: sum(邀请记录 U+V) == 2 == sum(风神线上拉线 活动收入)
+            self.assertEqual(sum(r[20] + r[21] for r in inv_all), 2)
             self.assertEqual(len(push_all), 2)
             self.assertEqual([r[6] for r in push_all], ["2026-11", "2026-12"])
+            self.assertEqual(sum(r[10] for r in push_all), 2)
 
             # 3. Verify standalone offline_referrals download produces city files + multi-city summary without Fengshen login
             sample_offline = [

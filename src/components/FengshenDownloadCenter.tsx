@@ -725,7 +725,14 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       busy = true;
       try {
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(25000)]);
-        const data = await getJson(`${API_ROOT}/runs`, { signal });
+        const preSelectedId = selectedIdRef.current;
+        const wantDetail = isVisibleRef.current && viewRef.current === 'history';
+        const runsPromise = getJson(`${API_ROOT}/runs`, { signal });
+        const detailPromise =
+          wantDetail && preSelectedId
+            ? getJson(`${API_ROOT}/runs/${encodeURIComponent(preSelectedId)}`, { signal }).catch(() => null)
+            : Promise.resolve(null);
+        const [data, prefetchedDetail] = await Promise.all([runsPromise, detailPromise]);
         if (controller.signal.aborted) return;
         consecutiveRunsPollErrorsRef.current = 0;
         const nextRuns: DownloadRun[] = Array.isArray(data.runs) ? data.runs : [];
@@ -754,8 +761,11 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
         }
         // Only fetch full run detail when Task Center view is actually visible on screen.
         if (id && isVisibleRef.current && viewRef.current === 'history') {
-          const detail = await getJson(`${API_ROOT}/runs/${encodeURIComponent(id)}`, { signal });
-          if (!controller.signal.aborted && selectedIdRef.current === id) {
+          const detail =
+            prefetchedDetail && preSelectedId === id
+              ? prefetchedDetail
+              : await getJson(`${API_ROOT}/runs/${encodeURIComponent(id)}`, { signal });
+          if (!controller.signal.aborted && selectedIdRef.current === id && detail) {
             const detailRun: DownloadRun | null = detail.run || null;
             const detailFp = detailRun
               ? `${detailRun.id}|${detailRun.status}|${detailRun.phase}|${detailRun.progress}|${detailRun.last_activity_at || detailRun.phase_since || ''}|${detailRun.error || ''}|${detailRun.items?.length || 0}|${detailRun.files?.length || 0}|${detailRun.review_summary?.status || ''}`
@@ -1945,11 +1955,17 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
   const [fileBusy, setFileBusy] = useState('');
   const [rawSources, setRawSources] = useState<Array<{ id: string; label: string; name: string; bytes: number; elapsed_seconds?: number | null; status: string }>>([]);
   const fileBusyRef = useRef(false);
+  const rawSourcesBucket = !selectedRun?.status
+    ? 'none'
+    : selectedRun.status.toLowerCase() === 'queued'
+      ? 'queued'
+      : TERMINAL_STATUSES.has(selectedRun.status.toLowerCase())
+        ? 'terminal'
+        : 'active';
   useEffect(() => {
     const runId = selectedRun?.id;
-    const runStatus = selectedRun?.status;
-    if (!runId) {
-      setRawSources([]);
+    if (!runId || !isVisible || view !== 'history' || rawSourcesBucket === 'queued') {
+      if (!runId || rawSourcesBucket === 'queued') setRawSources([]);
       return;
     }
     let cancelled = false;
@@ -1968,7 +1984,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
       }
     })();
     return () => { cancelled = true; };
-  }, [selectedRun?.id, selectedRun?.status]);
+  }, [selectedRun?.id, rawSourcesBucket, isVisible, view]);
   const downloadFile = async (id: string, name: string) => {
     if (!selectedRun || fileBusyRef.current) return;
     fileBusyRef.current = true; setFileBusy(id); setRequestError('');
@@ -2838,7 +2854,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
                               <span className="wb-baize-banner-title">导出全部月份（默认）</span>
                             </div>
                             <span className="wb-baize-banner-desc">
-                              默认导出全部月份全量明细（线上拉新含 38 列考核进度与未达标原因、全月 UB 1:1 风神线上拉线及骑手详情明细）；点击上方任意月份可一键切换为按月筛选。
+                              默认导出全部月份全量明细（线上拉新含 30 列邀请记录、25 列独立拉新考核进度、全月 UB 1:1 风神线上拉线及骑手详情明细）；点击上方任意月份可一键切换为按月筛选。
                             </span>
                           </div>
                         )}
@@ -3631,6 +3647,7 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
               <DownloadRecords
                 visible={isVisible && view === 'history'}
                 initialRunId={historyFocusId}
+                initialFocusRun={selectedRun}
                 onInitialFocusHandled={() => setHistoryFocusId('')}
                 highlightTaskId={highlightTaskId}
                 onHighlightHandled={onHighlightHandled}
@@ -3687,7 +3704,17 @@ function AuthorizedDownloadCenter({ apiFetch, workspaceId, onOpenFengshenLogin, 
           attemptOpenController.current?.abort();
           const controller = new AbortController(); attemptOpenController.current = controller;
           void getJson(`${API_ROOT}/runs/${encodeURIComponent(id)}`, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]) })
-            .then(data => { if (!controller.signal.aborted) selectRun(data.run); }).catch(error => { if (!controller.signal.aborted) setRequestError(error.message); });
+            .then(data => {
+              if (controller.signal.aborted || !data?.run) return;
+              const nextRun: DownloadRun = data.run;
+              setView('history');
+              selectedIdRef.current = nextRun.id;
+              setSelectedId(nextRun.id);
+              setSelectedRun(nextRun);
+              setRetryKeys([]);
+              setRequestError('');
+            })
+            .catch(error => { if (!controller.signal.aborted) setRequestError(error.message); });
         }}
         execution={<>
 {selectedRun && (() => {

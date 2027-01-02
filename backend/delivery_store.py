@@ -31,8 +31,11 @@ class DeliveryStore:
         self.path = Path(database).resolve()
         self.private = self.path.parent / 'delivery_internal'
         self.root = Path(root).resolve()
+        self._version = 0
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.db() as db:
+            db.execute('PRAGMA journal_mode=WAL')
+            db.execute('PRAGMA synchronous=NORMAL')
             db.executescript('''CREATE TABLE IF NOT EXISTS deliveries(key TEXT PRIMARY KEY, folder TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS artifacts(run_id TEXT, file_id TEXT, task_key TEXT, path TEXT, sha256 TEXT, bytes INTEGER,
                 PRIMARY KEY(run_id,file_id));
@@ -54,27 +57,63 @@ class DeliveryStore:
         finally:
             connection.close()
 
+    @staticmethod
+    def _validate_folder(folder_str, root_str):
+        folder = Path(folder_str)
+        if not root_str or not Path(root_str).is_absolute() or folder.parent != Path(root_str) or folder.resolve() != folder or folder.is_symlink():
+            raise ValueError('交付目录无效')
+        return folder
+
     def directory(self, key):
         with self.db() as db:
             row = db.execute('SELECT folder,root FROM deliveries WHERE key=?', (key,)).fetchone()
         if not row:return None
-        folder=Path(row['folder'])
-        if not Path(row['root']).is_absolute() or folder.parent != Path(row['root']) or folder.resolve()!=folder or folder.is_symlink():
-            raise ValueError('交付目录无效')
-        return folder
+        return self._validate_folder(row['folder'], row['root'])
 
     def location(self, run_id, file_id):
         with self.db() as db:
-            row = db.execute('SELECT a.*,d.folder FROM artifacts a JOIN deliveries d ON d.key=a.task_key WHERE run_id=? AND file_id=?', (run_id,file_id)).fetchone()
+            row = db.execute('SELECT a.*,d.folder,d.root FROM artifacts a JOIN deliveries d ON d.key=a.task_key WHERE run_id=? AND file_id=?', (run_id,file_id)).fetchone()
             if row is None:
                 # A publication interrupted between rename and index commit is
                 # still readable by its original entry via the durable move log.
                 return None
         path = Path(row['path'])
-        allowed = (self.directory(row['task_key']), self.private.resolve())
+        allowed = (self._validate_folder(row['folder'], row['root']), self.private.resolve())
         if path.is_symlink() or path.resolve() != path or not any(path.is_relative_to(root) for root in allowed):
             raise ValueError('交付文件位置无效')
         return path
+
+    def all_artifact_locations(self):
+        """Batch-load all valid (run_id, file_id) -> Path mappings in one SQLite read."""
+        if not self.path.is_file():
+            return {}
+        with self.db() as db:
+            rows = db.execute(
+                'SELECT a.run_id, a.file_id, a.task_key, a.path, d.folder, d.root '
+                'FROM artifacts a JOIN deliveries d ON d.key = a.task_key'
+            ).fetchall()
+        private_root = self.private.resolve()
+        folder_cache = {}
+        result = {}
+        for row in rows:
+            tkey = row['task_key']
+            if tkey not in folder_cache:
+                try:
+                    folder_cache[tkey] = self._validate_folder(row['folder'], row['root'])
+                except (OSError, ValueError):
+                    folder_cache[tkey] = None
+            folder = folder_cache[tkey]
+            if folder is None:
+                continue
+            try:
+                path = Path(row['path'])
+                if path.is_symlink() or path.resolve() != path:
+                    continue
+                if path.is_relative_to(folder) or path.is_relative_to(private_root):
+                    result[(row['run_id'], row['file_id'])] = path
+            except (OSError, ValueError):
+                continue
+        return result
 
     def relocated(self, original):
         with self.db() as db:
@@ -235,6 +274,7 @@ class DeliveryStore:
                 os.replace(temporary,folder/'文件清单.csv')
             with self.db() as db:
                 db.execute('UPDATE deliveries SET include_manifest=? WHERE key=?',(int(include_manifest),key))
+            self._version = getattr(self, '_version', 0) + 1
             return folder
 
     def _transfer(self, source, target, checksum, length, move, verified=False):
@@ -339,6 +379,7 @@ class DeliveryStore:
                         shutil.rmtree(resolved_hist, ignore_errors=True)
                 except OSError:
                     pass
+            self._version = getattr(self, '_version', 0) + 1
             return folder is not None
 
 

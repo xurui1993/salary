@@ -446,7 +446,8 @@ class QuarkActivityBoardClient:
             offset += len(batch)
             if not batch or (total is not None and offset >= total) or len(batch) < PAGE_SIZE:
                 break
-            self.log(f"[下载] {spec['sheet']}：已读取第 {page_idx} 页，共 {len(records)}/{total or '?'} 条")
+        if records or page_idx > 1:
+            self.log(f"[下载] {spec['sheet']}：共读取 {page_idx} 页，{len(records)}/{total or len(records)} 条")
         return cols, records
 
     def collect_workbook(

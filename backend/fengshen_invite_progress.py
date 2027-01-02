@@ -7,8 +7,10 @@ and 12-thread concurrent fetching (~3-5s cold per city, <0.5s warm).
 Verified 94/94 (100.00%) match against real Fengshen platform `inviteStatus` verdicts across
 Sanya, Guangzhou, and Beijing (0 FP, 0 FN).
 
-Appends 8 light-green (#E2EFDA) columns (AE..AL) to `邀请记录` (30 -> 38 cols) and builds
-the 13-col `骑手详情明细` sub-sheet covering every assessed invitee's daily order/hour records.
+Appends NO extra columns to the 30-col `邀请记录` sheet; instead builds:
+  1. Standalone 25-col `拉新考核进度` sub-sheet (1 row = 1 invitee × 1 assessment stage,
+     all valid stages 1..3 expanded for every matched invitee, strictly deduplicated)
+  2. Standalone 13-col `骑手详情明细` sub-sheet covering every assessed stage's daily records.
 """
 from __future__ import annotations
 
@@ -25,19 +27,40 @@ from fengshen_bill import atomic_json
 from fengshen_http import DETAIL_QUERY
 from fengshen_orders import SHANGHAI
 
-PROGRESS_HEADERS: tuple[str, ...] = (
-    "考核期次与周期",
-    "单日考核门槛",
-    "当前/目标完单量",
-    "已达标/目标天数",
-    "单量够时长不足天数",
-    "时长够单量不足天数",
-    "统计截至与剩余天数",
-    "考核进度/未达标原因",
-)
 PROGRESS_FILL_HEX = "E2EFDA"
-# 1-based column indices AE(31)..AL(38) in the 38-col 线上拉新 `邀请记录` sheet
-INVITATION_PROGRESS_FILLS: dict[int, str] = {col: PROGRESS_FILL_HEX for col in range(31, 39)}
+
+INVITE_PROGRESS_SHEET_TITLE = "拉新考核进度"
+INVITE_PROGRESS_HEADERS: list[str] = [
+    "城市",
+    "活动ID",
+    "邀请人ID",
+    "邀请人",
+    "新人ID",
+    "新人姓名",
+    "入职站点",
+    "期次",
+    "考核开始日",
+    "考核结束日",
+    "预计发放月份",
+    "平台期次状态",
+    "单日考核门槛",
+    "目标完单量",
+    "当前完单量",
+    "目标天数",
+    "已达标天数",
+    "缺单天数(时长够)",
+    "缺时长天数(单量够)",
+    "双项不足天数",
+    "未出勤天数",
+    "统计截至",
+    "剩余天数",
+    "进度状态",
+    "未达标具体原因",
+]
+# 1-based column indices M(13)..Y(25) use light-green #E2EFDA; A(1)..L(12) use default light-orange #FCE6D5
+INVITE_PROGRESS_EXTRA_FILLS: dict[int, str] = {
+    col: PROGRESS_FILL_HEX for col in range(13, len(INVITE_PROGRESS_HEADERS) + 1)
+}
 
 RIDER_DETAIL_SHEET_TITLE = "骑手详情明细"
 RIDER_DETAIL_HEADERS: list[str] = [
@@ -329,12 +352,9 @@ def fetch_city_daily_metrics_fast(
     return flat
 
 
-def _parse_stage_indices_from_label(stage_label: str, max_stages: int) -> list[int]:
-    if not stage_label or "未达标" in stage_label:
-        return []
-    head = stage_label.split("｜")[0].split("（")[0]
-    nums = [int(x) - 1 for x in _STAGE_NUM_RE.findall(head) if 1 <= int(x) <= max_stages]
-    return sorted(set(nums))
+def _stage_sort_num(stage_label: str) -> int:
+    m = _STAGE_NUM_RE.search(str(stage_label or ""))
+    return int(m.group(0)) if m else 999
 
 
 def evaluate_invitation_progress(
@@ -350,17 +370,23 @@ def evaluate_invitation_progress(
     today: dt.date | None = None,
     log=lambda msg: None,
 ) -> tuple[list[list], list[list]]:
-    """Append 8 assessment progress columns (AE..AL) to 30-col invite rows & build 13-col `骑手详情明细`.
+    """Build standalone 25-col `拉新考核进度` (1 row = 1 invitee × 1 stage) and 13-col `骑手详情明细`.
 
-    Degrades gracefully (fills explanation text without blocking) if daily metrics fetch fails.
+    - Expands ALL valid stages (1..3) of every unique `(活动ID, 邀请人ID, 新人ID)` present in `invite_rows`
+      that exists in `live_recs` (works identically for all-months and per-month modes).
+    - Skips records without valid assessment stages (`无效邀请` / `未入职`) and historical board-only rows.
+    - Keeps the 30-col `invite_rows` completely untouched.
+    - Degrades gracefully if daily metrics fetch fails (fills status `待查询` without blocking export).
     """
     from fengshen_merchant_exports import (
+        GIFT_STATUS,
         INVITE_SETTLEMENT_LAG_DAYS,
         PAID_GIFT_STATUSES,
         _match_rule_for_gift,
         _ordered_rules,
         _safe_date_or_none,
         clean_invited_name,
+        label,
     )
 
     if not invite_rows:
@@ -380,24 +406,34 @@ def evaluate_invitation_progress(
         )
         live_by_key.setdefault(key, rec)
 
-    # Pass 1: resolve each row's target stage(s) and collect exact set of needed dates
-    row_plans: list[dict] = []
+    # Pass 1: collect unique matched invitees from `invite_rows` & expand all their valid stages (1..3)
+    matched_meta: dict[tuple[str, str, str], dict[str, str]] = {}
+    for raw_row in invite_rows:
+        if len(raw_row) < 8:
+            continue
+        tid = _norm_id(raw_row[1])
+        er_id = _norm_id(raw_row[2])
+        ee_id = _norm_id(raw_row[4])
+        key = (tid, er_id, ee_id)
+        if key in matched_meta:
+            continue
+        inv_st = str(raw_row[6] or "").strip()
+        ent_st = str(raw_row[7] or "").strip()
+        matched_meta[key] = {
+            "er_name": str(raw_row[3] or "").strip(),
+            "ee_name": clean_invited_name(raw_row[5]),
+            "entry_station": ent_st if ent_st not in ("", "-") else inv_st,
+        }
+
+    stage_plans: list[dict] = []
+    seen_stage_keys: set[tuple[str, str, str, int]] = set()
     needed_dates: set[str] = set()
 
-    for raw_row in invite_rows:
-        row30 = list(raw_row[:30])
-        if len(row30) < 30:
-            row30.extend([""] * (30 - len(row30)))
-
-        tid = _norm_id(row30[1])
-        er_id = _norm_id(row30[2])
-        ee_id = _norm_id(row30[4])
-        rec = live_by_key.get((tid, er_id, ee_id))
-
+    for key, meta in matched_meta.items():
+        rec = live_by_key.get(key)
         if rec is None:
-            row_plans.append({"row30": row30, "kind": "board_only"})
+            # Historical Quark BI board-only row (no itemVOList stage dates) -> skip
             continue
-
         gifts = rec.get("itemVOList") or []
         valid_stages: list[tuple[int, dict, dt.date, dt.date]] = []
         for idx, g in enumerate(gifts):
@@ -407,83 +443,50 @@ def evaluate_invitation_progress(
             ed = _safe_date_or_none(g.get("endDate"))
             if sd is not None and ed is not None and sd <= ed:
                 valid_stages.append((idx, g, sd, ed))
-
         if not valid_stages:
-            inv_status_txt = str(row30[8] or "").strip()
-            reason = (
-                "无效邀请（不满足准入条件，无考核期）"
-                if inv_status_txt == "无效邀请"
-                else "新人未入职（无考核期）"
-            )
-            row_plans.append({"row30": row30, "kind": "no_stage", "reason": reason})
+            # 无效邀请 / 新人未入职 (no assessment period) -> skip
             continue
 
-        stage_label = str(row30[19] or "").strip()
-        row_yymm_raw = row30[18]
-        try:
-            row_yymm = int(str(row_yymm_raw).strip()) if row_yymm_raw not in (None, "") else None
-        except ValueError:
-            row_yymm = None
-
-        valid_by_idx = {idx: (idx, g, sd, ed) for idx, g, sd, ed in valid_stages}
-        parsed_indices = [i for i in _parse_stage_indices_from_label(stage_label, len(gifts)) if i in valid_by_idx]
-
-        chosen_indices: list[int] = []
-        if parsed_indices:
-            chosen_indices = parsed_indices
-        else:
-            # Unqualified row: match the unpaid stage whose T+2 settlement month equals row_yymm
-            if row_yymm is not None:
-                for idx, g, sd, ed in valid_stages:
-                    try:
-                        is_paid = int(g.get("inviteStatus")) in PAID_GIFT_STATUSES
-                    except (TypeError, ValueError):
-                        is_paid = False
-                    settle_d = ed + dt.timedelta(days=INVITE_SETTLEMENT_LAG_DAYS)
-                    if not is_paid and int(settle_d.strftime("%y%m")) == row_yymm:
-                        chosen_indices = [idx]
-                        break
-            if not chosen_indices:
-                chosen_indices = [valid_stages[0][0]]
-
-        primary_idx = chosen_indices[-1]
-        _, primary_g, sd, ed = valid_by_idx[primary_idx]
+        tid, er_id, ee_id = key
         tpl = tpl_map.get(tid)
         rules = _ordered_rules(tpl)
-        rule = _match_rule_for_gift(primary_g, primary_idx, rules)
-        if not rule:
-            row_plans.append({
-                "row30": row30,
-                "kind": "no_rule",
-                "period": f"第{primary_idx + 1}期({sd.isoformat()}至{ed.isoformat()})",
+
+        for idx, g, sd, ed in valid_stages:
+            skey = (tid, er_id, ee_id, idx)
+            if skey in seen_stage_keys:
+                continue
+            seen_stage_keys.add(skey)
+            rule = _match_rule_for_gift(g, idx, rules)
+            settle_d = ed + dt.timedelta(days=INVITE_SETTLEMENT_LAG_DAYS)
+            expected_yymm = int(settle_d.strftime("%y%m"))
+            gift_status_txt = label(g.get("inviteStatus"), GIFT_STATUS)
+
+            if rule is not None:
+                eff_end = min(ed, yesterday_d)
+                if sd <= eff_end:
+                    cur_d = sd
+                    while cur_d <= eff_end:
+                        needed_dates.add(cur_d.isoformat())
+                        cur_d += dt.timedelta(days=1)
+
+            stage_plans.append({
+                "tid": tid,
+                "er_id": er_id,
+                "er_name": meta["er_name"],
+                "ee_id": ee_id,
+                "ee_name": meta["ee_name"],
+                "entry_station": meta["entry_station"],
+                "stage_idx": idx,
+                "gift": g,
+                "gift_status_txt": gift_status_txt,
+                "sd": sd,
+                "ed": ed,
+                "expected_yymm": expected_yymm,
+                "rule": rule,
             })
-            continue
 
-        # Collect dates needed across all chosen stages (capped at yesterday for T-1 daily completeness)
-        for c_idx in chosen_indices:
-            _, _, c_sd, c_ed = valid_by_idx[c_idx]
-            eff_end = min(c_ed, yesterday_d)
-            if c_sd <= eff_end:
-                cur_d = c_sd
-                while cur_d <= eff_end:
-                    needed_dates.add(cur_d.isoformat())
-                    cur_d += dt.timedelta(days=1)
-
-        row_plans.append({
-            "row30": row30,
-            "kind": "eval",
-            "tid": tid,
-            "ee_id": ee_id,
-            "ee_name": clean_invited_name(row30[5]),
-            "fallback_station": (str(row30[7] or "").strip() if str(row30[7] or "").strip() not in ("", "-") else str(row30[6] or "").strip()),
-            "chosen_indices": chosen_indices,
-            "valid_by_idx": valid_by_idx,
-            "rules": rules,
-            "primary_idx": primary_idx,
-            "primary_rule": rule,
-            "primary_g": primary_g,
-            "is_paid_row": bool(parsed_indices),
-        })
+    if not stage_plans:
+        return [], []
 
     # Pass 2: fetch daily rider metrics once for the union of needed dates
     daily_metrics: dict[tuple[str, str], tuple[int, float, str]] = {}
@@ -503,33 +506,62 @@ def evaluate_invitation_progress(
             )
         except Exception as exc:
             metrics_available = False
-            log(f"[考核进度] {city} 逐日骑手明细读取失败（已降级留空考核进度，不阻塞主表导出）：{exc}")
+            log(f"[考核进度] {city} 逐日骑手明细读取失败（已降级标注待查询，不阻塞主表导出）：{exc}")
 
-    # Pass 3: compute 8 progress columns per row & build deduplicated 13-col `骑手详情明细`
-    rows_38: list[list] = []
+    # Pass 3: build 25-col `拉新考核进度` rows & deduplicated 13-col `骑手详情明细` rows
+    progress_rows: list[list] = []
     detail_rows: list[list] = []
     emitted_detail_keys: set[tuple[str, int, str, str]] = set()
 
-    for plan in row_plans:
-        row30 = plan["row30"]
-        kind = plan["kind"]
-        if kind == "board_only":
-            rows_38.append([*row30, "历史看板补录", "-", "-", "-", 0, 0, "-", "历史看板补录（无逐日考核周期）"])
-            continue
-        if kind == "no_stage":
-            rows_38.append([*row30, "无考核期", "-", "-", "-", 0, 0, "-", plan["reason"]])
-            continue
-        if kind == "no_rule":
-            rows_38.append([*row30, plan["period"], "-", "-", "-", 0, 0, "-", "活动模板考核规则缺失"])
-            continue
-
+    for plan in stage_plans:
         tid = plan["tid"]
+        er_id = plan["er_id"]
+        er_name = plan["er_name"]
         ee_id = plan["ee_id"]
         ee_name = plan["ee_name"]
-        fallback_station = plan["fallback_station"]
-        primary_idx = plan["primary_idx"]
-        _, primary_g, sd, ed = plan["valid_by_idx"][primary_idx]
-        rule = plan["primary_rule"]
+        entry_station = plan["entry_station"]
+        stage_idx = plan["stage_idx"]
+        stage_label = f"第{stage_idx + 1}期"
+        g = plan["gift"]
+        gift_status_txt = plan["gift_status_txt"]
+        sd: dt.date = plan["sd"]
+        ed: dt.date = plan["ed"]
+        expected_yymm: int = plan["expected_yymm"]
+        rule = plan["rule"]
+
+        is_ended = ed < today_d
+        is_future = sd > today_d
+        rem_days = 0 if is_ended else (ed - max(sd, today_d)).days + 1
+        eff_end = min(ed, yesterday_d)
+        if is_future:
+            cutoff_val = "待开始"
+        elif sd > yesterday_d:
+            cutoff_val = "今日开考"
+        else:
+            cutoff_val = eff_end.isoformat()
+
+        base_12 = [
+            city,
+            tid,
+            er_id,
+            er_name,
+            ee_id,
+            ee_name,
+            entry_station,
+            stage_label,
+            sd.isoformat(),
+            ed.isoformat(),
+            expected_yymm,
+            gift_status_txt,
+        ]
+
+        if rule is None:
+            progress_rows.append([
+                *base_12,
+                "-", "", "", "", "", "", "", "", "",
+                cutoff_val, rem_days, "规则缺失", "活动模板考核规则缺失",
+            ])
+            continue
 
         req_ord = int(rule.get("orderCount") or 0)
         req_days = int(rule.get("completeDays") or 0)
@@ -538,149 +570,135 @@ def evaluate_invitation_progress(
         hr_label = f"{int(req_day_hr)}" if req_day_hr.is_integer() else f"{req_day_hr:g}"
         threshold_txt = f"≥{req_day_ord}单且≥{hr_label}h"
 
-        if len(plan["chosen_indices"]) > 1:
-            s_nums = "、".join(str(i + 1) for i in plan["chosen_indices"])
-            period_txt = f"第{s_nums}期(主看第{primary_idx + 1}期:{sd.isoformat()}至{ed.isoformat()})"
-        else:
-            period_txt = f"第{primary_idx + 1}期({sd.isoformat()}至{ed.isoformat()})"
-
         if not metrics_available:
-            rows_38.append([*row30, period_txt, threshold_txt, f"-/{req_ord}", f"-/{req_days}", "", "", "-", "逐日明细暂不可用"])
+            progress_rows.append([
+                *base_12,
+                threshold_txt, req_ord, "", req_days, "", "", "", "", "",
+                cutoff_val, rem_days, "待查询", "逐日明细暂不可用",
+            ])
             continue
 
-        # Emit daily detail rows for every chosen stage of this row (deduplicated)
-        def _eval_stage(s_idx: int, s_sd: dt.date, s_ed: dt.date, s_rule: dict, emit_details: bool):
-            r_day_ord = int(s_rule.get("orderCountPerDay") or 0)
-            r_day_hr = float(s_rule.get("onlineTimePerDay") or 0.0)
-            eff_end = min(s_ed, yesterday_d)
-            tot_o = 0
-            ok_d = 0
-            ord_only_d = 0
-            hr_only_d = 0
-            both_miss_d = 0
-            absent_d = 0
-            if s_sd <= eff_end:
-                cur_d = s_sd
-                while cur_d <= eff_end:
-                    d_iso = cur_d.isoformat()
-                    o, h, st_name = daily_metrics.get((ee_id, d_iso), (0, 0.0, ""))
-                    tot_o += o
-                    ord_ok = o >= r_day_ord
-                    hr_ok = h >= r_day_hr
-                    if ord_ok and hr_ok:
-                        ok_d += 1
-                        day_pass = "是"
-                        day_reason = "达标"
-                    elif ord_ok:
-                        ord_only_d += 1
-                        day_pass = "否"
-                        day_reason = f"缺在线时长（差{round(r_day_hr - h, 2):g}h）"
-                    elif hr_ok:
-                        hr_only_d += 1
-                        day_pass = "否"
-                        day_reason = f"缺单量（差{r_day_ord - o}单）"
-                    elif o == 0 and h == 0.0:
-                        absent_d += 1
-                        day_pass = "否"
-                        day_reason = "当日未跑单"
-                    else:
-                        both_miss_d += 1
-                        day_pass = "否"
-                        day_reason = f"双项不足（差{r_day_ord - o}单、缺{round(r_day_hr - h, 2):g}h）"
-                    if emit_details:
-                        dkey = (tid, s_idx, d_iso, ee_id)
-                        if dkey not in emitted_detail_keys:
-                            emitted_detail_keys.add(dkey)
-                            detail_rows.append([
-                                city,
-                                tid,
-                                f"第{s_idx + 1}期",
-                                d_iso,
-                                ee_id,
-                                ee_name,
-                                st_name or fallback_station,
-                                o,
-                                round(h, 2),
-                                r_day_ord,
-                                int(r_day_hr) if r_day_hr.is_integer() else round(r_day_hr, 2),
-                                day_pass,
-                                day_reason,
-                            ])
-                    cur_d += dt.timedelta(days=1)
-            return tot_o, ok_d, ord_only_d, hr_only_d, both_miss_d, absent_d
+        tot_o = 0
+        ok_d = 0
+        ord_only_d = 0   # 单量够但时长不足 -> 缺时长天数(单量够)
+        hr_only_d = 0    # 时长够但单量不足 -> 缺单天数(时长够)
+        both_miss_d = 0  # 出勤但双项不足 -> 双项不足天数
+        absent_d = 0     # 0单0时长 -> 未出勤天数
 
-        # Evaluate secondary stages (for detail emission) then primary stage
-        for c_idx in plan["chosen_indices"]:
-            if c_idx == primary_idx:
-                continue
-            _, cg, csd, ced = plan["valid_by_idx"][c_idx]
-            crule = _match_rule_for_gift(cg, c_idx, plan["rules"])
-            if crule:
-                _eval_stage(c_idx, csd, ced, crule, emit_details=True)
+        if sd <= eff_end:
+            cur_d = sd
+            while cur_d <= eff_end:
+                d_iso = cur_d.isoformat()
+                o, h, st_name = daily_metrics.get((ee_id, d_iso), (0, 0.0, ""))
+                tot_o += o
+                ord_ok = o >= req_day_ord
+                hr_ok = h >= req_day_hr
+                if ord_ok and hr_ok:
+                    ok_d += 1
+                    day_pass = "是"
+                    day_reason = "达标"
+                elif ord_ok:
+                    ord_only_d += 1
+                    day_pass = "否"
+                    day_reason = f"缺在线时长（差{round(req_day_hr - h, 2):g}h）"
+                elif hr_ok:
+                    hr_only_d += 1
+                    day_pass = "否"
+                    day_reason = f"缺单量（差{req_day_ord - o}单）"
+                elif o == 0 and h == 0.0:
+                    absent_d += 1
+                    day_pass = "否"
+                    day_reason = "当日未出勤"
+                else:
+                    both_miss_d += 1
+                    day_pass = "否"
+                    day_reason = f"双项不足（差{req_day_ord - o}单、缺{round(req_day_hr - h, 2):g}h）"
 
-        tot_o, ok_d, ord_only_d, hr_only_d, both_miss_d, absent_d = _eval_stage(
-            primary_idx, sd, ed, rule, emit_details=True
-        )
-
-        is_ended = ed < today_d
-        if is_ended:
-            rem_days = 0
-            cutoff_txt = f"截至{ed.isoformat()}（已结期）"
-        else:
-            rem_days = (ed - today_d).days + 1
-            if sd > yesterday_d:
-                cutoff_txt = f"今日/待开始（剩{rem_days}天）"
-            else:
-                cutoff_txt = f"截至{yesterday_d.isoformat()}（剩{rem_days}天）"
+                dkey = (tid, stage_idx, d_iso, ee_id)
+                if dkey not in emitted_detail_keys:
+                    emitted_detail_keys.add(dkey)
+                    detail_rows.append([
+                        city,
+                        tid,
+                        stage_label,
+                        d_iso,
+                        ee_id,
+                        ee_name,
+                        st_name or entry_station,
+                        o,
+                        round(h, 2),
+                        req_day_ord,
+                        int(req_day_hr) if req_day_hr.is_integer() else round(req_day_hr, 2),
+                        day_pass,
+                        day_reason,
+                    ])
+                cur_d += dt.timedelta(days=1)
 
         try:
-            gift_st = int(primary_g.get("inviteStatus"))
+            gift_st = int(g.get("inviteStatus"))
         except (TypeError, ValueError):
             gift_st = -1
+        is_paid_stage = gift_st in PAID_GIFT_STATUSES
 
         need_o = max(0, req_ord - tot_o)
         need_d = max(0, req_days - ok_d)
 
         if need_o == 0 and need_d == 0:
-            if plan["is_paid_row"] or gift_st in PAID_GIFT_STATUSES:
-                reason = "已达标"
-            else:
-                reason = "已达标（待结算/审核中）"
-        elif plan["is_paid_row"] or gift_st in PAID_GIFT_STATUSES:
-            reason = f"平台已打款（本城差{need_o}单/{need_d}天，可能跨城调站）"
+            status_tag = "已达标" if is_paid_stage else "已达标(待结算)"
+            reason_text = ""
+        elif is_paid_stage:
+            status_tag = "平台已打款(跨城差异)"
+            reason_text = f"平台已打款（本城统计差{need_o}单/{need_d}天，可能跨城调站）"
+        elif is_future:
+            status_tag = "待开始"
+            reason_text = ""
         elif not is_ended:
             if need_d > rem_days:
-                reason = f"冲单预警：剩{rem_days}天＜缺口{need_d}天（已无法达标；还差{need_o}单）"
+                status_tag = "冲单预警"
+                reason_text = f"剩{rem_days}天＜缺口{need_d}天（已无法达标；还差{need_o}单）"
             else:
-                reason = f"冲单推进中：还差{need_o}单、{need_d}天（剩{rem_days}天）"
+                status_tag = "冲单推进中"
+                if need_o > 0 and need_d > 0:
+                    reason_text = f"还差{need_o}单、{need_d}天（剩{rem_days}天）"
+                elif need_o > 0:
+                    reason_text = f"天数已够，还差{need_o}单（剩{rem_days}天）"
+                else:
+                    reason_text = f"单量已够，还差{need_d}天（剩{rem_days}天）"
         else:
+            status_tag = "未达标"
             parts: list[str] = []
             if need_o > 0:
                 parts.append(f"缺累计单量（差{need_o}单）")
             if need_d > 0:
                 sub: list[str] = []
-                if ord_only_d:
-                    sub.append(f"单量够时长不足{ord_only_d}天")
                 if hr_only_d:
-                    sub.append(f"时长够单量不足{hr_only_d}天")
+                    sub.append(f"缺单(时长够){hr_only_d}天")
+                if ord_only_d:
+                    sub.append(f"缺时长(单量够){ord_only_d}天")
                 if both_miss_d:
                     sub.append(f"双项不足{both_miss_d}天")
                 if absent_d:
-                    sub.append(f"未跑单{absent_d}天")
+                    sub.append(f"未出勤{absent_d}天")
                 parts.append(f"缺有效天数（差{need_d}天：{'、'.join(sub)}）" if sub else f"缺有效天数（差{need_d}天）")
-            reason = "；".join(parts) if parts else "未达标"
+            reason_text = "；".join(parts) if parts else "未达标"
 
-        rows_38.append([
-            *row30,
-            period_txt,
+        progress_rows.append([
+            *base_12,
             threshold_txt,
-            f"{tot_o}/{req_ord}",
-            f"{ok_d}/{req_days}",
-            ord_only_d,
+            req_ord,
+            tot_o,
+            req_days,
+            ok_d,
             hr_only_d,
-            cutoff_txt,
-            reason,
+            ord_only_d,
+            both_miss_d,
+            absent_d,
+            cutoff_val,
+            rem_days,
+            status_tag,
+            reason_text,
         ])
 
-    detail_rows.sort(key=lambda r: (str(r[0]), str(r[4]), str(r[2]), str(r[3])))
-    return rows_38, detail_rows
+    progress_rows.sort(key=lambda r: (str(r[0]), str(r[4]), str(r[1]), _stage_sort_num(r[7])))
+    detail_rows.sort(key=lambda r: (str(r[0]), str(r[4]), str(r[1]), _stage_sort_num(r[2]), str(r[3])))
+    return progress_rows, detail_rows

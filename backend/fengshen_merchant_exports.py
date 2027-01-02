@@ -18,16 +18,16 @@ from fengshen_invite_enrichment import (
     OFFLINE_REFERRAL_SHEET_TITLE,
 )
 from fengshen_invite_progress import (
-    INVITATION_PROGRESS_FILLS,
-    PROGRESS_HEADERS,
+    INVITE_PROGRESS_EXTRA_FILLS,
+    INVITE_PROGRESS_HEADERS,
+    INVITE_PROGRESS_SHEET_TITLE,
     RIDER_DETAIL_EXTRA_FILLS,
     RIDER_DETAIL_HEADERS,
     RIDER_DETAIL_SHEET_TITLE,
 )
 
-# 邀请记录：
-#   - HEADERS (30 列)：A-R 浅橙 + S-V 黄色奖励 + W-AD 浅蓝老新身份证与蓝橙 6 列（风神账单→邀请记录子表保持 30 列极速版）
-#   - HEADERS_38 (38 列)：在 30 列后追加 AE-AL 8 列淡绿(#E2EFDA)考核进度与未达标原因（线上拉新独立下载项专用）
+# 邀请记录：统一 30 列（A-R 浅橙 + S-V 黄色奖励 + W-AD 浅蓝老新身份证与蓝橙 6 列）
+# 线上拉新考核进度拆分为独立 25 列子表「拉新考核进度」，不影响 30 列主表结构
 MAX_INVITE_STAGES=3
 PAID_GIFT_STATUSES=frozenset({10,12})
 INVITE_SETTLEMENT_LAG_DAYS=2
@@ -36,8 +36,6 @@ HEADERS=['城市','活动ID','邀请人ID','邀请人','新人ID','新人姓名'
          '第1期达成状态','第2期达成状态','第3期达成状态',
          '发放月份','达标期数','老骑手奖励金额','新骑手奖励金额',
          *ENRICH_HEADERS]
-HEADERS_38=[*HEADERS,*PROGRESS_HEADERS]
-INVITATION_38_EXTRA_FILLS={**INVITATION_ENRICH_FILLS,**INVITATION_PROGRESS_FILLS}
 INVITE_STATUS={1:'进行中',2:'有效邀请',3:'无效邀请'};ENTRY_STATUS={0:'未入职',1:'已入职'}
 GIFT_STATUS={0:'任务冲单中',1:'任务审核中',2:'无效邀请',3:'',4:'无效邀请',5:'无效邀请',6:'无效邀请',7:'无效邀请',8:'任务审核中',9:'无效邀请',10:'任务已打款',11:'无效邀请',12:'任务已打款',13:'进行中',14:'无效邀请'}
 MAX_BYTES=200*1024*1024
@@ -142,24 +140,29 @@ def _safe_excel_cell(value, col_index):
         try:float(text)
         except ValueError:return "'"+text
     return text
-def write_invitation_workbook(target, rows, sheet_title='邀请记录', *, offline_rows=None, online_push_rows=None, rider_detail_rows=None, include_progress=False):
-    """Write 30-col or 38-col invitation workbook via fast streaming OOXML, plus optional 风神线上拉线 / 骑手详情明细 / 线下内推 sheets."""
+def write_invitation_workbook(target, rows, sheet_title='邀请记录', *, progress_rows=None, online_push_rows=None, rider_detail_rows=None, offline_rows=None):
+    """Write 30-col invitation workbook via fast streaming OOXML, plus optional 拉新考核进度 / 风神线上拉线 / 骑手详情明细 / 线下内推 sheets."""
     from fengshen_excel_fast import StyledWorkbookWriter
-
-    use_38 = bool(include_progress) or (bool(rows) and len(rows[0]) >= len(HEADERS_38))
-    hdrs = HEADERS_38 if use_38 else HEADERS
-    extra_fills = dict(INVITATION_38_EXTRA_FILLS) if use_38 else dict(INVITATION_ENRICH_FILLS)
 
     with StyledWorkbookWriter(Path(target)) as writer:
         writer.write_sheet(
             sheet_title,
-            hdrs,
+            HEADERS,
             rows,
             highlight_cols=set(INVITATION_HIGHLIGHT_COLS),
-            extra_fills=extra_fills,
+            extra_fills=dict(INVITATION_ENRICH_FILLS),
             parse_dates=True,
             autofilter=True,
         )
+        if progress_rows:
+            writer.write_sheet(
+                INVITE_PROGRESS_SHEET_TITLE,
+                INVITE_PROGRESS_HEADERS,
+                progress_rows,
+                extra_fills=dict(INVITE_PROGRESS_EXTRA_FILLS),
+                parse_dates=True,
+                autofilter=True,
+            )
         if online_push_rows:
             from fengshen_activity_trace import (
                 ONLINE_PUSH_HEADERS,
@@ -175,7 +178,7 @@ def write_invitation_workbook(target, rows, sheet_title='邀请记录', *, offli
                 parse_dates=True,
                 autofilter=True,
             )
-        if rider_detail_rows is not None:
+        if rider_detail_rows:
             writer.write_sheet(
                 RIDER_DETAIL_SHEET_TITLE,
                 RIDER_DETAIL_HEADERS,
@@ -698,7 +701,7 @@ class MerchantCollector:
             collected_rows=self.enrichment_ctx.enrich_rows(collected_rows,city=city,agency_id=scope['agency_id'])
         from fengshen_invite_progress import evaluate_invitation_progress
 
-        collected_rows, rider_detail_rows = evaluate_invitation_progress(
+        progress_rows, rider_detail_rows = evaluate_invitation_progress(
             city=city,
             agency_id=scope['agency_id'],
             invite_rows=collected_rows,
@@ -713,11 +716,11 @@ class MerchantCollector:
             output,
             collected_rows,
             sheet_title='邀请记录',
+            progress_rows=(progress_rows or None),
             online_push_rows=(online_push_rows or None),
-            rider_detail_rows=rider_detail_rows,
-            include_progress=True,
+            rider_detail_rows=(rider_detail_rows or None),
         )
-        atomic_json(raw/'result.json',{'rows':len(collected_rows),'online_push_rows':len(online_push_rows),'rider_detail_rows':len(rider_detail_rows),'source_records':count,'bytes':output.stat().st_size,'sha256':checksum(output),'scope':scope,'pages':total_pages,'missing_templates':sorted(missing_templates)})
+        atomic_json(raw/'result.json',{'rows':len(collected_rows),'progress_rows':len(progress_rows),'online_push_rows':len(online_push_rows),'rider_detail_rows':len(rider_detail_rows),'source_records':count,'bytes':output.stat().st_size,'sha256':checksum(output),'scope':scope,'pages':total_pages,'missing_templates':sorted(missing_templates)})
         return output
     def attendance(self,raw,scope):
         teams=merchant_teams(self.client.request_json('POST',TEAMS_URL,body={}),scope['agency_id']);ids=sorted(teams,key=int)

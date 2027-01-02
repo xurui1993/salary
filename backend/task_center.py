@@ -20,10 +20,12 @@ from parttime_source import ROOT
 
 router = APIRouter(prefix='/api/workbench/task-center')
 LOCK = threading.RLock()
-COLLECT_TTL = 0.6
-COLLECT_ACTIVE_TTL = 0.2
+COLLECT_TTL = 1.0
+COLLECT_ACTIVE_TTL = 0.35
+COLLECT_FRESH_COALESCE = 0.15
 _COLLECT_CACHE = {}
 _CACHE_EPOCH = 0
+_INFLIGHT = {}
 _REFRESHING = set()
 ENDED = {'success', 'partial', 'error', 'cancelled', 'interrupted', 'stopped'}
 ACTIVE = {'queued', 'running', 'waiting_login', 'waiting_manual', 'cancelling', 'preparing', 'stopping'}
@@ -56,6 +58,11 @@ def _collect_records(request):
     return records, []
 
 
+def _clone_records_pair(value):
+    records, warnings = value
+    return [dict(r) for r in records], list(warnings)
+
+
 def _refresh_cache(key, request):
     with LOCK:
         epoch = _CACHE_EPOCH
@@ -63,11 +70,11 @@ def _refresh_cache(key, request):
         value = _collect_records(request)
         with LOCK:
             if _CACHE_EPOCH == epoch:
-                _COLLECT_CACHE[key] = (time.monotonic(), copy.deepcopy(value))
+                _COLLECT_CACHE[key] = (time.monotonic(), epoch, _clone_records_pair(value))
                 if len(_COLLECT_CACHE) > 8:
                     oldest = min(_COLLECT_CACHE, key=lambda item: _COLLECT_CACHE[item][0])
                     _COLLECT_CACHE.pop(oldest, None)
-        return value
+        return _clone_records_pair(value)
     finally:
         with LOCK:
             _REFRESHING.discard(key)
@@ -111,16 +118,49 @@ def collect(request, force_fresh: bool = False):
         wid = request.headers.get('x-workspace-id', '')
     key = (wid, request.headers.get('x-download-account', ''))
     want_fresh = force_fresh or request.query_params.get('fresh') == '1'
-    now = time.monotonic()
-    with LOCK:
-        hit = _COLLECT_CACHE.get(key)
-        if hit and not want_fresh:
-            has_active = any(r.get('status') in ACTIVE for r in hit[1][0])
-            ttl = COLLECT_ACTIVE_TTL if has_active else COLLECT_TTL
-            age = now - hit[0]
-            if age < ttl:
-                return copy.deepcopy(hit[1])
-    return _refresh_cache(key, request)
+    while True:
+        now = time.monotonic()
+        leader_event = None
+        wait_entry = None
+        with LOCK:
+            epoch = _CACHE_EPOCH
+            hit = _COLLECT_CACHE.get(key)
+            if hit and hit[1] == epoch:
+                age = now - hit[0]
+                if not want_fresh:
+                    has_active = any(r.get('status') in ACTIVE for r in hit[2][0])
+                    ttl = COLLECT_ACTIVE_TTL if has_active else COLLECT_TTL
+                    if age < ttl:
+                        return _clone_records_pair(hit[2])
+                elif age < COLLECT_FRESH_COALESCE:
+                    return _clone_records_pair(hit[2])
+            existing = _INFLIGHT.get(key)
+            if existing is not None and existing['epoch'] == epoch:
+                wait_entry = existing
+            else:
+                leader_event = threading.Event()
+                entry = {'event': leader_event, 'epoch': epoch, 'result': None, 'error': None}
+                _INFLIGHT[key] = entry
+        if wait_entry is not None:
+            wait_entry['event'].wait(timeout=30.0)
+            if wait_entry['result'] is not None:
+                return _clone_records_pair(wait_entry['result'])
+            if wait_entry['error'] is not None:
+                raise wait_entry['error']
+            want_fresh = False
+            continue
+        try:
+            value = _refresh_cache(key, request)
+            entry['result'] = value
+            return _clone_records_pair(value)
+        except Exception as exc:
+            entry['error'] = exc
+            raise
+        finally:
+            with LOCK:
+                if _INFLIGHT.get(key) is entry:
+                    _INFLIGHT.pop(key, None)
+            leader_event.set()
 
 
 def _invalidate_cache():

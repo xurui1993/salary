@@ -98,23 +98,37 @@ def _loopback(value):
         return False
 
 
+_HOST_IF_CACHE: tuple[float, set[str]] = (0.0, {"127.0.0.1", "::1"})
+_HOST_IF_LOCK = threading.Lock()
+
+
 def _host_interface_addresses() -> set[str]:
-    result = {"127.0.0.1", "::1"}
-    try:
-        import psutil
-        for addrs in psutil.net_if_addrs().values():
-            for item in addrs:
-                raw = (item.address or "").split("%", 1)[0].strip()
-                try:
-                    parsed = ipaddress.ip_address(raw)
-                    if parsed.version == 6 and parsed.ipv4_mapped:
-                        parsed = parsed.ipv4_mapped
-                    result.add(str(parsed))
-                except ValueError:
-                    continue
-    except Exception:
-        pass
-    return result
+    global _HOST_IF_CACHE
+    now = time.monotonic()
+    cached_at, cached_addrs = _HOST_IF_CACHE
+    if cached_at > 0 and now - cached_at < 30.0:
+        return cached_addrs
+    with _HOST_IF_LOCK:
+        cached_at, cached_addrs = _HOST_IF_CACHE
+        if cached_at > 0 and now - cached_at < 30.0:
+            return cached_addrs
+        result = {"127.0.0.1", "::1"}
+        try:
+            import psutil
+            for addrs in psutil.net_if_addrs().values():
+                for item in addrs:
+                    raw = (item.address or "").split("%", 1)[0].strip()
+                    try:
+                        parsed = ipaddress.ip_address(raw)
+                        if parsed.version == 6 and parsed.ipv4_mapped:
+                            parsed = parsed.ipv4_mapped
+                        result.add(str(parsed))
+                    except ValueError:
+                        continue
+        except Exception:
+            pass
+        _HOST_IF_CACHE = (time.monotonic(), result)
+        return result
 
 
 def client_address(request):
@@ -831,15 +845,28 @@ def _extract_inspect_header(request) -> str | None:
 def optional_account(request):
     _request_origin(request)
     addr = client_address(request)
+    state = getattr(request, "state", None)
+    if state is not None and getattr(state, "_resolved_account_checked", False):
+        return getattr(state, "_resolved_account", None)
     store = get_account_store()
     header_inspect = _extract_inspect_header(request)
     token = request.cookies.get(COOKIE_NAME, "")
     if token:
         user = store.session_user(token, header_inspect=header_inspect)
         if user:
+            if state is not None:
+                state._resolved_account = user
+                state._resolved_account_checked = True
             return user
     if _loopback(addr) or addr in _host_interface_addresses():
-        return store.ensure_host_admin(header_inspect=header_inspect)
+        user = store.ensure_host_admin(header_inspect=header_inspect)
+        if state is not None:
+            state._resolved_account = user
+            state._resolved_account_checked = True
+        return user
+    if state is not None:
+        state._resolved_account = None
+        state._resolved_account_checked = True
     return None
 
 
@@ -924,6 +951,7 @@ def require_xiaoxiang_manage(request):
 def request_workspace_scope(request):
     """Bind ContextVars if a valid user exists for this request (including host auto-login)."""
     user = None
+    checked = False
     try:
         token = request.cookies.get(COOKIE_NAME, "")
         store = get_account_store()
@@ -931,8 +959,13 @@ def request_workspace_scope(request):
         user = store.session_user(token, header_inspect=header_inspect) if token else None
         if user is None and is_host_machine_request(request):
             user = store.ensure_host_admin(header_inspect=header_inspect)
+        checked = True
     except Exception:
         user = None
+    state = getattr(request, "state", None)
+    if state is not None and checked:
+        state._resolved_account = user
+        state._resolved_account_checked = True
     if user is not None:
         with bind_workspace(user["effective_workspace"], user):
             yield

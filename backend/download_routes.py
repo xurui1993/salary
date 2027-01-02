@@ -1,5 +1,6 @@
 """HTTP API for persistent Fengshen download jobs; no request owns a worker."""
 
+import asyncio
 import importlib
 import os
 import re
@@ -60,6 +61,14 @@ def workspace_owner(request):
     if not owner or len(owner) > 128 or any(char not in "_-" and not char.isalnum() for char in owner):
         raise HTTPException(400, "缺少有效工作区标识")
     return owner
+
+
+async def _run_blocking(fn, *args):
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return fn(*args)
+    return await asyncio.to_thread(fn, *args)
 
 
 async def _json(request):
@@ -201,10 +210,13 @@ async def create(request: Request):
             raise HTTPException(400, "下载参数无效，请检查城市、资料类型和日期") from None
         raise HTTPException(500, "下载参数校验未完成，请稍后重试") from None
     from auth_preflight import gate_datasets
-    gate_datasets(config['datasets'], baize_account_type=config.get('baize_account_type'))
-    result = _call(lambda: get_manager().create(owner, config, request_id=request_id))
-    _invalidate_task_center_cache()
-    audit_event(user, "download.create", result["id"])
+    def _preflight_and_create():
+        gate_datasets(config['datasets'], baize_account_type=config.get('baize_account_type'))
+        created = _call(lambda: get_manager().create(owner, config, request_id=request_id))
+        _invalidate_task_center_cache()
+        audit_event(user, "download.create", created["id"])
+        return created
+    result = await _run_blocking(_preflight_and_create)
     return {"run": _visible(result)}
 
 
@@ -225,9 +237,12 @@ def run(run_id: str, request: Request):
 async def cancel(run_id: str, request: Request):
     user, owner = _authorized(request, run_id)
     await _json(request)
-    result = _call(lambda: get_manager().cancel(owner, run_id))
-    _invalidate_task_center_cache()
-    audit_event(user, "download.cancel", run_id)
+    def _do_cancel():
+        res = _call(lambda: get_manager().cancel(owner, run_id))
+        _invalidate_task_center_cache()
+        audit_event(user, "download.cancel", run_id)
+        return res
+    result = await _run_blocking(_do_cancel)
     return {"run": _visible(result)}
 
 
@@ -237,15 +252,18 @@ async def resume_detail(run_id: str, request: Request):
     payload = await _json(request)
     if payload:
         raise HTTPException(400, "恢复请求不接受自定义参数，请从原任务发起")
-    original = _call(lambda: get_manager().get_run(owner, run_id))
-    from auth_preflight import ensure_ready
-    ensure_ready({'fengshen'})
-    items = [{key: item[key] for key in ("city", "dataset", "start", "end")} for item in original["items"]
-             if item["dataset"] == "rider_detail" and item["status"] in ("error", "cancelled", "interrupted")]
-    result = _call(lambda: get_manager().retry(owner, run_id, items, "resume_" + run_id, actor_owner=user["owner"],
-                                              allow_shared_result=user["role"] == "admin", existing_only=True))
-    _invalidate_task_center_cache()
-    audit_event(user, "download.resume", result["id"])
+    def _do_resume():
+        original = _call(lambda: get_manager().get_run(owner, run_id))
+        from auth_preflight import ensure_ready
+        ensure_ready({'fengshen'})
+        items = [{key: item[key] for key in ("city", "dataset", "start", "end")} for item in original["items"]
+                 if item["dataset"] == "rider_detail" and item["status"] in ("error", "cancelled", "interrupted")]
+        res = _call(lambda: get_manager().retry(owner, run_id, items, "resume_" + run_id, actor_owner=user["owner"],
+                                                allow_shared_result=user["role"] == "admin", existing_only=True))
+        _invalidate_task_center_cache()
+        audit_event(user, "download.resume", res["id"])
+        return res
+    result = await _run_blocking(_do_resume)
     return {"run": _visible(result)}
 
 
@@ -256,13 +274,16 @@ async def retry(run_id: str, request: Request):
     if set(payload) != {"items", "request_id"}:
         raise HTTPException(400, "恢复请求仅接受原任务子项和提交标识")
     request_id = _request_id(payload)
-    original = _call(lambda: get_manager().get_run(owner, run_id))
-    from auth_preflight import gate_datasets
-    gate_datasets(original['datasets'], baize_account_type=original.get('baize_account_type'))
-    result = _call(lambda: get_manager().retry(owner, run_id, payload["items"], request_id, actor_owner=user["owner"],
-                                              allow_shared_result=user["role"] == "admin"))
-    _invalidate_task_center_cache()
-    audit_event(user, "download.retry", result["id"])
+    def _do_retry():
+        original = _call(lambda: get_manager().get_run(owner, run_id))
+        from auth_preflight import gate_datasets
+        gate_datasets(original['datasets'], baize_account_type=original.get('baize_account_type'))
+        res = _call(lambda: get_manager().retry(owner, run_id, payload["items"], request_id, actor_owner=user["owner"],
+                                                allow_shared_result=user["role"] == "admin"))
+        _invalidate_task_center_cache()
+        audit_event(user, "download.retry", res["id"])
+        return res
+    result = await _run_blocking(_do_retry)
     return {"run": _visible(result)}
 
 

@@ -247,7 +247,7 @@ export function HeaderDownloadCenter({
       });
       if (delay !== null) {
         timer = setTimeout(async () => {
-          await loadRecentTasks(true, hasActiveTasksRef.current);
+          await loadRecentTasks(true, false);
           schedule();
         }, delay);
       }
@@ -289,12 +289,12 @@ export function HeaderDownloadCenter({
           active: (prev.active || 0) + 1,
         }));
       }
-      void loadRecentTasks(true, true).finally(schedule);
+      void loadRecentTasks(true, false).finally(schedule);
     };
     const onVisibility = () => {
       clearTimeout(timer);
       if (document.visibilityState === 'visible') {
-        void loadRecentTasks(true, true).finally(schedule);
+        void loadRecentTasks(true, false).finally(schedule);
       }
     };
     schedule();

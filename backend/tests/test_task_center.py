@@ -237,4 +237,78 @@ class PayrollDirectoryTests(unittest.TestCase):
             self.assertEqual(error.exception.status_code,404)
 
 
+class PerformanceOptimizationTests(unittest.TestCase):
+    def test_collect_singleflight_coalesces_concurrent_fresh_requests(self):
+        import threading
+        import time
+        calls = 0
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow_collect(_req):
+            nonlocal calls
+            calls += 1
+            started.set()
+            release.wait(2.0)
+            return ([record('r1', 'running')], [])
+
+        center._invalidate_cache()
+        results = []
+        errors = []
+
+        def worker():
+            try:
+                results.append(center.collect(request(query='fresh=1'), force_fresh=True))
+            except Exception as exc:
+                errors.append(exc)
+
+        with patch.object(center, '_collect_records', side_effect=slow_collect):
+            threads = [threading.Thread(target=worker) for _ in range(3)]
+            threads[0].start()
+            self.assertTrue(started.wait(1.0))
+            threads[1].start()
+            threads[2].start()
+            time.sleep(0.05)
+            release.set()
+            for t in threads:
+                t.join(3.0)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 3)
+        self.assertEqual(calls, 1)
+
+    def test_delivery_store_batch_locations_and_version_bump(self):
+        from delivery_store import DeliveryStore
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            store = DeliveryStore(root / 'deliveries.sqlite3', root / 'outputs')
+            v0 = store._version
+            src = root / 'a.xlsx'
+            src.write_bytes(b'hello')
+            folder = store.publish('task1', '2027-01-02T01:02:03+00:00', '测试', [
+                {'run_id': 'run1', 'id': 'f1', 'path': str(src), 'city': '三亚', 'name': 'a.xlsx'}
+            ])
+            self.assertGreater(store._version, v0)
+            batch = store.all_artifact_locations()
+            self.assertEqual(batch.get(('run1', 'f1')), store.location('run1', 'f1'))
+            self.assertEqual(batch.get(('run1', 'f1')).parent, folder)
+
+    def test_request_workspace_scope_caches_account_in_request_state(self):
+        import download_accounts as da
+        req = request()
+        fake_user = {'id': 'u1', 'username': 'host_admin', 'role': 'admin', 'owner': 'download_shared', 'effective_workspace': 'download_shared'}
+        fake_store = SimpleNamespace(
+            session_user=lambda *a, **kw: None,
+            ensure_host_admin=unittest.mock.Mock(return_value=fake_user),
+        )
+        with patch.object(da, 'get_account_store', return_value=fake_store), \
+             patch.object(da, 'is_host_machine_request', return_value=True):
+            with da.request_workspace_scope(req):
+                u1 = da.optional_account(req)
+                u2 = da.optional_account(req)
+        self.assertEqual(u1, fake_user)
+        self.assertEqual(u2, fake_user)
+        self.assertEqual(fake_store.ensure_host_admin.call_count, 1)
+
+
 if __name__=='__main__':unittest.main()

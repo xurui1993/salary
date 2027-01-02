@@ -156,7 +156,7 @@ export const SUBMODULE_CATALOG: SubmoduleCatalogItem[] = [
 
 export const DATASET_CONFIG_CATALOG: DatasetCatalogItem[] = [
   // 风神数据
-  { id: 'invitation_records', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '城市·按月/全量', defaultTitle: '线上拉新', defaultDesc: '含邀请记录（38列含老新身份证、蓝橙档案、考核进度与未达标原因）、风神线上拉线（UB 1:1核销）及骑手详情明细' },
+  { id: 'invitation_records', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '城市·按月/全量', defaultTitle: '线上拉新', defaultDesc: '含邀请记录（30列含老新身份证与蓝橙档案）、拉新考核进度（25列逐期诊断）、风神线上拉线（UB 1:1核销）及骑手详情明细' },
   { id: 'offline_referrals', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '城市·按月/全量', defaultTitle: '线下内推', defaultDesc: '蓝橙档案淘闪全职线下内推明细（12列），支持导出全部月份（默认）或按入职月份筛选' },
   { id: 'rider_activity_detail', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '城市·按月/全量', defaultTitle: '骑士活动明细', defaultDesc: '平台短线活动明细（18列）与长线活动明细（20列），同步发放月份（无采集记录表）' },
   { id: 'attendance_detail', category: 'fengshen', categoryLabel: '风神数据', scopeTag: '城市·账期', defaultTitle: '骑手出勤', defaultDesc: '支持多选城市，按近90天内的日期下载各城市出勤明细' },

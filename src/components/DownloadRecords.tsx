@@ -112,6 +112,7 @@ export function DownloadRecords({
   onOpenFengshenLogin,
   onRetryTask,
   initialRunId,
+  initialFocusRun,
   onInitialFocusHandled,
   highlightTaskId,
   onHighlightHandled,
@@ -121,6 +122,7 @@ export function DownloadRecords({
 }: {
   visible?: boolean;
   initialRunId?: string;
+  initialFocusRun?: Record<string, any> | null;
   onInitialFocusHandled?: () => void;
   highlightTaskId?: string;
   onHighlightHandled?: () => void;
@@ -241,11 +243,45 @@ export function DownloadRecords({
     allTabRecordsRef.current = [];
   }
 
-  useEffect(() => {
+  const buildOptimisticTask = (raw: Record<string, any>, fallbackTitle = '后台任务'): Task | null => {
     const GENERATOR_IDS = new Set(['payment_binding', 'abnormal_followup', 'abnormal_riders']);
+    const runId = String(raw?.id || '').trim();
+    if (!runId) return null;
+    const nowIso = new Date().toISOString();
+    const datasets: string[] = Array.isArray(raw.datasets) ? raw.datasets.map(String) : [];
+    const cities: string[] = Array.isArray(raw.cities) ? raw.cities.map(String) : [];
+    const kindGuess =
+      raw.kind ||
+      (datasets.some(d => GENERATOR_IDS.has(d)) ? 'generate' : 'download');
+    const statusGuess = String(raw.status || 'queued');
+    const totalItems = Number(raw.total_items || raw.items?.length || 1) || 1;
+    return {
+      id: runId,
+      kind: kindGuess,
+      title: raw.title || fallbackTitle,
+      cities,
+      datasets,
+      start: String(raw.start || ''),
+      end: String(raw.end || ''),
+      status: statusGuess,
+      created_at: String(raw.created_at || nowIso),
+      updated_at: String(raw.last_activity_at || raw.created_at || nowIso),
+      elapsed_seconds: 0,
+      files: Array.isArray(raw.files) ? raw.files : [],
+      source_files: [],
+      available_files: Array.isArray(raw.files) ? raw.files.length : 0,
+      failed_items: 0,
+      completed_items: 0,
+      total_items: totalItems,
+      member_ids: [runId],
+      attempts: [{ id: runId, status: statusGuess }],
+      action_run_id: runId,
+    };
+  };
+
+  useEffect(() => {
     const onTaskSubmitted = (ev: Event) => {
       const detail = (ev as CustomEvent<{ id?: string; name?: string; runs?: Array<Record<string, any>> }>).detail;
-      const nowIso = new Date().toISOString();
       const rawRuns = Array.isArray(detail?.runs) && detail.runs.length > 0
         ? detail.runs
         : detail?.id
@@ -253,43 +289,14 @@ export function DownloadRecords({
           : [];
       const optimisticTasks: Task[] = [];
       for (const raw of rawRuns) {
-        const runId = String(raw?.id || '').trim();
-        if (!runId) continue;
-        const datasets: string[] = Array.isArray(raw.datasets) ? raw.datasets.map(String) : [];
-        const cities: string[] = Array.isArray(raw.cities) ? raw.cities.map(String) : [];
-        const kindGuess =
-          raw.kind ||
-          (datasets.some(d => GENERATOR_IDS.has(d)) ? 'generate' : 'download');
-        const statusGuess = String(raw.status || 'queued');
-        const totalItems = Number(raw.total_items || raw.items?.length || 1) || 1;
-        const optimistic: Task = {
-          id: runId,
-          kind: kindGuess,
-          title: raw.title || detail?.name || '后台任务',
-          cities,
-          datasets,
-          start: String(raw.start || ''),
-          end: String(raw.end || ''),
-          status: statusGuess,
-          created_at: String(raw.created_at || nowIso),
-          updated_at: nowIso,
-          elapsed_seconds: 0,
-          files: [],
-          source_files: [],
-          available_files: 0,
-          failed_items: 0,
-          completed_items: 0,
-          total_items: totalItems,
-          member_ids: [runId],
-          attempts: [{ id: runId, status: statusGuess }],
-          action_run_id: runId,
-        };
+        const optimistic = buildOptimisticTask(raw, detail?.name || '后台任务');
+        if (!optimistic) continue;
         optimisticTasks.push(optimistic);
-        optimisticPendingRef.current.set(runId, {
+        optimisticPendingRef.current.set(optimistic.id, {
           task: optimistic,
           expiresAt: Date.now() + 15000,
         });
-        knownRecordsRef.current.set(runId, optimistic);
+        knownRecordsRef.current.set(optimistic.id, optimistic);
       }
       if (optimisticTasks.length > 0 && !archived) {
         setRecords(previous => {
@@ -439,7 +446,7 @@ export function DownloadRecords({
         });
         if (delay !== null) {
           timer = setTimeout(
-            () => void poll(anyActive || optimisticPendingRef.current.size > 0),
+            () => void poll(false),
             delay,
           );
         }
@@ -522,8 +529,28 @@ export function DownloadRecords({
       setDetailTab('history');
       setFocused(record);
       onInitialFocusHandled?.();
+      return;
     }
-  }, [initialRunId, effectiveRecords, onInitialFocusHandled]);
+    const pendingTask = optimisticPendingRef.current.get(initialRunId)?.task;
+    const synthetic =
+      pendingTask ||
+      (initialFocusRun && initialFocusRun.id === initialRunId
+        ? buildOptimisticTask(initialFocusRun)
+        : null);
+    if (synthetic) {
+      optimisticPendingRef.current.set(synthetic.id, {
+        task: synthetic,
+        expiresAt: Date.now() + 15000,
+      });
+      knownRecordsRef.current.set(synthetic.id, synthetic);
+      if (!archived) {
+        setRecords(previous => (previous.some(r => r.id === synthetic.id) ? previous : [synthetic, ...previous]));
+      }
+      setDetailTab('history');
+      setFocused(synthetic);
+      onInitialFocusHandled?.();
+    }
+  }, [initialRunId, initialFocusRun, effectiveRecords, archived, onInitialFocusHandled]);
 
   useEffect(() => {
     if (!highlightTaskId) return;

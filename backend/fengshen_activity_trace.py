@@ -3,7 +3,7 @@
 Appends up to 5 native sheets to a Fengshen monthly UB bill workbook,
 reconciling `活动收入` 1:1 with online activity details across all months & cities:
   1. `邀请记录`         (30-col unified schema: A-R light orange + S-V yellow + W-AD light blue ID/Lanorange)
-  2. `风神线上拉线`     (13-col streamlined UB bill rows for riders matched in 邀请记录)
+  2. `风神线上拉线`     (12-col streamlined UB bill rows for riders matched in 邀请记录)
   3. `短线活动明细`     (18-col streamlined schema with 发放月份 YYMM & 直连/计入月度账单 remark)
   4. `长线活动明细`     (20-col streamlined schema with 发放月份 YYMM & T+2 settlement)
   5. `未匹配活动收入`   (only created when non-zero 活动收入 riders remain unmatched by the 3 tables above)
@@ -53,9 +53,9 @@ from fengshen_merchant_protocol import INVITE_AUTH, INVITE_QUERY, INVITE_TEAMS
 ONLINE_PUSH_SHEET_TITLE = "风神线上拉线"
 ONLINE_PUSH_HEADERS = [
     "城市", "账单ID", "骑手ID", "骑手姓名", "骑手所属站点ID", "骑手所属站点名称",
-    "账单周期", "推送出账时间", "在职时间", "总单量", "活动收入", "线上拉新金额", "账单状态",
+    "账单周期", "推送出账时间", "在职时间", "总单量", "活动收入", "账单状态",
 ]
-ONLINE_PUSH_HIGHLIGHT_COLS = frozenset({11, 12})  # K: 活动收入, L: 线上拉新金额 (#FFFF00)
+ONLINE_PUSH_HIGHLIGHT_COLS = frozenset({11})  # K: 活动收入 (#FFFF00)
 
 UB_CANONICAL_HEADERS = [
     "账单ID", "骑手ID", "骑手姓名", "代理商ID", "骑手所属站点ID", "骑手所属站点名称",
@@ -1421,10 +1421,10 @@ def build_online_push_rows(
     *,
     month: str = "",
 ) -> list[list]:
-    """Build 13-col `风神线上拉线` rows: UB bill rows of matched online-invite riders (preserving all stations)."""
+    """Build 12-col `风神线上拉线` rows: UB bill rows of matched online-invite riders (preserving all stations)."""
     if not ub_data_rows or not invite_rows:
         return []
-    rider_invite_total: dict[str, Decimal] = {}
+    matched_rider_ids: set[str] = set()
     for row in invite_rows:
         if len(row) < 22:
             continue
@@ -1433,10 +1433,10 @@ def build_online_push_rows(
         oa = _dec(row[20])
         na = _dec(row[21])
         if er_id and oa > 0:
-            rider_invite_total[er_id] = rider_invite_total.get(er_id, Decimal("0")) + oa
+            matched_rider_ids.add(er_id)
         if ee_id and na > 0:
-            rider_invite_total[ee_id] = rider_invite_total.get(ee_id, Decimal("0")) + na
-    if not rider_invite_total:
+            matched_rider_ids.add(ee_id)
+    if not matched_rider_ids:
         return []
 
     cols = {str(h or "").strip(): idx for idx, h in enumerate(ub_headers)}
@@ -1450,45 +1450,14 @@ def build_online_push_rows(
             return ""
         return row[idx]
 
-    matched_entries: list[tuple[str, list, Decimal]] = []
-    by_rider_indices: dict[str, list[int]] = {}
+    out_rows: list[list] = []
     for row in ub_data_rows:
         if len(row) <= kid_idx:
             continue
         rid = _norm_rid_str(row[kid_idx])
-        if not rid or rid not in rider_invite_total:
+        if not rid or rid not in matched_rider_ids:
             continue
         act_amt = _dec(_cell(row, "活动收入"))
-        pos = len(matched_entries)
-        matched_entries.append((rid, row, act_amt))
-        by_rider_indices.setdefault(rid, []).append(pos)
-
-    if not matched_entries:
-        return []
-
-    # Allocate each rider's online-invite total across their station rows without double-counting:
-    # cap each row by its positive 活动收入 (largest first), putting any remainder on the primary row.
-    allocated: list[Decimal] = [Decimal("0")] * len(matched_entries)
-    for rid, positions in by_rider_indices.items():
-        target_amt = rider_invite_total[rid]
-        if len(positions) == 1:
-            allocated[positions[0]] = target_amt
-            continue
-        ordered = sorted(positions, key=lambda p: (-matched_entries[p][2], p))
-        rem = target_amt
-        for p in ordered:
-            if rem <= 0:
-                break
-            cap = matched_entries[p][2]
-            if cap > 0:
-                take = min(rem, cap)
-                allocated[p] = take
-                rem -= take
-        if rem > 0:
-            allocated[ordered[0]] += rem
-
-    out_rows: list[list] = []
-    for pos, (rid, row, act_amt) in enumerate(matched_entries):
         tot_orders = _cell(row, "总单量")
         out_rows.append([
             city,
@@ -1502,7 +1471,6 @@ def build_online_push_rows(
             _format_bill_periods(_cell(row, "在职时间")),
             _numeric_cell_value(tot_orders) if tot_orders not in (None, "") else 0,
             _numeric_cell_value(act_amt),
-            _numeric_cell_value(allocated[pos]),
             _format_bill_status(_cell(row, "账单状态")),
         ])
     return out_rows
@@ -1520,8 +1488,13 @@ def _trace_sheets_for_riders(
     log=lambda msg: None,
     prefetched_invites: tuple[list[dict], dict[str, dict | None]] | None = None,
     enrich: bool = True,
+    invites_only: bool = False,
 ) -> tuple[dict[str, tuple[list[str], list[list]]], dict]:
-    """Fetch online activity details (with shared cache & concurrency) and build 1:1 activity sheets."""
+    """Fetch online activity details (with shared cache & concurrency) and build 1:1 activity sheets.
+
+    When `invites_only=True` (standalone 线上拉新), runs an invite-first pass and skips unnecessary
+    short/long Quark BI fetches unless riders with remaining deficits actually need them.
+    """
     if not target_riders:
         log(f"[活动明细] {city} {month} 月度账单无非零活动收入，不附加空活动子表")
         return {}, {"riders": 0, "sheets": {}, "status": "empty"}
@@ -1544,69 +1517,116 @@ def _trace_sheets_for_riders(
             except Exception as invite_exc:
                 log(f"[活动明细] {city} 拉新实时接口读取失败：{invite_exc}")
 
-        if cache is not None:
-            import requests as _requests
-            from concurrent.futures import ThreadPoolExecutor
-
-            short_key = (short_query_start, query_end)
-            long_key = (long_query_start, query_end)
-            both_cold = (
-                short_key not in cache.short_cache
-                and long_key not in cache.long_cache
-                and isinstance(getattr(client, "session", None), _requests.Session)
-                and callable(getattr(client, "clone_read_only_client", None))
-            )
-            if both_cold:
-                board = cache.get_board_client(client, log)
-                ctx = board._ensure_context()
-                from fengshen_activity_board import QuarkActivityBoardClient
-
-                def _fetch_board_cloned(table_key: str, s_date: str, e_date: str):
-                    cloned = client.clone_read_only_client()
-                    try:
-                        b = QuarkActivityBoardClient(cloned, log=log)
-                        b._ctx = ctx
-                        _, rows = b.fetch_table(
-                            table_key, agency_id=str(agency_id), start_date=s_date, end_date=e_date
-                        )
-                        return rows
-                    finally:
-                        cloned.close()
-
-                with ThreadPoolExecutor(max_workers=2, thread_name_prefix="fs-act-board") as pool:
-                    f_short = pool.submit(_fetch_board_cloned, "short", short_query_start, query_end)
-                    f_long = pool.submit(_fetch_board_cloned, "long", long_query_start, query_end)
-                    short_board_rows = f_short.result()
-                    long_board_rows = f_long.result()
-                with cache._lock:
-                    cache.short_cache[short_key] = short_board_rows
-                    cache.long_cache[long_key] = long_board_rows
-            else:
-                short_board_rows = cache.fetch_short(client, str(agency_id), short_query_start, query_end, log)
-                long_board_rows = cache.fetch_long(client, str(agency_id), long_query_start, query_end, log)
-        else:
+        def _fetch_short_only() -> list[dict[str, str]]:
+            if cache is not None:
+                return cache.fetch_short(client, str(agency_id), short_query_start, query_end, log)
             from fengshen_activity_board import QuarkActivityBoardClient
-
-            board = QuarkActivityBoardClient(client, log=log)
-            _, short_board_rows = board.fetch_table(
+            _, rows = QuarkActivityBoardClient(client, log=log).fetch_table(
                 "short", agency_id=str(agency_id), start_date=short_query_start, end_date=query_end
             )
-            _, long_board_rows = board.fetch_table(
+            return rows
+
+        def _fetch_long_only() -> list[dict[str, str]]:
+            if cache is not None:
+                return cache.fetch_long(client, str(agency_id), long_query_start, query_end, log)
+            from fengshen_activity_board import QuarkActivityBoardClient
+            _, rows = QuarkActivityBoardClient(client, log=log).fetch_table(
                 "long", agency_id=str(agency_id), start_date=long_query_start, end_date=query_end
             )
+            return rows
 
-        sheets = build_monthly_activity_sheets(
-            city=city,
-            month=month,
-            target_riders=target_riders,
-            rider_names=rider_names,
-            short_board_rows=short_board_rows,
-            long_board_rows=long_board_rows,
-            team_invite_records=team_records,
-            team_invite_templates=team_templates,
-            agency_id=str(agency_id),
-        )
-        remaining_deficits = _compute_remaining_deficits(target_riders, sheets)
+        short_board_rows: list[dict[str, str]] = []
+        long_board_rows: list[dict[str, str]] = []
+
+        if invites_only:
+            # Invite-first fast path: skip Quark BI entirely if live invites already explain all UB riders
+            sheets = build_monthly_activity_sheets(
+                city=city,
+                month=month,
+                target_riders=target_riders,
+                rider_names=rider_names,
+                short_board_rows=[],
+                long_board_rows=[],
+                team_invite_records=team_records,
+                team_invite_templates=team_templates,
+                agency_id=str(agency_id),
+            )
+            remaining_deficits = _compute_remaining_deficits(target_riders, sheets)
+            if remaining_deficits:
+                short_board_rows = _fetch_short_only()
+                long_key = (long_query_start, query_end)
+                if cache is not None and long_key in cache.long_cache:
+                    long_board_rows = cache.long_cache[long_key]
+                sheets = build_monthly_activity_sheets(
+                    city=city,
+                    month=month,
+                    target_riders=target_riders,
+                    rider_names=rider_names,
+                    short_board_rows=short_board_rows,
+                    long_board_rows=long_board_rows,
+                    team_invite_records=team_records,
+                    team_invite_templates=team_templates,
+                    agency_id=str(agency_id),
+                )
+                remaining_deficits = _compute_remaining_deficits(target_riders, sheets)
+        else:
+            if cache is not None:
+                import requests as _requests
+                from concurrent.futures import ThreadPoolExecutor
+
+                short_key = (short_query_start, query_end)
+                long_key = (long_query_start, query_end)
+                both_cold = (
+                    short_key not in cache.short_cache
+                    and long_key not in cache.long_cache
+                    and isinstance(getattr(client, "session", None), _requests.Session)
+                    and callable(getattr(client, "clone_read_only_client", None))
+                )
+                if both_cold:
+                    board = cache.get_board_client(client, log)
+                    ctx = board._ensure_context()
+                    from fengshen_activity_board import QuarkActivityBoardClient
+
+                    def _fetch_board_cloned(table_key: str, s_date: str, e_date: str):
+                        cloned = client.clone_read_only_client()
+                        try:
+                            b = QuarkActivityBoardClient(cloned, log=log)
+                            b._ctx = ctx
+                            _, rows = b.fetch_table(
+                                table_key, agency_id=str(agency_id), start_date=s_date, end_date=e_date
+                            )
+                            return rows
+                        finally:
+                            cloned.close()
+
+                    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="fs-act-board") as pool:
+                        f_short = pool.submit(_fetch_board_cloned, "short", short_query_start, query_end)
+                        f_long = pool.submit(_fetch_board_cloned, "long", long_query_start, query_end)
+                        short_board_rows = f_short.result()
+                        long_board_rows = f_long.result()
+                    with cache._lock:
+                        cache.short_cache[short_key] = short_board_rows
+                        cache.long_cache[long_key] = long_board_rows
+                else:
+                    short_board_rows = cache.fetch_short(client, str(agency_id), short_query_start, query_end, log)
+                    long_board_rows = cache.fetch_long(client, str(agency_id), long_query_start, query_end, log)
+            else:
+                short_board_rows = _fetch_short_only()
+                long_board_rows = _fetch_long_only()
+
+            sheets = build_monthly_activity_sheets(
+                city=city,
+                month=month,
+                target_riders=target_riders,
+                rider_names=rider_names,
+                short_board_rows=short_board_rows,
+                long_board_rows=long_board_rows,
+                team_invite_records=team_records,
+                team_invite_templates=team_templates,
+                agency_id=str(agency_id),
+            )
+            remaining_deficits = _compute_remaining_deficits(target_riders, sheets)
+
         if remaining_deficits:
             try:
                 if cache is not None:
@@ -1644,6 +1664,28 @@ def _trace_sheets_for_riders(
                         invite_board_rows=invite_board_rows,
                         agency_id=str(agency_id),
                     )
+                    # Only fetch long board in invites_only mode if an invite_board rider STILL has an unexplained deficit
+                    if invites_only and not long_board_rows:
+                        post_deficits = _compute_remaining_deficits(target_riders, sheets)
+                        inv_matched_rids = {
+                            _norm_rid_str(r[2]) for r in sheets.get("邀请记录", ([], []))[1] if len(r) >= 22
+                        } | {
+                            _norm_rid_str(r[4]) for r in sheets.get("邀请记录", ([], []))[1] if len(r) >= 22
+                        }
+                        if post_deficits and (set(post_deficits.keys()) & inv_matched_rids):
+                            long_board_rows = _fetch_long_only()
+                            sheets = build_monthly_activity_sheets(
+                                city=city,
+                                month=month,
+                                target_riders=target_riders,
+                                rider_names=rider_names,
+                                short_board_rows=short_board_rows,
+                                long_board_rows=long_board_rows,
+                                team_invite_records=team_records,
+                                team_invite_templates=team_templates,
+                                invite_board_rows=invite_board_rows,
+                                agency_id=str(agency_id),
+                            )
             except Exception as board_inv_exc:
                 log(f"[活动明细] {city} 看板邀请明细补查失败（已保留实时匹配结果）：{board_inv_exc}")
         if enrich and "邀请记录" in sheets and cache is not None and cache.enrichment_ctx is not None:
@@ -1654,7 +1696,11 @@ def _trace_sheets_for_riders(
                     cache.enrichment_ctx.enrich_rows(inv_rows, city=city, agency_id=str(agency_id)),
                 )
         counts = {name: len(rows) for name, (_, rows) in sheets.items()}
-        log(f"[活动明细] {city} {month} 已附加当期活动子表：{counts or '无命中记录'}")
+        if invites_only:
+            inv_cnt = len(sheets.get("邀请记录", ([], []))[1])
+            log(f"[按月核销] {city} {month} 核销命中邀请记录：{inv_cnt} 条")
+        else:
+            log(f"[活动明细] {city} {month} 已附加当期活动子表：{counts or '无命中记录'}")
         return sheets, {"riders": len(target_riders), "sheets": counts, "status": "ok"}
     except Exception as exc:
         reason = str(exc) or type(exc).__name__
@@ -1718,17 +1764,25 @@ def reconcile_month_invites_with_ub(
         return _fallback_platform_rows(), [], False
 
     target_riders, rider_names = _extract_monthly_bill_riders_from_rows(ub_headers, ub_rows)
-    if not target_riders:
-        # Guard active brand-new month (e.g. 2027-01 on Jan 2) whose UB rows exist with 0 booked activityBonus yet
-        is_active_month = any(str(r[11] or "").strip() == "进行中" for r in ub_rows if len(r) >= 12)
-        if is_active_month:
-            fb_rows = _fallback_platform_rows()
-            if any(str(r[19] or "").strip() != "未达标" for r in fb_rows):
-                log(f"[按月核销] {city} {month} 进行中 UB 账单尚未入账活动收入，保留平台打款口径")
-                return fb_rows, [], False
-
     paid_rows: list[list] = []
-    if target_riders:
+    if not target_riders:
+        # Plan A (strict UB booked alignment): when UB rows exist for the month with 0 booked 活动收入,
+        # keep any platform-paid rows visible for tracking but zero out reward columns with 「（UB未入账）」
+        # so 邀请记录 and 风神线上拉线 stay strictly 1:1 (0 diff).
+        fb_rows = _fallback_platform_rows()
+        unbooked_rows: list[list] = []
+        for r in fb_rows:
+            stage_txt = str(r[19] or "").strip()
+            if stage_txt and stage_txt != "未达标":
+                zeroed = list(r)
+                zeroed[19] = f"{stage_txt}（UB未入账）" if "UB未入账" not in stage_txt else stage_txt
+                zeroed[20] = 0
+                zeroed[21] = 0
+                unbooked_rows.append(zeroed)
+        if unbooked_rows:
+            log(f"[按月核销] {city} {month} UB 账单尚未入账活动收入，{len(unbooked_rows)} 条已打款记录暂记 0（UB未入账）")
+        paid_rows = unbooked_rows
+    else:
         sheets, trace_info = _trace_sheets_for_riders(
             city=city,
             agency_id=str(agency_id),
@@ -1740,6 +1794,7 @@ def reconcile_month_invites_with_ub(
             log=log,
             prefetched_invites=(live_recs, tpl_map),
             enrich=False,
+            invites_only=True,
         )
         if trace_info.get("status") == "degraded":
             log(f"[按月核销] {city} {month} UB 活动核销异常，已降级按平台打款口径严格筛月")

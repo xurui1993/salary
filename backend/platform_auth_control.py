@@ -441,7 +441,8 @@ def check(source, force=False, deep=False):
             if before.get('busy') or before['state'] in ('starting', 'waiting_login', 'refreshing'):
                 raise HTTPException(409, '认证正在进行，请先完成或取消认证')
             meta = META.get(scope) or META.get(source, {})
-            if not force and (not deep or meta.get('verification_level') == 'deep') and meta.get('session_version') == before['session_version'] and time.monotonic()-meta.get('_clock', 0) < 20:
+            cache_ttl = 120.0 if meta.get('state') in ('ready', 'partial') else 20.0
+            if not force and (not deep or meta.get('verification_level') == 'deep') and meta.get('session_version') == before['session_version'] and time.monotonic()-meta.get('_clock', 0) < cache_ttl:
                 return before
         with _CHECKS_GUARD:
             existing = _INFLIGHT_CHECKS.get(check_key)
@@ -493,6 +494,7 @@ def check(source, force=False, deep=False):
         if result['state'] not in ('ready', 'partial'):
             for key in ('account_label', 'organization', 'organization_reference', 'verified_at'):
                 if key in before: result[key] = before[key]
+        result['_clock'] = time.monotonic()
         with _source_lock(source):
             if (not recovered and (version(source) != before['session_version'] or _state_epoch(source) != epoch_before)) or auth_busy(source):
                 return status(source)

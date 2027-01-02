@@ -1034,7 +1034,7 @@ const DATASET_CARD_META_MAP: Record<string, Omit<DatasetCardMeta, 'id'>> = {
     title: '线上拉新',
     scopeTag: '城市·按月/全量',
     tone: 'city',
-    desc: '含邀请记录（38列含老新身份证、蓝橙档案、考核进度与未达标原因）、风神线上拉线（UB 1:1核销）及骑手详情明细',
+    desc: '含邀请记录（30列含老新身份证与蓝橙档案）、拉新考核进度（25列逐期诊断）、风神线上拉线（UB 1:1核销）及骑手详情明细',
   },
   offline_referrals: {
     title: '线下内推',

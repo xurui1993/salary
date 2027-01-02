@@ -54,15 +54,15 @@ class MerchantTests(unittest.TestCase):
     def collect(self,kind=INVITATIONS,folder='raw',resume=None):return self.collector.collect(kind,self.root/folder,'2026-10-01','2026-10-31',resume)
     def test_invitation_all_pages_no_filters_and_parallel_gift_lines(self):
         path=self.collect();book=load_workbook(path,read_only=True);self.addCleanup(book.close)
-        self.assertEqual(book.sheetnames,['邀请记录','骑手详情明细'])
-        rows=list(book['邀请记录'].values);self.assertEqual(list(rows[0]),HEADERS_38);self.assertEqual(len(HEADERS_38),38);self.assertEqual(len(rows),44);self.assertEqual(rows[1][0],MERCHANT);self.assertEqual(rows[1][11],'未入职');self.assertEqual(rows[1][12],'2026-10-01至2026-10-31');self.assertEqual(rows[1][15],'任务冲单中');self.assertEqual(rows[1][16],'任务审核中');self.assertEqual(rows[1][18:22],(2611,'未达标',0,0));self.assertEqual(rows[1][22:30],(None,)*8);self.assertFalse(self.api.posts)
+        self.assertEqual(book.sheetnames,['邀请记录','拉新考核进度'])
+        rows=list(book['邀请记录'].values);self.assertEqual(list(rows[0]),HEADERS);self.assertEqual(len(HEADERS),30);self.assertEqual(len(rows),44);self.assertEqual(rows[1][0],MERCHANT);self.assertEqual(rows[1][11],'未入职');self.assertEqual(rows[1][12],'2026-10-01至2026-10-31');self.assertEqual(rows[1][15],'任务冲单中');self.assertEqual(rows[1][16],'任务审核中');self.assertEqual(rows[1][18:22],(2611,'未达标',0,0));self.assertEqual(rows[1][22:30],(None,)*8);self.assertFalse(self.api.posts)
         self.assertEqual([b['pageNum'] for _,u,b in self.api.calls if u==INVITE_QUERY],[1,2,3,1])
         self.assertEqual(len([u for _,u,_ in self.api.calls if u==INVITE_TEMPLATES]),1)
     def test_invitation_shows_every_platform_field_with_city_first(self):
         self.api.records[0]['invitedName']='合成新人0(合成新人0)'
         self.api.records[0]['itemVOList'][0]['inviteStatus']=10
         path=self.collect();book=load_workbook(path,read_only=True);self.addCleanup(book.close);rows=list(book['邀请记录'].values)
-        self.assertEqual(list(rows[0]),HEADERS_38)
+        self.assertEqual(list(rows[0]),HEADERS)
         record=rows[1]
         self.assertEqual(record[:9],(MERCHANT,2751612,1160452791,'合成邀请人',1167140117,'合成新人0','合成站','-','进行中'))
         self.assertEqual(record[9],dt.datetime(2026,10,27,16,13,4))
@@ -73,15 +73,21 @@ class MerchantTests(unittest.TestCase):
         self.assertEqual(record[18:22],(2611,'第1期',100,50))
     def test_invitation_workbook_uses_attachment_standard_style_and_auto_width(self):
         path=self.collect();wb=load_workbook(path);self.addCleanup(wb.close)
-        self.assertEqual(wb.sheetnames,['邀请记录','骑手详情明细'])
+        self.assertEqual(wb.sheetnames,['邀请记录','拉新考核进度'])
         sheet=wb['邀请记录']
         self.assertEqual(sheet.freeze_panes,'A2')
         self.assertEqual(sheet.row_dimensions[1].height,30)
         self.assertEqual(sheet.row_dimensions[2].height,20)
-        for coord,rgb in (('A1','FFFCE6D5'),('R1','FFFCE6D5'),('S1','FFFFFF00'),('V1','FFFFFF00'),('W1','FFDDEBF7'),('AD1','FFDDEBF7'),('AE1','FFE2EFDA'),('AL1','FFE2EFDA')):
+        for coord,rgb in (('A1','FFFCE6D5'),('R1','FFFCE6D5'),('S1','FFFFFF00'),('V1','FFFFFF00'),('W1','FFDDEBF7'),('AD1','FFDDEBF7')):
             cell=sheet[coord];self.assertEqual((cell.font.name,cell.font.size),('微软雅黑',10.0));self.assertFalse(cell.font.bold)
             self.assertEqual(cell.alignment.horizontal,'center');self.assertEqual(cell.alignment.vertical,'center');self.assertTrue(cell.alignment.wrap_text)
             self.assertEqual(cell.fill.fgColor.rgb,rgb);self.assertEqual(cell.border.left.style,'thin')
+        psheet=wb['拉新考核进度']
+        self.assertEqual(psheet.max_column,25)
+        self.assertEqual(psheet['A1'].fill.fgColor.rgb,'FFFCE6D5')
+        self.assertEqual(psheet['L1'].fill.fgColor.rgb,'FFFCE6D5')
+        self.assertEqual(psheet['M1'].fill.fgColor.rgb,'FFE2EFDA')
+        self.assertEqual(psheet['Y1'].fill.fgColor.rgb,'FFE2EFDA')
         cell=sheet['B2'];self.assertIsInstance(cell.value,int);self.assertEqual(cell.number_format,'General');self.assertTrue(cell.alignment.wrap_text);self.assertEqual(cell.border.left.style,'thin')
         cell_a2=sheet['A2'];self.assertEqual((cell_a2.font.name,cell_a2.font.size),('微软雅黑',10.0));self.assertIsNone(cell_a2.fill.patternType)
         widths={k:d.width for k,d in sheet.column_dimensions.items()}
@@ -175,7 +181,7 @@ class MerchantTests(unittest.TestCase):
         self.assertIsNone(delivery_scope_error(summary[0],config,'.xlsx'))
         self.assertIsNotNone(delivery_scope_error(summary[0],{**config,'cities':['深圳']},'.xlsx'))
         merged=load_workbook(self.root/'multi'/summary[0]['relative_path'],read_only=True);self.addCleanup(merged.close)
-        rows=list(merged['邀请记录汇总'].values);self.assertEqual(list(rows[0]),HEADERS_38);self.assertEqual(len(rows),87)
+        rows=list(merged['邀请记录汇总'].values);self.assertEqual(list(rows[0]),HEADERS);self.assertEqual(len(rows),87)
         self.assertEqual({row[0] for row in rows[1:]},{'深圳','三亚'})
         a=source_directory(self.root/'multi',ATTENDANCE,'深圳');b=source_directory(self.root/'multi',ATTENDANCE,'三亚')
         self.assertNotEqual(a,b);self.assertEqual(load(a/'scope.json')['agency_id'],'2');self.assertEqual(load(b/'scope.json')['agency_id'],'3')
