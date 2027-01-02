@@ -1034,7 +1034,7 @@ const DATASET_CARD_META_MAP: Record<string, Omit<DatasetCardMeta, 'id'>> = {
     title: '线上拉新',
     scopeTag: '城市·按月/全量',
     tone: 'city',
-    desc: '支持导出全部月份（默认）或按月筛选，同步风神发放月份/奖励及老新身份证与新人蓝橙档案',
+    desc: '支持导出全部月份（默认）或按月筛选，含邀请记录（30列含老新身份证与蓝橙档案）及线下内推子表',
   },
   rider_activity_detail: {
     title: '骑士活动明细',

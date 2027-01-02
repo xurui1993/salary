@@ -1565,7 +1565,7 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
                     runner.activity_cache.enrichment_ctx = enrichment_ctx
                     if getattr(runner, "_merchant", None) is not None:
                         runner._merchant.enrichment_ctx = enrichment_ctx
-                    if len(city_pairs) >= 2 or "rider_monthly" in selected:
+                    if len(city_pairs) >= 2 or "rider_monthly" in selected or INVITATIONS in selected:
                         enrichment_ctx.start_lanorange_prefetch()
                 yield runner
         except Exception as exc:

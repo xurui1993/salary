@@ -52,7 +52,42 @@ INVITATION_ENRICH_FILLS: dict[int, str] = {col: ENRICH_FILL_HEX for col in range
 LANORANGE_UNJOINED = "蓝橙未入职"
 
 LANORANGE_ARCHIVE_CACHE_TTL_SECONDS = 15 * 60
+LANORANGE_ARCHIVE_CACHE_VERSION = 2
 LANORANGE_SMALL_QUERY_THRESHOLD = 25
+
+OFFLINE_REFERRAL_SHEET_TITLE = "线下内推"
+OFFLINE_REFERRAL_HEADERS: list[str] = [
+    "城市",
+    "站点",
+    "入职日期",
+    "骑手ID",
+    "姓名",
+    "推荐人/招聘人",
+    "推荐人身份证号",
+    "身份证号",
+    "在职状态",
+    "骑手类型",
+    "是否寒暑假工",
+    "招聘来源",
+]
+OFFLINE_REFERRAL_SOURCES: frozenset[str] = frozenset({
+    "骑手内推",
+    "骑手自荐",
+    "管理内推",
+    "兼转全",
+    "内推",
+    "自荐（内推）",
+    "自荐(内推)",
+    "兼职转全职",
+})
+OFFLINE_REFERRAL_PROJECTS: frozenset[str] = frozenset({
+    "淘闪专送",
+    "淘闪城代",
+    "淘闪高校",
+    "淘宝闪购",
+    "闪购城代",
+    "闪购高校",
+})
 
 _ID_CARD_CLEAN_RE = re.compile(r"\s+")
 _RIDER_ID_FLOAT_RE = re.compile(r"^(\d+)\.0+$")
@@ -395,12 +430,119 @@ def _lanorange_cache_dir() -> Path:
     return SHARED_CACHE_ROOT / "lanorange_archive_index"
 
 
-def load_lanorange_index_cache(
+def normalize_city_short(value) -> str:
+    text = str(value or "").strip()
+    return text[:-1] if text.endswith("市") and len(text) > 1 else text
+
+
+def extract_offline_referrals_from_rows(
+    headers: list[str],
+    rows: list[list],
+) -> list[list]:
+    """Extract all Taoshan/Fengshen full-time offline referral records from Lanorange archive rows.
+
+    Strict filter (all 6 must hold):
+      1. 项目 in OFFLINE_REFERRAL_PROJECTS (excludes 小象超市, 京速达, etc.)
+      2. 招聘来源 in OFFLINE_REFERRAL_SOURCES
+      3. 骑手类型 == '全职'
+      4. 骑手ID non-empty
+      5. 推荐人/招聘人 non-empty
+      6. 推荐人身份证号 non-empty
+    Returns 12-col rows sorted by 入职日期 descending.
+    """
+    cols = {str(h or "").strip(): i for i, h in enumerate(headers)}
+    proj_i = cols.get("项目")
+    city_i = cols.get("城市")
+    site_i = next((cols[k] for k in ("站点", "站点名称", "团队名称") if k in cols), None)
+    ed_i = cols.get("入职日期")
+    rid_i = cols.get("骑手ID")
+    name_i = next((cols[k] for k in ("姓名", "骑手姓名") if k in cols), None)
+    ref_name_i = next((cols[k] for k in ("推荐人/招聘人", "推荐人", "推荐人姓名", "招聘人") if k in cols), None)
+    ref_card_i = cols.get("推荐人身份证号")
+    card_i = next((cols[k] for k in ("身份证号", "身份证", "身份证号码") if k in cols), None)
+    st_i = cols.get("在职状态")
+    rt_i = cols.get("骑手类型")
+    vac_i = cols.get("是否寒暑假工")
+    src_i = cols.get("招聘来源")
+    if any(idx is None for idx in (rid_i, ref_name_i, ref_card_i, rt_i, src_i)):
+        return []
+
+    out: list[list] = []
+    for row in rows:
+        r_len = len(row)
+        src = str(row[src_i] or "").strip() if src_i < r_len else ""
+        if src not in OFFLINE_REFERRAL_SOURCES:
+            continue
+        rt = str(row[rt_i] or "").strip() if rt_i < r_len else ""
+        if rt != "全职":
+            continue
+        if proj_i is not None:
+            proj = str(row[proj_i] or "").strip() if proj_i < r_len else ""
+            if proj not in OFFLINE_REFERRAL_PROJECTS:
+                continue
+        rid = normalize_rider_id(row[rid_i] if rid_i < r_len else None)
+        if not rid:
+            continue
+        ref_name = str(row[ref_name_i] or "").strip() if ref_name_i < r_len else ""
+        if not ref_name or ref_name in ("-", "--"):
+            continue
+        ref_card = normalize_id_card(row[ref_card_i] if ref_card_i < r_len else None)
+        if not ref_card:
+            continue
+        city = normalize_city_short(row[city_i] if city_i is not None and city_i < r_len else "")
+        site = str(row[site_i] or "").strip() if site_i is not None and site_i < r_len else ""
+        entry_date = _format_date10(row[ed_i] if ed_i is not None and ed_i < r_len else "")
+        name = str(row[name_i] or "").strip() if name_i is not None and name_i < r_len else ""
+        id_card = normalize_id_card(row[card_i] if card_i is not None and card_i < r_len else None)
+        status = _format_status(row[st_i] if st_i is not None and st_i < r_len else "")
+        vac = _format_vacation(row[vac_i] if vac_i is not None and vac_i < r_len else "")
+        out.append([
+            city,
+            site,
+            entry_date,
+            rid,
+            name,
+            ref_name,
+            ref_card,
+            id_card,
+            status,
+            rt,
+            vac,
+            src,
+        ])
+    out.sort(key=lambda r: (str(r[2] or ""), str(r[3] or "")), reverse=True)
+    return out
+
+
+def filter_offline_referrals(
+    all_rows: list[list],
+    *,
+    city: str | None = None,
+    target_months: set[str] | None = None,
+) -> list[list]:
+    """Filter cached offline referral rows by normalized city and optional `YYYY-MM` entry months."""
+    city_filter = normalize_city_short(city) if city and city not in ("当前商家", "多城市", "全部城市") else ""
+    out: list[list] = []
+    for row in all_rows:
+        if len(row) < 12:
+            continue
+        if city_filter and normalize_city_short(row[0]) != city_filter:
+            continue
+        if target_months is not None:
+            ym = str(row[2] or "").strip()[:7]
+            if ym not in target_months:
+                continue
+        out.append(list(row[:12]))
+    out.sort(key=lambda r: (str(r[2] or ""), str(r[3] or "")), reverse=True)
+    return out
+
+
+def load_lanorange_bundle_cache(
     *,
     cache_dir: Path | None = None,
     ttl_seconds: float = LANORANGE_ARCHIVE_CACHE_TTL_SECONDS,
-) -> dict[str, list[str]] | None:
-    """Load 15-minute full Lanorange `id_card -> [6 fields]` index if fresh (~0.08s)."""
+) -> tuple[dict[str, list[str]], list[list]] | None:
+    """Load 15-min full Lanorange `(id_card_index, offline_referrals)` bundle if fresh (~0.08s)."""
     cdir = Path(cache_dir) if cache_dir is not None else _lanorange_cache_dir()
     idx_path = cdir / "archive_index.json"
     if not idx_path.is_file():
@@ -410,18 +552,32 @@ def load_lanorange_index_cache(
         cached_at = payload.get("cached_at")
         if not isinstance(cached_at, (int, float)) or (time.time() - cached_at) > ttl_seconds:
             return None
+        if payload.get("version") != LANORANGE_ARCHIVE_CACHE_VERSION:
+            return None
         index = payload.get("index")
-        if isinstance(index, dict):
-            return index
+        offline = payload.get("offline_referrals")
+        if isinstance(index, dict) and isinstance(offline, list):
+            return index, offline
     except (OSError, ValueError):
         return None
     return None
+
+
+def load_lanorange_index_cache(
+    *,
+    cache_dir: Path | None = None,
+    ttl_seconds: float = LANORANGE_ARCHIVE_CACHE_TTL_SECONDS,
+) -> dict[str, list[str]] | None:
+    """Load 15-minute full Lanorange `id_card -> [6 fields]` index if fresh (~0.08s)."""
+    bundle = load_lanorange_bundle_cache(cache_dir=cache_dir, ttl_seconds=ttl_seconds)
+    return bundle[0] if bundle is not None else None
 
 
 def save_lanorange_index_cache(
     index: dict[str, list[str]],
     *,
     raw_rows: int = 0,
+    offline_referrals: list[list] | None = None,
     cache_dir: Path | None = None,
 ) -> None:
     cdir = Path(cache_dir) if cache_dir is not None else _lanorange_cache_dir()
@@ -430,7 +586,15 @@ def save_lanorange_index_cache(
             cdir.mkdir(parents=True, exist_ok=True)
             atomic_json(
                 cdir / "archive_index.json",
-                {"cached_at": time.time(), "raw_rows": raw_rows, "unique_cards": len(index), "index": index},
+                {
+                    "version": LANORANGE_ARCHIVE_CACHE_VERSION,
+                    "cached_at": time.time(),
+                    "raw_rows": raw_rows,
+                    "unique_cards": len(index),
+                    "offline_count": len(offline_referrals or []),
+                    "index": index,
+                    "offline_referrals": offline_referrals or [],
+                },
             )
     except OSError:
         pass
@@ -534,10 +698,14 @@ def build_lanorange_index_from_rows(
     return index
 
 
-def _parse_lanorange_export_xlsx(path: Path) -> tuple[dict[str, list[str]], int]:
-    """Read ONLY the 7 needed columns from the 87k-row Lanorange export (~1.5s via Rust fastexcel)."""
+def _parse_lanorange_export_xlsx(path: Path) -> tuple[dict[str, list[str]], list[list], int]:
+    """Read ONLY the 13 needed columns from the 87k-row Lanorange export in ONE single Rust pass."""
     path = Path(path)
-    wanted = ("身份证号", "在职状态", "骑手类型", "招聘来源", "是否寒暑假工", "入职日期", "推荐人/招聘人")
+    wanted = (
+        "项目", "城市", "站点", "入职日期", "骑手ID", "姓名",
+        "推荐人/招聘人", "推荐人身份证号", "身份证号",
+        "在职状态", "骑手类型", "是否寒暑假工", "招聘来源",
+    )
     try:
         import fastexcel
 
@@ -550,7 +718,11 @@ def _parse_lanorange_export_xlsx(path: Path) -> tuple[dict[str, list[str]], int]
             col_lists = [df[c].to_list() for c in use_cols]
             n_rows = df.height
             rows = [list(t) for t in zip(*col_lists)]
-            return build_lanorange_index_from_rows(use_cols, rows), n_rows
+            return (
+                build_lanorange_index_from_rows(use_cols, rows),
+                extract_offline_referrals_from_rows(use_cols, rows),
+                n_rows,
+            )
     except Exception:
         pass
 
@@ -559,9 +731,14 @@ def _parse_lanorange_export_xlsx(path: Path) -> tuple[dict[str, list[str]], int]
     cwb = CalamineWorkbook.from_path(str(path))
     all_rows = cwb.get_sheet_by_index(0).to_python(skip_empty_area=False)
     if not all_rows:
-        return {}, 0
+        return {}, [], 0
     hdr = [str(v or "").strip() for v in all_rows[0]]
-    return build_lanorange_index_from_rows(hdr, all_rows[1:]), len(all_rows) - 1
+    body = all_rows[1:]
+    return (
+        build_lanorange_index_from_rows(hdr, body),
+        extract_offline_referrals_from_rows(hdr, body),
+        len(body),
+    )
 
 
 def _silent_lanorange_session(log=lambda msg: None, cancelled=None):
@@ -605,15 +782,15 @@ def _silent_lanorange_session(log=lambda msg: None, cancelled=None):
         raise LanorangeUnavailable(f"蓝橙静默登录后仍不可用：{exc}") from None
 
 
-def fetch_lanorange_full_index(
+def fetch_lanorange_bundle(
     root: Path,
     log=lambda msg: None,
     cancelled=None,
-) -> dict[str, list[str]]:
-    """Fetch full Lanorange archive via `/admin/hr/archive/export` and cache compact index for 15 min."""
-    cached = load_lanorange_index_cache()
+) -> tuple[dict[str, list[str]], list[list]]:
+    """Fetch full Lanorange archive via `/admin/hr/archive/export` and cache both index & offline referrals for 15 min."""
+    cached = load_lanorange_bundle_cache()
     if cached is not None:
-        log(f"[蓝橙档案] 命中 15 分钟全量索引缓存（{len(cached)} 人，免重复导出）")
+        log(f"[蓝橙档案] 命中 15 分钟全量索引缓存（{len(cached[0])} 人 / 线下内推 {len(cached[1])} 条，免重复导出）")
         return cached
 
     from lanorange_mdr_download import _export
@@ -627,14 +804,14 @@ def fetch_lanorange_full_index(
     try:
         out_path = _export(session, "/admin/hr/archive/export", [("postType", "rider")], tmp_xlsx, ev)
         t1 = time.perf_counter()
-        index, total_rows = _parse_lanorange_export_xlsx(out_path)
+        index, offline_rows, total_rows = _parse_lanorange_export_xlsx(out_path)
         t2 = time.perf_counter()
-        save_lanorange_index_cache(index, raw_rows=total_rows)
+        save_lanorange_index_cache(index, raw_rows=total_rows, offline_referrals=offline_rows)
         log(
-            f"[蓝橙档案] 全量直采完成（{total_rows} 行 → {len(index)} 唯一身份证，"
+            f"[蓝橙档案] 全量直采完成（{total_rows} 行 → {len(index)} 唯一身份证 / 线下内推 {len(offline_rows)} 条，"
             f"导出 {t1 - t0:.1f}s + 解析 {t2 - t1:.1f}s，已缓存 15 分钟）"
         )
-        return index
+        return index, offline_rows
     except LanorangeUnavailable:
         raise
     except Exception as exc:
@@ -647,6 +824,14 @@ def fetch_lanorange_full_index(
                 p.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+def fetch_lanorange_full_index(
+    root: Path,
+    log=lambda msg: None,
+    cancelled=None,
+) -> dict[str, list[str]]:
+    return fetch_lanorange_bundle(root, log=log, cancelled=cancelled)[0]
 
 
 def fetch_lanorange_cards_targeted(
@@ -779,6 +964,7 @@ class InviteEnrichmentContext:
         cancelled=None,
         static_id_map: dict[str, str] | None = None,
         static_lanorange_index: dict[str, list[str]] | None = None,
+        static_offline_referrals: list[list] | None = None,
     ) -> None:
         self.client = client
         self.riders_collector = riders_collector
@@ -791,29 +977,32 @@ class InviteEnrichmentContext:
         self._lanorange_index: dict[str, list[str]] | None = (
             dict(static_lanorange_index) if static_lanorange_index is not None else None
         )
+        self._offline_referrals: list[list] | None = (
+            list(static_offline_referrals) if static_offline_referrals is not None else None
+        )
         self._lanorange_available: bool = static_lanorange_index is not None
         self._lanorange_failed: bool = False
         self._prefetch_thread: threading.Thread | None = None
 
     def start_lanorange_prefetch(self) -> None:
-        """Kick off background Lanorange bulk index fetch at task start (`t=0`) to hide latency."""
-        if "unittest" in sys.modules or self._lanorange_index is not None:
+        """Kick off background Lanorange bulk bundle fetch at task start (`t=0`) to hide latency."""
+        if "unittest" in sys.modules or (self._lanorange_index is not None and self._offline_referrals is not None):
             return
-        # If 15-min cache is already warm on disk, load synchronously in ~0.08s
-        cached = load_lanorange_index_cache()
+        cached = load_lanorange_bundle_cache()
         if cached is not None:
-            self._lanorange_index = cached
+            self._lanorange_index, self._offline_referrals = cached
             self._lanorange_available = True
-            self.log(f"[蓝橙档案] 命中 15 分钟全量索引缓存（{len(cached)} 人）")
+            self.log(f"[蓝橙档案] 命中 15 分钟全量索引缓存（{len(self._lanorange_index)} 人 / 线下内推 {len(self._offline_referrals)} 条）")
             return
         if self._prefetch_thread is not None:
             return
 
         def _worker():
             try:
-                idx = fetch_lanorange_full_index(self.root, log=self.log, cancelled=self.cancelled)
+                idx, offline = fetch_lanorange_bundle(self.root, log=self.log, cancelled=self.cancelled)
                 with self._lock:
                     self._lanorange_index = idx
+                    self._offline_referrals = offline
                     self._lanorange_available = True
             except Exception as exc:
                 with self._lock:
@@ -856,22 +1045,22 @@ class InviteEnrichmentContext:
         if "unittest" in sys.modules:
             return {}, False
 
-        # Check 15-min disk cache first
-        cached = load_lanorange_index_cache()
+        cached = load_lanorange_bundle_cache()
         if cached is not None:
             with self._lock:
-                self._lanorange_index = cached
+                self._lanorange_index, self._offline_referrals = cached
                 self._lanorange_available = True
-            return cached, True
+            return cached[0], True
 
         try:
             unique_cards = sorted({normalize_id_card(c) for c in needed_cards if normalize_id_card(c)})
             if len(unique_cards) <= LANORANGE_SMALL_QUERY_THRESHOLD:
                 idx = fetch_lanorange_cards_targeted(unique_cards, log=self.log, cancelled=self.cancelled)
                 return idx, True
-            idx = fetch_lanorange_full_index(self.root, log=self.log, cancelled=self.cancelled)
+            idx, offline = fetch_lanorange_bundle(self.root, log=self.log, cancelled=self.cancelled)
             with self._lock:
                 self._lanorange_index = idx
+                self._offline_referrals = offline
                 self._lanorange_available = True
             return idx, True
         except Exception as exc:
@@ -880,6 +1069,42 @@ class InviteEnrichmentContext:
                 self._lanorange_available = False
             self.log(f"[蓝橙档案] 匹配降级留空（不阻塞主下载）：{exc}")
             return {}, False
+
+    def get_offline_referrals(
+        self,
+        *,
+        city: str = "",
+        target_months: set[str] | None = None,
+    ) -> list[list]:
+        """Return filtered 12-col 线下内推 rows from the shared 15-min Lanorange bundle (degrades to [] cleanly)."""
+        if self._prefetch_thread is not None:
+            self._prefetch_thread.join()
+        with self._lock:
+            offline = self._offline_referrals
+            failed = self._lanorange_failed
+        if offline is None:
+            if failed or "unittest" in sys.modules:
+                return []
+            cached = load_lanorange_bundle_cache()
+            if cached is not None:
+                with self._lock:
+                    self._lanorange_index, self._offline_referrals = cached
+                    self._lanorange_available = True
+                    offline = cached[1]
+            else:
+                try:
+                    idx, offline = fetch_lanorange_bundle(self.root, log=self.log, cancelled=self.cancelled)
+                    with self._lock:
+                        self._lanorange_index = idx
+                        self._offline_referrals = offline
+                        self._lanorange_available = True
+                except Exception as exc:
+                    with self._lock:
+                        self._lanorange_failed = True
+                        self._lanorange_available = False
+                    self.log(f"[线下内推] 蓝橙档案不可用，已降级输出空表头（不阻塞主下载）：{exc}")
+                    return []
+        return filter_offline_referrals(offline, city=city, target_months=target_months)
 
     def enrich_rows(self, rows: list[list], *, city: str = "", agency_id: str = "") -> list[list]:
         if not rows:

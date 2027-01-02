@@ -11,7 +11,12 @@ from fengshen_auth import dpapi
 from fengshen_orders import secure_file_url,SHANGHAI
 from tabular_export_workbook import TabularWorkbook
 from fengshen_merchant_protocol import INVITATIONS,ATTENDANCE,KINDS,MERCHANT,INVITE_AUTH,INVITE_TEAMS,INVITE_QUERY,INVITE_TEMPLATES,GRAY_URL,ATTENDANCE_EXPORT
-from fengshen_invite_enrichment import ENRICH_HEADERS,INVITATION_ENRICH_FILLS
+from fengshen_invite_enrichment import (
+    ENRICH_HEADERS,
+    INVITATION_ENRICH_FILLS,
+    OFFLINE_REFERRAL_HEADERS,
+    OFFLINE_REFERRAL_SHEET_TITLE,
+)
 
 # 邀请记录成品：统一 30 列（A-R 浅橙基础 18 列 + S-V 黄色 4 列：发放月份/达标期数/老骑手奖励金额/新骑手奖励金额 + W-AD 浅蓝 8 列：老/新身份证+新人蓝橙6列），单 Sheet 无采集记录表。
 MAX_INVITE_STAGES=3
@@ -126,8 +131,8 @@ def _safe_excel_cell(value, col_index):
         try:float(text)
         except ValueError:return "'"+text
     return text
-def write_invitation_workbook(target, rows, sheet_title='邀请记录'):
-    """Write single-sheet 30-col invitation workbook via fast streaming OOXML (A-R orange, S-V yellow, W-AD light blue)."""
+def write_invitation_workbook(target, rows, sheet_title='邀请记录', *, offline_rows=None):
+    """Write 30-col invitation workbook via fast streaming OOXML, plus optional 12-col 线下内推 sheet."""
     from fengshen_excel_fast import StyledWorkbookWriter
 
     with StyledWorkbookWriter(Path(target)) as writer:
@@ -140,6 +145,14 @@ def write_invitation_workbook(target, rows, sheet_title='邀请记录'):
             parse_dates=True,
             autofilter=True,
         )
+        if offline_rows is not None:
+            writer.write_sheet(
+                OFFLINE_REFERRAL_SHEET_TITLE,
+                OFFLINE_REFERRAL_HEADERS,
+                offline_rows,
+                parse_dates=True,
+                autofilter=True,
+            )
 
 
 def _format_yymm(date_obj):
@@ -527,11 +540,14 @@ class MerchantCollector:
         if canonical(_validate_page(self.client.request_json('GET',INVITE_QUERY,params={**params,'pageNum':1})))!=canonical(first):raise BillCollectionError('采集期间邀请记录已变化，请重试全量读取')
         self._check(scope)
         if sorted(number(v['id']) for v in self.client.request_json('GET',INVITE_TEAMS)['data'])!=sorted(visible_ids) or merchant_teams(self.client.request_json('POST',TEAMS_URL,body={}),scope['agency_id'])!=current:raise BillCollectionError('采集期间站点权限或商家归属已变化')
-        if self.enrichment_ctx is not None and collected_rows:
-            collected_rows=self.enrichment_ctx.enrich_rows(collected_rows,city=city,agency_id=scope['agency_id'])
+        offline_rows=None
+        if self.enrichment_ctx is not None:
+            if collected_rows:
+                collected_rows=self.enrichment_ctx.enrich_rows(collected_rows,city=city,agency_id=scope['agency_id'])
+            offline_rows=self.enrichment_ctx.get_offline_referrals(city=city,target_months=target_months)
         output=raw/'result.xlsx'
-        write_invitation_workbook(output,collected_rows,sheet_title='邀请记录')
-        atomic_json(raw/'result.json',{'rows':len(collected_rows),'source_records':count,'bytes':output.stat().st_size,'sha256':checksum(output),'scope':scope,'pages':total_pages,'missing_templates':sorted(missing_templates)})
+        write_invitation_workbook(output,collected_rows,sheet_title='邀请记录',offline_rows=offline_rows)
+        atomic_json(raw/'result.json',{'rows':len(collected_rows),'offline_rows':len(offline_rows) if offline_rows is not None else 0,'source_records':count,'bytes':output.stat().st_size,'sha256':checksum(output),'scope':scope,'pages':total_pages,'missing_templates':sorted(missing_templates)})
         return output
     def attendance(self,raw,scope):
         teams=merchant_teams(self.client.request_json('POST',TEAMS_URL,body={}),scope['agency_id']);ids=sorted(teams,key=int)

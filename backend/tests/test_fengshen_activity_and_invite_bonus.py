@@ -622,9 +622,107 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
 
             # 5. Cache round-trip
             cdir = Path(tmp) / "lo_cache"
-            save_lanorange_index_cache(lo_idx, raw_rows=5, cache_dir=cdir)
+            save_lanorange_index_cache(lo_idx, raw_rows=5, offline_referrals=[["深圳", "站A", "2026-12-01", "1001", "新A", "推A", "110101198801010011", "440301199001011234", "在职", "全职", "否", "内推"]], cache_dir=cdir)
             loaded = load_lanorange_index_cache(cache_dir=cdir)
             self.assertEqual(loaded, lo_idx)
+
+    def test_offline_referrals_filters_types_month_sync_and_summary_merge(self):
+        from fengshen_invite_enrichment import (
+            OFFLINE_REFERRAL_HEADERS,
+            OFFLINE_REFERRAL_SHEET_TITLE,
+            extract_offline_referrals_from_rows,
+            filter_offline_referrals,
+            load_lanorange_bundle_cache,
+            save_lanorange_index_cache,
+        )
+        from fengshen_merchant_exports import HEADERS, write_invitation_workbook
+        from invitation_summary import merge_invitation_workbooks
+
+        raw_hdrs = [
+            "项目", "城市", "站点", "入职日期", "骑手ID", "姓名",
+            "推荐人/招聘人", "推荐人身份证号", "身份证号", "在职状态", "骑手类型", "是否寒暑假工", "招聘来源",
+        ]
+        raw_rows = [
+            # Keep: 深圳, 淘闪专送, 全职, 骑手内推, Dec 2026
+            ["淘闪专送", "深圳市", "深圳-福永站", "2026-12-15", "110001", "张三", "老王", "440301198801011234", "440301199901015678", "在职", "全职", "否", "骑手内推"],
+            # Keep: 深圳, 淘宝闪购, 全职, 自荐(内推) half-width, Nov 2026, 离职 (still kept!)
+            ["淘宝闪购", "深圳市", "深圳-新沙站", "2026-11-20", "110002", "李四", "老赵", "44030119850101123x", "44030119980101567X", "离职", "全职", "是", "自荐(内推)"],
+            # Keep: 宁波, 淘闪专送, 全职, 兼职转全职, Dec 2026
+            ["淘闪专送", "宁波市", "宁波-海曙站", "2026-12-20", "220001", "王五", "老周", "330201198601011111", "330201199701012222", "在职", "全职", "否", "兼职转全职"],
+            # Drop: 小象超市 (wrong project)
+            ["小象超市", "深圳市", "深圳小象", "2026-12-10", "110003", "小象人", "老王", "440301198801011234", "440301199901010001", "在职", "全职", "否", "内推"],
+            # Drop: 兼职 (wrong rider type)
+            ["淘闪专送", "深圳市", "深圳-福永站", "2026-12-10", "110004", "兼职人", "老王", "440301198801011234", "440301199901010002", "在职", "兼职", "否", "内推"],
+            # Drop: 站点自招 (wrong source)
+            ["淘闪专送", "深圳市", "深圳-福永站", "2026-12-10", "110005", "自招人", "老王", "440301198801011234", "440301199901010003", "在职", "全职", "否", "站点自招"],
+            # Drop: missing 骑手ID
+            ["淘闪专送", "深圳市", "深圳-福永站", "2026-12-10", "", "无ID", "老王", "440301198801011234", "440301199901010004", "在职", "全职", "否", "管理内推"],
+            # Drop: missing 推荐人/招聘人
+            ["淘闪专送", "深圳市", "深圳-福永站", "2026-12-10", "110006", "无推名", "", "440301198801011234", "440301199901010005", "在职", "全职", "否", "兼转全"],
+            # Drop: missing 推荐人身份证号
+            ["淘闪专送", "深圳市", "深圳-福永站", "2026-12-10", "110007", "无推证", "老王", "", "440301199901010006", "在职", "全职", "否", "骑手自荐"],
+        ]
+        extracted = extract_offline_referrals_from_rows(raw_hdrs, raw_rows)
+        self.assertEqual(len(extracted), 3)
+        # Sorted by 入职日期 descending: 2026-12-20 (宁波), 2026-12-15 (深圳), 2026-11-20 (深圳)
+        self.assertEqual([r[0] for r in extracted], ["宁波", "深圳", "深圳"])
+        self.assertEqual([r[2] for r in extracted], ["2026-12-20", "2026-12-15", "2026-11-20"])
+        self.assertEqual(extracted[2][6], "44030119850101123X")  # uppercased X
+
+        # Filter by city & month
+        sz_all = filter_offline_referrals(extracted, city="深圳", target_months=None)
+        self.assertEqual(len(sz_all), 2)
+        sz_dec = filter_offline_referrals(extracted, city="深圳", target_months={"2026-12"})
+        self.assertEqual(len(sz_dec), 1)
+        self.assertEqual(sz_dec[0][3], "110001")
+        nb_all = filter_offline_referrals(extracted, city="宁波", target_months=None)
+        self.assertEqual(len(nb_all), 1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Bundle v2 cache round-trip
+            save_lanorange_index_cache({}, raw_rows=9, offline_referrals=extracted, cache_dir=root / "c")
+            bundle = load_lanorange_bundle_cache(cache_dir=root / "c")
+            self.assertIsNotNone(bundle)
+            self.assertEqual(bundle[1], extracted)
+
+            # Write two city workbooks with 线下内推 and merge into multi-city summary
+            inv_row_sz = ["深圳", 1, "1001", "老A", "2001", "新A"] + [""] * (len(HEADERS) - 6)
+            inv_row_nb = ["宁波", 2, "1002", "老B", "2002", "新B"] + [""] * (len(HEADERS) - 6)
+            p_sz = root / "sz.xlsx"
+            p_nb = root / "nb.xlsx"
+            write_invitation_workbook(p_sz, [inv_row_sz], offline_rows=sz_all)
+            write_invitation_workbook(p_nb, [inv_row_nb], offline_rows=nb_all)
+
+            p_sum = root / "summary.xlsx"
+            proof = merge_invitation_workbooks([p_sz, p_nb], p_sum, {"商家编号": "多个城市"})
+            self.assertEqual(proof["rows"], 2)
+            self.assertEqual(proof["offline_rows"], 3)
+
+            wb = load_workbook(p_sum)
+            try:
+                self.assertEqual(wb.sheetnames, ["邀请记录汇总", OFFLINE_REFERRAL_SHEET_TITLE])
+                ws = wb[OFFLINE_REFERRAL_SHEET_TITLE]
+                self.assertEqual([ws.cell(1, c).value for c in range(1, 13)], OFFLINE_REFERRAL_HEADERS)
+                self.assertEqual(ws.freeze_panes, "A2")
+                self.assertEqual(ws.row_dimensions[1].height, 30)
+                self.assertEqual(ws.row_dimensions[2].height, 20)
+                self.assertEqual(ws["A1"].fill.fgColor.rgb, "FFFCE6D5")
+                self.assertEqual(ws["L1"].fill.fgColor.rgb, "FFFCE6D5")
+                # Row 2 is 2026-12-20 宁波 (sorted desc!)
+                self.assertEqual(ws["A2"].value, "宁波")
+                self.assertIsInstance(ws["C2"].value, (dt.date, dt.datetime))
+                self.assertEqual(ws["D2"].value, 220001)
+                self.assertIsInstance(ws["D2"].value, int)
+                self.assertEqual(ws["D2"].number_format, "General")
+                self.assertEqual(ws["G2"].value, "330201198601011111")
+                self.assertEqual(ws["G2"].data_type, "s")
+                self.assertEqual(ws["H2"].value, "330201199701012222")
+                self.assertEqual(ws["H2"].data_type, "s")
+                self.assertGreaterEqual(ws.column_dimensions["G"].width, 22)
+                self.assertGreaterEqual(ws.column_dimensions["H"].width, 22)
+            finally:
+                wb.close()
 
 
 if __name__ == "__main__":
