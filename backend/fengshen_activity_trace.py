@@ -24,6 +24,10 @@ from fengshen_excel_fast import (
     fast_read_xlsx_sheet,
     format_yymm,
 )
+from fengshen_invite_enrichment import (
+    INVITATION_ENRICH_FILLS,
+    enrich_invitation_rows_30,
+)
 from fengshen_merchant_exports import (
     HEADERS as INVITATION_HEADERS,
     INVITATION_HIGHLIGHT_COLS,
@@ -85,6 +89,7 @@ class ActivityTraceCache:
         self.invite_board_cache: dict[str, list[dict[str, str]]] = {}
         self.visible_invite_teams: dict[str, list[str]] = {}
         self.invite_authed: bool = False
+        self.enrichment_ctx = None
 
     def get_board_client(self, client, log):
         from fengshen_activity_board import QuarkActivityBoardClient
@@ -934,6 +939,7 @@ def build_monthly_activity_sheets(
             stage_cell,
             _numeric_cell_value(period_inv),
             _numeric_cell_value(period_ee),
+            "", "", "", "", "", "", "", "",
         ])
 
     # 4. 未匹配活动收入 (only if any bill rider with 活动收入 != 0 did not match the 3 tables)
@@ -981,11 +987,18 @@ def _activity_sheet_highlight_cols(sheet_name: str, headers: list[str]) -> set[i
     return set()
 
 
+def _activity_sheet_extra_fills(sheet_name: str, headers: list[str] | None = None) -> dict[int, str]:
+    if sheet_name == "邀请记录":
+        if headers is None or len(headers) >= 30:
+            return dict(INVITATION_ENRICH_FILLS)
+    return {}
+
+
 def _write_activity_sheets_into_workbook(
     workbook_path: Path,
     sheets: dict[str, tuple[list[str], list[list]]],
 ) -> None:
-    """Rewrite monthly UB bill + non-empty activity sheets in one fast xlsxwriter pass."""
+    """Rewrite monthly UB bill + non-empty activity sheets in one fast streaming OOXML pass."""
     if not sheets:
         return
     workbook_path = Path(workbook_path)
@@ -1007,6 +1020,7 @@ def _write_activity_sheets_into_workbook(
                 headers,
                 rows,
                 highlight_cols=_activity_sheet_highlight_cols(name, headers),
+                extra_fills=_activity_sheet_extra_fills(name, headers),
                 parse_dates=True,
                 autofilter=True,
             )
@@ -1108,6 +1122,13 @@ def _trace_sheets_for_riders(
                     )
             except Exception as board_inv_exc:
                 log(f"[活动明细] {city} 看板邀请明细补查失败（已保留实时匹配结果）：{board_inv_exc}")
+        if "邀请记录" in sheets and cache is not None and cache.enrichment_ctx is not None:
+            inv_hdrs, inv_rows = sheets["邀请记录"]
+            if inv_rows:
+                sheets["邀请记录"] = (
+                    inv_hdrs,
+                    cache.enrichment_ctx.enrich_rows(inv_rows, city=city, agency_id=str(agency_id)),
+                )
         counts = {name: len(rows) for name, (_, rows) in sheets.items()}
         log(f"[活动明细] {city} {month} 已附加当期活动子表：{counts or '无命中记录'}")
         return sheets, {"riders": len(target_riders), "sheets": counts, "status": "ok"}
@@ -1206,6 +1227,7 @@ def format_and_enrich_rider_monthly_fast(
                 s_hdrs,
                 s_rows,
                 highlight_cols=_activity_sheet_highlight_cols(name, s_hdrs),
+                extra_fills=_activity_sheet_extra_fills(name, s_hdrs),
                 parse_dates=True,
                 autofilter=True,
             )

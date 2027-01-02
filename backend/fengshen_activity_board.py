@@ -36,6 +36,7 @@ from fengshen_merchant_exports import (
     clean_invited_name,
     invitation_rows_for_record,
 )
+from fengshen_invite_enrichment import INVITATION_ENRICH_FILLS
 
 ACTIVITY_BOARD_REPORT_ID = 1834532
 ACTIVITY_BOARD_SOURCE_URL = "https://a.ele.me/app/fnjp-gfe/fearow/index.html?resourceId=1834532#/fbi"
@@ -96,6 +97,9 @@ SHEET_HIGHLIGHT_COLS = {
     "邀请活动明细": set(INVITATION_HIGHLIGHT_COLS),
     "短线活动明细": {14, 15, 17, 18},
     "长线活动明细": {18, 19, 20},
+}
+SHEET_EXTRA_FILLS = {
+    "邀请活动明细": dict(INVITATION_ENRICH_FILLS),
 }
 
 
@@ -539,6 +543,9 @@ class QuarkActivityBoardClient:
                 "计入月度账单",
             ])
 
+        if invite_rows and cache is not None and cache.enrichment_ctx is not None:
+            invite_rows = cache.enrichment_ctx.enrich_rows(invite_rows, city=city, agency_id=agency_str)
+
         output = raw / "result.xlsx"
         sheet_data = [
             ("邀请活动明细", DEFAULT_HEADERS["invite"], invite_rows),
@@ -552,6 +559,7 @@ class QuarkActivityBoardClient:
                     hdrs,
                     srows,
                     highlight_cols=SHEET_HIGHLIGHT_COLS.get(sname, set()),
+                    extra_fills=SHEET_EXTRA_FILLS.get(sname, {}),
                     parse_dates=True,
                     autofilter=True,
                 )
@@ -599,9 +607,11 @@ def merge_rider_activity_workbooks(sources: list[Path], target: Path, scope: dic
             hdrs = merged_headers.get(name) or DEFAULT_HEADERS[key]
             rows = merged_rows[name]
             hi = SHEET_HIGHLIGHT_COLS.get(name)
+            ef = SHEET_EXTRA_FILLS.get(name, {})
             if hi is None or (len(hdrs) != len(DEFAULT_HEADERS[key])):
                 hi = {idx for idx, h in enumerate(hdrs, start=1) if _is_bonus_header(h)}
-            writer.write_sheet(name, hdrs, rows, highlight_cols=hi, parse_dates=True, autofilter=True)
+                ef = {}
+            writer.write_sheet(name, hdrs, rows, highlight_cols=hi, extra_fills=ef, parse_dates=True, autofilter=True)
             total_rows += len(rows)
 
     return {"rows": total_rows, "sources": len(sources)}

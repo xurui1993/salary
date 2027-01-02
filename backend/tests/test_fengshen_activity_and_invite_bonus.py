@@ -54,8 +54,9 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
             ],
         }
         rows = invitation_rows_for_record(record, city="深圳", template=template)
-        self.assertEqual(len(HEADERS), 22)
+        self.assertEqual(len(HEADERS), 30)
         self.assertEqual(len(rows), 2)
+        self.assertEqual(len(rows[0]), 30)
         self.assertEqual(rows[0][5], "尹隆")
         self.assertEqual(rows[0][12:15], ["2026-09-24至2026-10-23", "2026-09-24至2026-11-22", "2026-09-24至2026-12-22"])
         self.assertEqual(rows[0][15:18], ["任务已打款", "任务已打款", "无效邀请"])
@@ -166,8 +167,9 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
         self.assertNotIn("长线活动明细", sheets)
         inv_hdrs, inv_rows = sheets["邀请记录"]
         self.assertEqual(inv_hdrs, MONTHLY_INVITATION_HEADERS)
-        self.assertEqual(len(inv_hdrs), 22)
+        self.assertEqual(len(inv_hdrs), 30)
         self.assertEqual(len(inv_rows), 1)  # Only 2026-10 paid referral, NOT 2026-11!
+        self.assertEqual(len(inv_rows[0]), 30)
         self.assertEqual(inv_rows[0][5], "尹隆")
         self.assertEqual(inv_rows[0][18:22], [2610, "第1期", 1, 1])  # S(发放月份), T(达标期数, 无"本期"/"账单一致"), U(老), V(新)
         short_hdrs, short_rows = sheets["短线活动明细"]
@@ -231,6 +233,8 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
                 self.assertEqual(ws["R1"].fill.fgColor.rgb, "FFFCE6D5")
                 for col_coord in ("S1", "T1", "U1", "V1"):
                     self.assertEqual(ws[col_coord].fill.fgColor.rgb, "FFFFFF00")
+                for col_coord in ("W1", "X1", "Y1", "Z1", "AA1", "AB1", "AC1", "AD1"):
+                    self.assertEqual(ws[col_coord].fill.fgColor.rgb, "FFDDEBF7")
                 self.assertEqual(ws["S2"].value, 2612)
                 self.assertIsInstance(ws["S2"].value, int)
                 self.assertEqual(ws.row_dimensions[1].height, 30)
@@ -547,6 +551,80 @@ class InviteBonusAndActivityTraceTests(unittest.TestCase):
                 self.assertEqual(ws_s["B2"].number_format, "General")
             finally:
                 wb_m.close()
+
+    def test_enrichment_dedupe_priority_unmatched_rules_and_excel_types(self):
+        from fengshen_invite_enrichment import (
+            ENRICH_HEADERS,
+            LANORANGE_UNJOINED,
+            build_lanorange_index_from_rows,
+            enrich_invitation_rows_30,
+            load_lanorange_index_cache,
+            save_lanorange_index_cache,
+        )
+        from fengshen_merchant_exports import write_invitation_workbook
+
+        # 1. Duplicate priority: 在职 beats 离职; same status -> latest 入职日期 wins
+        lo_headers = ["身份证号", "在职状态", "骑手类型", "招聘来源", "是否寒暑假工", "入职日期", "推荐人/招聘人"]
+        lo_rows = [
+            ["440301199001011234", "离职", "兼职", "旧渠道", "是", "2026-12-20", "旧推荐人"],
+            ["440301199001011234", "在职", "全职", "直招", "否", "2026-10-01", "王站长"],
+            ["440301199001011234", "在职", "全职", "内推", "否", "2026-11-15", "李推荐"],
+            ["44030119950505123X", "离职", "兼职", "三方", "是", "2026-09-01", "张旧"],
+            ["44030119950505123x", "离职", "兼职", "校园", "是", "2026-11-01", "赵新"],
+        ]
+        lo_idx = build_lanorange_index_from_rows(lo_headers, lo_rows)
+        self.assertEqual(lo_idx["440301199001011234"], ["在职", "全职", "内推", "否", "2026-11-15", "李推荐"])
+        self.assertEqual(lo_idx["44030119950505123X"], ["离职", "兼职", "校园", "是", "2026-11-01", "赵新"])
+
+        # 2. Enrich 3 rows: matched, unmatched-in-lanorange, missing-idcard
+        base_rows = [
+            ["三亚", 1, "1001", "老A", "2001", "新A", "S1", "S1", "有效邀请", "", "", "已入职", "-", "-", "-", "-", "-", "-", 2612, "第1期", 1, 1],
+            ["三亚", 1, "1001", "老A", "2002", "新B", "S1", "S1", "有效邀请", "", "", "已入职", "-", "-", "-", "-", "-", "-", 2612, "第1期", 1, 1],
+            ["三亚", 1, "1001", "老A", "2003", "新C", "S1", "S1", "进行中", "", "", "未入职", "-", "-", "-", "-", "-", "-", "", "", "", ""],
+        ]
+        id_map = {
+            "1001": "110101198801010011",
+            "2001": "440301199001011234",
+            "2002": "440301199909098888",
+        }
+        enriched = enrich_invitation_rows_30(base_rows, id_map=id_map, lanorange_index=lo_idx, lanorange_available=True)
+        self.assertEqual(len(enriched[0]), 30)
+        self.assertEqual(enriched[0][22:30], ["110101198801010011", "440301199001011234", "在职", "全职", "内推", "否", "2026-11-15", "李推荐"])
+        # Unmatched new rider: only 在职状态 = 蓝橙未入职, remaining 5 blank
+        self.assertEqual(enriched[1][22:30], ["110101198801010011", "440301199909098888", LANORANGE_UNJOINED, "", "", "", "", ""])
+        # Missing new rider ID card: all 6 Lanorange cols blank
+        self.assertEqual(enriched[2][22:30], ["110101198801010011", "", "", "", "", "", "", ""])
+
+        # 3. Degraded mode (lanorange_available=False): keeps IDs, NEVER writes 蓝橙未入职
+        degraded = enrich_invitation_rows_30(base_rows, id_map=id_map, lanorange_index={}, lanorange_available=False)
+        self.assertEqual(degraded[1][22:30], ["110101198801010011", "440301199909098888", "", "", "", "", "", ""])
+
+        # 4. Write workbook & verify 18-digit ID cards stay text, 入职日期 is native date, W1:AD1 light blue
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "inv30.xlsx"
+            write_invitation_workbook(p, enriched)
+            wb = load_workbook(p)
+            try:
+                ws = wb["邀请记录"]
+                self.assertEqual([ws.cell(1, c).value for c in range(23, 31)], list(ENRICH_HEADERS))
+                self.assertEqual(ws["W1"].fill.fgColor.rgb, "FFDDEBF7")
+                self.assertEqual(ws["AD1"].fill.fgColor.rgb, "FFDDEBF7")
+                self.assertEqual(ws["W2"].value, "110101198801010011")
+                self.assertEqual(ws["W2"].data_type, "s")
+                self.assertEqual(ws["X2"].value, "440301199001011234")
+                self.assertEqual(ws["X2"].data_type, "s")
+                self.assertGreaterEqual(ws.column_dimensions["W"].width, 22)
+                self.assertIsInstance(ws["AC2"].value, (dt.date, dt.datetime))
+                self.assertEqual(ws["Y3"].value, LANORANGE_UNJOINED)
+                self.assertIsNone(ws["Z3"].value)
+            finally:
+                wb.close()
+
+            # 5. Cache round-trip
+            cdir = Path(tmp) / "lo_cache"
+            save_lanorange_index_cache(lo_idx, raw_rows=5, cache_dir=cdir)
+            loaded = load_lanorange_index_cache(cache_dir=cdir)
+            self.assertEqual(loaded, lo_idx)
 
 
 if __name__ == "__main__":

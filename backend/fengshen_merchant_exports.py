@@ -11,15 +11,17 @@ from fengshen_auth import dpapi
 from fengshen_orders import secure_file_url,SHANGHAI
 from tabular_export_workbook import TabularWorkbook
 from fengshen_merchant_protocol import INVITATIONS,ATTENDANCE,KINDS,MERCHANT,INVITE_AUTH,INVITE_TEAMS,INVITE_QUERY,INVITE_TEMPLATES,GRAY_URL,ATTENDANCE_EXPORT
+from fengshen_invite_enrichment import ENRICH_HEADERS,INVITATION_ENRICH_FILLS
 
-# 邀请记录成品：统一 22 列（A-R 浅橙基础 18 列 + S-V 黄色 4 列：发放月份/达标期数/老骑手奖励金额/新骑手奖励金额），单 Sheet 无采集记录表。
+# 邀请记录成品：统一 30 列（A-R 浅橙基础 18 列 + S-V 黄色 4 列：发放月份/达标期数/老骑手奖励金额/新骑手奖励金额 + W-AD 浅蓝 8 列：老/新身份证+新人蓝橙6列），单 Sheet 无采集记录表。
 MAX_INVITE_STAGES=3
 PAID_GIFT_STATUSES=frozenset({10,12})
 INVITE_SETTLEMENT_LAG_DAYS=2
 HEADERS=['城市','活动ID','邀请人ID','邀请人','新人ID','新人姓名','邀请站点','入职站点','邀请状态','邀请时间','入职时间','新人入职状态',
          '第1期活动时间','第2期活动时间','第3期活动时间',
          '第1期达成状态','第2期达成状态','第3期达成状态',
-         '发放月份','达标期数','老骑手奖励金额','新骑手奖励金额']
+         '发放月份','达标期数','老骑手奖励金额','新骑手奖励金额',
+         *ENRICH_HEADERS]
 INVITE_STATUS={1:'进行中',2:'有效邀请',3:'无效邀请'};ENTRY_STATUS={0:'未入职',1:'已入职'}
 GIFT_STATUS={0:'任务冲单中',1:'任务审核中',2:'无效邀请',3:'',4:'无效邀请',5:'无效邀请',6:'无效邀请',7:'无效邀请',8:'任务审核中',9:'无效邀请',10:'任务已打款',11:'无效邀请',12:'任务已打款',13:'进行中',14:'无效邀请'}
 MAX_BYTES=200*1024*1024
@@ -125,7 +127,7 @@ def _safe_excel_cell(value, col_index):
         except ValueError:return "'"+text
     return text
 def write_invitation_workbook(target, rows, sheet_title='邀请记录'):
-    """Write single-sheet 22-col invitation workbook via fast xlsxwriter (native numbers/dates, yellow S1:V1)."""
+    """Write single-sheet 30-col invitation workbook via fast streaming OOXML (A-R orange, S-V yellow, W-AD light blue)."""
     from fengshen_excel_fast import StyledWorkbookWriter
 
     with StyledWorkbookWriter(Path(target)) as writer:
@@ -134,6 +136,7 @@ def write_invitation_workbook(target, rows, sheet_title='邀请记录'):
             HEADERS,
             rows,
             highlight_cols=set(INVITATION_HIGHLIGHT_COLS),
+            extra_fills=dict(INVITATION_ENRICH_FILLS),
             parse_dates=True,
             autofilter=True,
         )
@@ -198,14 +201,14 @@ def invitation_rows_for_record(record, city=MERCHANT, template=None, *, target_m
         else:
             bucket['inv']+=inv_b;bucket['ee']+=ee_b
     if not by_month:
-        return [[*base,'','','','']]
+        return [[*base,'','','','','','','','','','','','']]
     out=[]
     for ym in sorted(by_month.keys()):
         b=by_month[ym]
         stage_text=f"第{'、'.join(str(s) for s in b['stages'])}期"
         if b['missing']:
             stage_text+=f"（第{'、'.join(str(s) for s in b['missing'])}期配置缺失）"
-        out.append([*base,b['yymm'],stage_text,_numeric_cell_value(b['inv']),_numeric_cell_value(b['ee'])])
+        out.append([*base,b['yymm'],stage_text,_numeric_cell_value(b['inv']),_numeric_cell_value(b['ee']),'','','','','','','',''])
     return out
 
 
@@ -436,9 +439,10 @@ def fetch_templates_concurrent(client, template_ids, *, shared_cache=None, max_w
 
 
 class MerchantCollector:
-    def __init__(self,client,log=lambda value:None,crypt=dpapi,shared_templates=None):
+    def __init__(self,client,log=lambda value:None,crypt=dpapi,shared_templates=None,enrichment_ctx=None):
         self.client=client;self.log=log;self.crypt=crypt
         self.shared_templates=shared_templates if shared_templates is not None else {}
+        self.enrichment_ctx=enrichment_ctx
     def _check(self,scope):self.client.checkpoint();self.client.assert_city(scope['agency_id'])
     def collect(self,kind,raw,start,end,resume=None,*,city=MERCHANT,agency_id=None,all_months=True,months=None):
         if kind not in KINDS:raise BillCollectionError('商家资料类型无效')
@@ -523,6 +527,8 @@ class MerchantCollector:
         if canonical(_validate_page(self.client.request_json('GET',INVITE_QUERY,params={**params,'pageNum':1})))!=canonical(first):raise BillCollectionError('采集期间邀请记录已变化，请重试全量读取')
         self._check(scope)
         if sorted(number(v['id']) for v in self.client.request_json('GET',INVITE_TEAMS)['data'])!=sorted(visible_ids) or merchant_teams(self.client.request_json('POST',TEAMS_URL,body={}),scope['agency_id'])!=current:raise BillCollectionError('采集期间站点权限或商家归属已变化')
+        if self.enrichment_ctx is not None and collected_rows:
+            collected_rows=self.enrichment_ctx.enrich_rows(collected_rows,city=city,agency_id=scope['agency_id'])
         output=raw/'result.xlsx'
         write_invitation_workbook(output,collected_rows,sheet_title='邀请记录')
         atomic_json(raw/'result.json',{'rows':len(collected_rows),'source_records':count,'bytes':output.stat().st_size,'sha256':checksum(output),'scope':scope,'pages':total_pages,'missing_templates':sorted(missing_templates)})

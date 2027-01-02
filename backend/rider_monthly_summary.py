@@ -9,6 +9,7 @@ from pathlib import Path
 from download_archive import archive_filename
 from fengshen_activity_trace import (
     MONTHLY_ACTIVITY_SHEETS,
+    _activity_sheet_extra_fills,
     _activity_sheet_highlight_cols,
 )
 from fengshen_bill import BillCollectionError
@@ -179,6 +180,7 @@ def build_rider_monthly_summaries(root, config, files, items, cancelled, report=
                         ahdr,
                         arows,
                         highlight_cols=_activity_sheet_highlight_cols(sname, ahdr),
+                        extra_fills=_activity_sheet_extra_fills(sname, ahdr),
                         parse_dates=True,
                         autofilter=True,
                     )

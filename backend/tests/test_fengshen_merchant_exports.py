@@ -55,7 +55,7 @@ class MerchantTests(unittest.TestCase):
     def test_invitation_all_pages_no_filters_and_parallel_gift_lines(self):
         path=self.collect();book=load_workbook(path,read_only=True);self.addCleanup(book.close)
         self.assertEqual(book.sheetnames,['邀请记录'])
-        rows=list(book['邀请记录'].values);self.assertEqual(list(rows[0]),HEADERS);self.assertEqual(len(HEADERS),22);self.assertEqual(len(rows),44);self.assertEqual(rows[1][0],MERCHANT);self.assertEqual(rows[1][11],'未入职');self.assertEqual(rows[1][12],'2026-10-01至2026-10-31');self.assertEqual(rows[1][15],'任务冲单中');self.assertEqual(rows[1][16],'任务审核中');self.assertEqual(rows[1][18:22],(None,None,None,None));self.assertFalse(self.api.posts)
+        rows=list(book['邀请记录'].values);self.assertEqual(list(rows[0]),HEADERS);self.assertEqual(len(HEADERS),30);self.assertEqual(len(rows),44);self.assertEqual(rows[1][0],MERCHANT);self.assertEqual(rows[1][11],'未入职');self.assertEqual(rows[1][12],'2026-10-01至2026-10-31');self.assertEqual(rows[1][15],'任务冲单中');self.assertEqual(rows[1][16],'任务审核中');self.assertEqual(rows[1][18:22],(None,None,None,None));self.assertEqual(rows[1][22:30],(None,)*8);self.assertFalse(self.api.posts)
         self.assertEqual([b['pageNum'] for _,u,b in self.api.calls if u==INVITE_QUERY],[1,2,3,1])
         self.assertEqual(len([u for _,u,_ in self.api.calls if u==INVITE_TEMPLATES]),1)
     def test_invitation_shows_every_platform_field_with_city_first(self):
@@ -78,7 +78,7 @@ class MerchantTests(unittest.TestCase):
         self.assertEqual(sheet.freeze_panes,'A2')
         self.assertEqual(sheet.row_dimensions[1].height,30)
         self.assertEqual(sheet.row_dimensions[2].height,20)
-        for coord,rgb in (('A1','FFFCE6D5'),('R1','FFFCE6D5'),('S1','FFFFFF00'),('V1','FFFFFF00')):
+        for coord,rgb in (('A1','FFFCE6D5'),('R1','FFFCE6D5'),('S1','FFFFFF00'),('V1','FFFFFF00'),('W1','FFDDEBF7'),('AD1','FFDDEBF7')):
             cell=sheet[coord];self.assertEqual((cell.font.name,cell.font.size),('微软雅黑',10.0));self.assertFalse(cell.font.bold)
             self.assertEqual(cell.alignment.horizontal,'center');self.assertEqual(cell.alignment.vertical,'center');self.assertTrue(cell.alignment.wrap_text)
             self.assertEqual(cell.fill.fgColor.rgb,rgb);self.assertEqual(cell.border.left.style,'thin')

@@ -790,7 +790,12 @@ def _open_runner(config, log, cancelled, notify):
                         self._reports = ReportHttpCollector(client, log=lane_log)
                         self._riders = RiderHttpCollector(client, log=lane_log, cancelled=cancelled, auth=self.auth)
                         from fengshen_merchant_exports import MerchantCollector
-                        self._merchant = MerchantCollector(client, log=lane_log, shared_templates=self.activity_cache.templates)
+                        self._merchant = MerchantCollector(
+                            client,
+                            log=lane_log,
+                            shared_templates=self.activity_cache.templates,
+                            enrichment_ctx=self.activity_cache.enrichment_ctx,
+                        )
 
                     def lanes(self, count):
                         while len(runners) < count:
@@ -1535,9 +1540,33 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             yield None
             return
         entered = False
+        enrichment_ctx = None
         try:
             with (runner_factory or _open_runner)(config, progress_log, cancelled, auth_status) as runner:
                 entered = True
+                if (
+                    runner is not None
+                    and getattr(runner, "activity_cache", None) is not None
+                    and (selected & {"rider_monthly", INVITATIONS, "rider_activity_detail"})
+                ):
+                    from fengshen_invite_enrichment import InviteEnrichmentContext
+
+                    city_pairs = [
+                        (c, mapping[c]) for c in config.get("cities", ()) if c in mapping
+                    ]
+                    enrichment_ctx = InviteEnrichmentContext(
+                        client=getattr(runner, "client", None),
+                        riders_collector=getattr(runner, "_riders", None),
+                        city_agency_pairs=city_pairs,
+                        root=root,
+                        log=progress_log,
+                        cancelled=cancelled,
+                    )
+                    runner.activity_cache.enrichment_ctx = enrichment_ctx
+                    if getattr(runner, "_merchant", None) is not None:
+                        runner._merchant.enrichment_ctx = enrichment_ctx
+                    if len(city_pairs) >= 2 or "rider_monthly" in selected:
+                        enrichment_ctx.start_lanorange_prefetch()
                 yield runner
         except Exception as exc:
             if not entered:
@@ -1547,6 +1576,9 @@ def execute_downloads(config, run_dir, log, cancelled, update_item, runner_facto
             if not cancelled.is_set() or not entered:
                 raise
             # A cancellation after earlier steps retains their validated files.
+        finally:
+            if enrichment_ctx is not None:
+                enrichment_ctx.close()
 
     if 'xiaoxiang_abnormal_followup' in selected:
         from concurrent.futures import ThreadPoolExecutor, as_completed

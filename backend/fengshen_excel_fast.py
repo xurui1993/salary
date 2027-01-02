@@ -77,6 +77,13 @@ FORCE_TEXT_HEADERS = frozenset({
     "是否直连活动",
     "是否达标",
     "预估达成档位",
+    "老骑手身份证号码",
+    "新骑手身份证号码",
+    "在职状态",
+    "骑手类型",
+    "招聘来源",
+    "是否寒暑假工",
+    "推荐人/招聘人",
     "其他加项原因（如填写了其他加项，则此项必填）",
     "其他减项原因（如填写了其他减项，则此项必填）",
 })
@@ -271,6 +278,8 @@ def compute_column_widths(
         padded = math.ceil(raw_w + 3.0)
         if h in LONG_TEXT_HEADERS or h_norm in LONG_TEXT_HEADERS:
             col_w = min(50.0, max(14.0, float(padded)))
+        elif "身份证" in h:
+            col_w = min(26.0, max(22.0, float(padded)))
         elif "ID" in h.upper() or "时间" in h or "日期" in h:
             col_w = min(30.0, max(13.0, float(padded)))
         elif (idx + 1) in hi or any(k in h for k in COMPACT_COL_KEYWORDS):
